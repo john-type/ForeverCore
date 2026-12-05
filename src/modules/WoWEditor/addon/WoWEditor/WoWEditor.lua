@@ -315,10 +315,10 @@ end
 
 if editor then
     editor.Request = StartRequest
-    editor.AbandonCatalogRequest = function()
+    editor.AbandonBackgroundRequest = function()
         local request = activeRequest
         if request and (request.operation == "NPC_SEARCH" or request.operation == "NPC_CATALOG"
-            or request.operation == "NPC_CATALOG_SCROLL") then
+            or request.operation == "NPC_CATALOG_SCROLL" or request.operation == "NPC_INSPECT") then
             FinishRequest(request, "LOCAL", "CANCELED")
         end
     end

@@ -17,6 +17,7 @@ local view
 local busy = false
 local nextSearchAt = 0
 local catalog, catalogInFlight, catalogTimer, pendingAction
+local generalInFlight
 local placementTimer, nextPlacementAt = nil, 0
 local PumpCatalog, PumpPlacement
 local selected, detail, preview, deleteStage
@@ -61,7 +62,6 @@ local errors = {
     RATE_LIMITED = "The server is receiving requests too quickly. Try again shortly.",
     RESPONSE_TOO_LARGE = "The server response exceeded the addon message limit.",
     SELECT_PERSISTENT_CREATURE = "Target a permanent creature in the world first.",
-    STALE_TARGET = "The creature target changed. Select Spawn Target to refresh.",
     STALE_DELETE = "The delete confirmation expired or the spawn changed. Target it again.",
     STALE_PREVIEW = "The preview expired or is no longer available.",
     STALE_REVISION = "The preview changed on the server. Cancel it and place the NPC again.",
@@ -315,8 +315,8 @@ local function UpdateControls()
     view.confirmDelete:SetEnabled(not busy and deleteStage ~= nil)
     view.closeDelete:SetEnabled(not busy)
     view.placementControls:Update(preview and preview.desired, CanAdjustPlacement() or false)
-    view.inspector:Update(Supported("NPC_INSPECT") and Supported("SPAWN_INSPECT"), UnitExists("target"),
-        not busy and not preview and not deleteStage and view.frame:IsShown())
+    view.inspector:Update(Supported("NPC_INSPECT"), view.activeTab == "GENERAL"
+        and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown())
 end
 
 local function ClearDelete()
@@ -342,7 +342,7 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         Notice("Delete unconfirmed for spawn " .. spawnID .. ". Check the server before trying again.")
     elseif code == "DISABLED" or (code == "FORBIDDEN"
         and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS"
-            or operation == "NPC_INSPECT" or operation == "SPAWN_INSPECT")) then
+            or operation == "NPC_INSPECT")) then
         local shown = view.frame:IsShown() or editor.IsConnectionShown()
         capabilities, catalog = nil, nil
         preview, previewStartUnconfirmed = nil, false
@@ -415,17 +415,39 @@ local function HandleError(operation, value, localMessage, moduleVersion)
     end
 end
 
-local function Request(operation, args, progress, onSuccess, onError)
+local function RequestGeneral(entry, offset, onReply)
+    generalInFlight = true
+    if editor.Request("NPC_INSPECT", { entry, "COMBAT", offset }, function(result, value, moduleVersion)
+        generalInFlight = nil
+        if result == "ERR" and (value == "FORBIDDEN" or value == "DISABLED") then
+            HandleError("NPC_INSPECT", value, nil, moduleVersion)
+        end
+        onReply(result, value)
+        -- The command that abandoned this read will resume the request queue.
+        if result ~= "LOCAL" or value ~= "CANCELED" then
+            UpdateControls()
+            PumpCatalog()
+        end
+    end) then
+        return true
+    end
+    generalInFlight = nil
+    return false
+end
+
+local function Request(operation, args, progress, onSuccess)
     if busy or not Supported(operation) then
-        return false
+        return
     end
     busy = operation
     Notice(progress)
     UpdateControls()
+    if generalInFlight then
+        editor.AbandonBackgroundRequest()
+    end
     local function Send()
         if not Supported(operation) then
             busy = false
-            if onError then onError("DISABLED") end
             UpdateControls()
             return
         end
@@ -439,11 +461,9 @@ local function Request(operation, args, progress, onSuccess, onError)
                     else
                         Notice("The server returned an invalid response.")
                     end
-                    if onError then onError("BAD_REPLY") end
                 end
             else
                 HandleError(operation, value, message, moduleVersion)
-                if onError then onError(value) end
             end
             if operation == "PREVIEW_SET" then
                 nextPlacementAt = math.max(nextPlacementAt, GetTime() + 0.075)
@@ -453,7 +473,6 @@ local function Request(operation, args, progress, onSuccess, onError)
             PumpCatalog()
         end) then
             busy = false
-            if onError then onError("BUSY") end
             if operation == "PREVIEW_SET" then
                 HandleError(operation, "BUSY")
                 PumpPlacement()
@@ -468,7 +487,6 @@ local function Request(operation, args, progress, onSuccess, onError)
     else
         Send()
     end
-    return true
 end
 
 local function UpdateDisplay()
@@ -490,6 +508,8 @@ local function ClearSelection()
     displays, nextDisplay, displayIndex = {}, 0, 0
     view.name:SetText("Select an NPC")
     view.subtitle:SetText("")
+    view.identity:SetText("")
+    view.entry:SetText("")
     view.inspector:ShowTemplate(nil)
     for _, button in ipairs(view.rows) do
         button.selected:Hide()
@@ -676,7 +696,7 @@ end
 
 PumpCatalog = function()
     local state = catalog
-    if not state or not Supported(state.operation) or state.error or catalogInFlight
+    if not state or not Supported(state.operation) or state.error or catalogInFlight or generalInFlight
         or not view.frame:IsShown() or not CanBrowse() then
         return
     end
@@ -760,6 +780,7 @@ end
 
 local function Search(text)
     ResetCatalog(text)
+    if generalInFlight then editor.AbandonBackgroundRequest() end
     Notice("Select a template to inspect its appearance.")
     PumpCatalog()
 end
@@ -834,13 +855,10 @@ local function SelectRow(index)
         UpdateRows()
         view.name:SetText(name ~= "" and name or row.name)
         view.subtitle:SetText(subtitle)
-        view.inspector:ShowTemplate(selected, {
-            { "Entry", tostring(selected) },
-            { "Type", creatureTypes[creatureType] or tostring(creatureType) },
-            { "Classification", classifications[classification] or tostring(classification) },
-            { "Faction template", tostring(faction) },
-            { "Displays", tostring(displayCount) },
-        })
+        local typeName = creatureTypes[creatureType] or "Creature"
+        view.identity:SetText(classification == 0 and typeName or (classifications[classification] or "Creature") .. " " .. typeName)
+        view.entry:SetText("Entry " .. selected)
+        view.inspector:ShowTemplate(selected)
         UpdateDisplay()
         if displayCount > 0 then
             LoadDisplays(0, 0)
@@ -1075,10 +1093,10 @@ local function CreateWorkspace()
     right:SetSize(477, 465)
     Texture(right, "BACKGROUND", "QuestBG-Parchment", 0.79, 0.66, 0.47, 1)
 
-    view = { frame = frame, rows = {} }
+    view = { frame = frame, rows = {}, activeTab = "GENERAL" }
     view.connection = Button(frame, 684, -27, 108, "Connection", function()
         frame:Hide()
-        editor.AbandonCatalogRequest()
+        editor.AbandonBackgroundRequest()
         editor.ShowConnection(true)
     end)
     view.notice = AddLabel(frame, "GameFontHighlight", 19, -534, "")
@@ -1146,37 +1164,94 @@ local function CreateWorkspace()
     view.catalogStatus:SetWidth(271)
     view.catalogStatus:SetJustifyH("CENTER")
 
-    AddLabel(right, "GameFontNormalLarge", 17, -13, "Template Details", true)
-    view.name = AddLabel(right, "GameFontNormalLarge", 17, -48, "", true)
-    view.name:SetWidth(194)
-    view.subtitle = AddLabel(right, "GameFontNormalSmall", 17, -92, "", true)
-    view.subtitle:SetWidth(194)
-    view.inspector = editor.CreateCreatureInspector(right, Request)
+    view.name = AddLabel(right, "GameFontNormalLarge", 17, -23, "", true)
+    view.name:SetWidth(192)
+    view.name:SetWordWrap(true)
+    view.identity = AddLabel(right, "GameFontNormal", 17, -51, "", true)
+    view.identity:ClearAllPoints()
+    view.identity:SetPoint("TOPLEFT", view.name, "BOTTOMLEFT", 0, -13)
+    view.identity:SetWidth(192)
+    view.identity:SetWordWrap(true)
+    view.entry = AddLabel(right, "GameFontNormalSmall", 17, -77, "", true)
+    view.entry:ClearAllPoints()
+    view.entry:SetPoint("TOPLEFT", view.identity, "BOTTOMLEFT", 0, -9)
+    view.subtitle = AddLabel(right, "GameFontNormalSmall", 17, -102, "", true)
+    view.subtitle:ClearAllPoints()
+    view.subtitle:SetPoint("TOPLEFT", view.entry, "BOTTOMLEFT", 0, -11)
+    view.subtitle:SetWidth(192)
+    view.subtitle:SetWordWrap(true)
 
     local viewport = CreateFrame("Frame", nil, right, "InsetFrameTemplate")
     viewport:SetSize(236, 179)
-    viewport:SetPoint("TOPLEFT", 224, -48)
+    viewport:SetPoint("TOPLEFT", 224, -13)
     Texture(viewport, "BACKGROUND", nil, 0.13, 0.091, 0.059, 1)
     view.showModel = AddModel(viewport)
-    view.displayPrev = Button(right, 224, -232, 32, "<", function() PickDisplay(displayIndex - 1) end)
-    view.displayNext = Button(right, 428, -232, 32, ">", function() PickDisplay(displayIndex + 1) end)
-    view.displayLabel = AddLabel(right, "GameFontHighlightSmall", 260, -236, "", true)
+    view.displayPrev = Button(right, 224, -194, 32, "<", function() PickDisplay(displayIndex - 1) end)
+    view.displayNext = Button(right, 428, -194, 32, ">", function() PickDisplay(displayIndex + 1) end)
+    view.displayLabel = AddLabel(right, "GameFontHighlightSmall", 260, -200, "", true)
     view.displayLabel:SetWidth(164)
     view.displayLabel:SetJustifyH("CENTER")
-    local divider = right:CreateTexture(nil, "BORDER")
-    divider:SetPoint("TOPLEFT", 15, -269)
-    divider:SetPoint("TOPRIGHT", -15, -269)
+
+    local properties = CreateFrame("Frame", "WoWEditorCreatureProperties", right)
+    properties:SetPoint("TOPLEFT", 17, -217)
+    properties:SetSize(443, 200)
+    properties.minTabWidth = 92
+
+    local generalPanel = CreateFrame("Frame", "WoWEditorGeneralPanel", properties)
+    local positionPanel = CreateFrame("Frame", "WoWEditorPositionPanel", properties)
+    local sections = {
+        { key = "GENERAL", label = "General", panel = generalPanel },
+        { key = "POSITION", label = "Position", panel = positionPanel },
+    }
+    local function SelectPropertyTab(index)
+        local section = sections[index]
+        if view.activeTab == section.key then return end
+        if view.activeTab == "POSITION" then
+            view.placementControls:FinishEditing()
+        end
+        view.activeTab = section.key
+        for _, property in ipairs(sections) do
+            property.panel:SetShown(property == section)
+        end
+        PanelTemplates_SetTab(properties, index)
+        PlayKit(SOUNDKIT.IG_CHARACTER_INFO_TAB)
+        UpdateControls()
+    end
+
+    properties.Tabs = {}
+    for index, section in ipairs(sections) do
+        section.panel:SetPoint("TOPLEFT", 0, -32)
+        section.panel:SetSize(443, 168)
+        section.panel:SetShown(section.key == view.activeTab)
+        local tab = CreateFrame("Button", "WoWEditorInspector" .. section.label, properties, "PanelTopTabButtonTemplate")
+        local previous = properties.Tabs[index - 1]
+        if previous then
+            tab:SetPoint("TOPLEFT", previous, "TOPRIGHT", 10, 0)
+        else
+            tab:SetPoint("TOPLEFT", 0, 0)
+        end
+        tab:SetText(section.label)
+        tab:SetScript("OnClick", function() SelectPropertyTab(index) end)
+        properties.Tabs[index] = tab
+    end
+    PanelTemplates_SetNumTabs(properties, #sections)
+    PanelTemplates_SetTab(properties, 1)
+
+    view.inspector = editor.CreateCreatureInspector(generalPanel, RequestGeneral)
+    view.placementControls = editor.CreatePlacementControls(positionPanel, SetPlacementValue, PlacementInteraction, ResetPlacement, Notice)
+
+    local toolbar = CreateFrame("Frame", "WoWEditorCreatureActions", right)
+    toolbar:SetPoint("BOTTOMLEFT", 17, 13)
+    toolbar:SetSize(443, 24)
+    local divider = toolbar:CreateTexture(nil, "BORDER")
+    divider:SetPoint("BOTTOMLEFT", toolbar, "TOPLEFT", 0, 8)
+    divider:SetPoint("BOTTOMRIGHT", toolbar, "TOPRIGHT", 0, 8)
     divider:SetHeight(1)
     divider:SetColorTexture(0.39, 0.24, 0.12, 0.65)
-
-    AddLabel(right, "GameFontNormal", 17, -279, "World Preview", true)
-    AddLabel(right, "GameFontNormalSmall", 330, -282, "Elevation above ground", true)
-    view.place = Button(right, 17, -302, 120, "Preview NPC", StartPreview)
-    view.save = Button(right, 145, -302, 83, "Save", SaveSpawn)
-    view.cancel = Button(right, 236, -302, 83, "Cancel", CancelPreview)
-    view.delete = Button(right, 332, -302, 128, "Delete Spawn", StageDelete)
-
-    view.placementControls = editor.CreatePlacementControls(right, SetPlacementValue, PlacementInteraction, ResetPlacement, Notice)
+    view.place = Button(toolbar, 0, 0, 107, "Preview NPC", StartPreview)
+    view.save = Button(toolbar, 112, 0, 107, "Save", SaveSpawn)
+    view.cancel = Button(toolbar, 224, 0, 107, "Cancel", CancelPreview)
+    view.delete = Button(toolbar, 336, 0, 107, "Delete Spawn", StageDelete)
 
     local confirmation = CreateFrame("Frame", "WoWEditorDeleteConfirmation", frame, "ButtonFrameTemplate")
     confirmation:SetFrameStrata("FULLSCREEN_DIALOG")
@@ -1277,18 +1352,13 @@ function editor.ResetCapabilities()
 end
 
 local inspectorEvents = CreateFrame("Frame")
-inspectorEvents:RegisterEvent("PLAYER_TARGET_CHANGED")
 inspectorEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
 inspectorEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 inspectorEvents:RegisterEvent("ZONE_CHANGED")
 inspectorEvents:RegisterEvent("ZONE_CHANGED_INDOORS")
-inspectorEvents:SetScript("OnEvent", function(_, event)
+inspectorEvents:SetScript("OnEvent", function()
     if view then
-        if event == "PLAYER_TARGET_CHANGED" then
-            view.inspector:TargetChanged()
-        else
-            view.inspector:ContextChanged()
-        end
+        view.inspector:ContextChanged()
         UpdateControls()
     end
 end)

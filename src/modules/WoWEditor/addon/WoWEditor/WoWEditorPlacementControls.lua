@@ -137,14 +137,14 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
     end
 
     for index, axis in ipairs(axes) do
-        local y = -337 - (index - 1) * 23
+        local y = -16 - (index - 1) * 29
         local name = "WoWEditorPlacement" .. axis.name
-        AddLabel(sliderPanel, 17, y - 3, axis.label)
-        AddLabel(sliderPanel, 430, y - 3, axis.factor == 1 and "°" or "yd")
+        AddLabel(sliderPanel, 9, y - 3, axis.label)
+        AddLabel(sliderPanel, 429, y - 3, axis.factor == 1 and "°" or "yd")
 
         local slider = CreateFrame("Slider", name, sliderPanel, "UISliderTemplate")
-        slider:SetPoint("TOPLEFT", 166, y)
-        slider:SetSize(201, 15)
+        slider:SetPoint("TOPLEFT", 156, y)
+        slider:SetSize(209, 15)
         slider:SetOrientation("HORIZONTAL")
         slider:SetValueStep(1 / axis.factor)
         slider:SetObeyStepOnDrag(true)
@@ -156,8 +156,8 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         end
 
         local input = CreateFrame("EditBox", name .. "Value", sliderPanel, "InputBoxTemplate")
-        input:SetPoint("TOPLEFT", 380, y + 2)
-        input:SetSize(44, 19)
+        input:SetPoint("TOPLEFT", 377, y + 2)
+        input:SetSize(47, 19)
         input:SetAutoFocus(false)
         input:SetJustifyH("RIGHT")
         input:SetMaxLetters(16)
@@ -214,8 +214,8 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
 
     for index, nudge in ipairs(nudges) do
         local name, text, axisIndex, direction = unpack(nudge)
-        local x, y = 17 + (index - 1) % 4 * 111, index <= 4 and -337 or -369
-        nudgeButtons[index] = CreateButton(nudgePanel, "WoWEditorNudge" .. name, x, y, 105, text, function()
+        local x, y = 9 + (index - 1) % 4 * 108, index <= 4 and -16 or -51
+        nudgeButtons[index] = CreateButton(nudgePanel, "WoWEditorNudge" .. name, x, y, 101, text, function()
             if not enabled or not buttonMode then return end
             local row = rows[axisIndex]
             local value = NudgeValue(axisIndex, direction)
@@ -226,18 +226,18 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         end)
     end
 
-    local moveStepButton = CreateButton(nudgePanel, "WoWEditorPlacementMoveStep", 17, -402, 131, "Step 0.1 yd", function(button)
+    local moveStepButton = CreateButton(nudgePanel, "WoWEditorPlacementMoveStep", 9, -86, 131, "Step 0.1 yd", function(button)
         if not enabled or not buttonMode then return end
         moveStep = moveStep % #moveSteps + 1
         button:SetText(("Step %g yd"):format(moveSteps[moveStep] / 10))
     end)
-    local turnStepButton = CreateButton(nudgePanel, "WoWEditorPlacementTurnStep", 155, -402, 131, "Turn 1°", function(button)
+    local turnStepButton = CreateButton(nudgePanel, "WoWEditorPlacementTurnStep", 149, -86, 131, "Turn 1°", function(button)
         if not enabled or not buttonMode then return end
         turnStep = turnStep % #turnSteps + 1
         button:SetText(("Turn %d°"):format(turnSteps[turnStep]))
     end)
 
-    local rangeButton = CreateButton(sliderPanel, "WoWEditorPlacementRange", 155, -434, 150,
+    local rangeButton = CreateButton(sliderPanel, "WoWEditorPlacementRange", 149, -133, 140,
         ("Range ±%d yd"):format(horizontalRanges[horizontalRange]), function(button)
             if not enabled or buttonMode or controls:IsEditing() then return end
             horizontalRange = horizontalRange % #horizontalRanges + 1
@@ -261,7 +261,7 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         UpdateNudgeButtons()
     end
 
-    local reset = CreateButton(parent, "WoWEditorPlacementReset", 17, -434, 125, "Reset Position", function()
+    local reset = CreateButton(parent, "WoWEditorPlacementReset", 9, -133, 125, "Reset Position", function()
         if not canReset then return end
         for _, row in ipairs(rows) do
             row.dirty = false
@@ -273,7 +273,7 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         onInteraction()
     end)
 
-    local mode = CreateButton(parent, "WoWEditorPlacementMode", 330, -434, 130, "Precision Buttons", function(button)
+    local mode = CreateButton(parent, "WoWEditorPlacementMode", 305, -133, 130, "Precision Buttons", function(button)
         if not enabled then return end
         for _, row in ipairs(rows) do
             Commit(row)
@@ -315,6 +315,13 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
             if row.dragging or row.dirty then return true end
         end
         return false
+    end
+
+    function controls:FinishEditing()
+        for _, row in ipairs(rows) do
+            EndDrag(row)
+            row.input:ClearFocus()
+        end
     end
 
     controls:Update(nil, false)

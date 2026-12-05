@@ -26,15 +26,22 @@ local function NewRegion(kind, name, owner)
     }
     -- Geometry and skinning do not need a rendered client for this test.
     for _, method in ipairs({
-        "SetPoint", "SetAllPoints", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
+        "SetAllPoints", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
         "EnableMouse", "RegisterForDrag", "StartMoving", "StopMovingOrSizing",
         "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetHighlightTexture", "SetVerticalScroll",
         "SetTextColor", "SetAutoFocus", "SetMaxLetters", "SetAlpha", "SetSize", "SetWidth", "SetHeight",
         "SetTitle", "SetWordWrap", "SetSpacing", "SetObeyStepOnDrag", "SetStepsPerPage",
-        "ClearAllPoints", "SetTextInsets", "HighlightText",
+        "SetTextInsets", "HighlightText",
     }) do
         widget[method] = Noop
     end
+    function widget:SetPoint(...)
+        self.points = self.points or {}
+        self.points[#self.points + 1] = { ... }
+    end
+    function widget:ClearAllPoints() self.points = nil end
+    function widget:SetID(id) self.id = id end
+    function widget:GetID() return self.id end
     function widget:GetName() return self.name end
     function widget:SetText(text)
         self.text = text
@@ -321,16 +328,31 @@ local function HasText(fragment)
     return false
 end
 
-local function HasInspectorField(label, value)
-    return FindWidget("Frame", function(frame)
-        return frame.label and frame.value and frame.owner and frame.owner:GetName() == "WoWEditorCreatureInspector"
-            and frame.label:GetText() == label and frame.value:GetText() == tostring(value)
-    end) ~= nil
+local function HasEntry(entry)
+    for _, region in ipairs(regions) do
+        if region:IsVisible() and type(region.text) == "string" and region.text:find("^Entry[^%d]*" .. entry .. "%f[%D]") then
+            return true
+        end
+    end
+    return false
 end
 
-local function IsCatalogPageButton(frame)
-    return (frame.text == "Previous" or frame.text == "Next")
-        and (not frame.owner or frame.owner:GetName() ~= "WoWEditorCreatureInspector")
+local function HasStat(label, value)
+    for _, name in ipairs(regions) do
+        if name.kind == "FontString" and name:IsVisible() and name.text == label then
+            for _, field in ipairs(regions) do
+                if field ~= name and field.kind == "FontString" and field.owner == name.owner
+                    and field:IsVisible() and field.text == value then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function IsPageButton(frame)
+    return frame.text == "Previous" or frame.text == "Next"
 end
 
 local function HasAtlas(atlas)
@@ -405,7 +427,7 @@ LoadAddon(true)
 Reply(LastRequest("HELLO"), "ERR", "FORBIDDEN")
 assert(#messages == 1 and HasText("Forbidden"), "A regular account must stay on diagnostics.")
 assert(not HasText("Delete Spawn"))
-assert(not FindWidget("Button", function(frame) return frame:GetName() == "WoWEditorInspectorSpawn" end))
+assert(not FindWidget("Button", function(frame) return frame:GetName() == "WoWEditorInspectorGeneral" end))
 Click(Button("Test Connection"))
 Reply(LastRequest("HELLO"), "ERR", "FORBIDDEN")
 assert(#messages == 2 and HasText("Forbidden"), "Manual diagnostics must remain available.")
@@ -447,7 +469,7 @@ assert(WoWEditorWorkspace.template == "ButtonFrameTemplate" and HasAtlas("spellb
 assert(WoWEditorWorkspace.selectedTab == 1 and WoWEditorWorkspace.numTabs == 1)
 assert(WoWEditorWorkspaceTab1.template == "PanelTabButtonTemplate" and WoWEditorWorkspaceTab1:GetText() == "Creatures")
 assert(WoWEditorWorkspace.scale < 1 and WoWEditorWorkspace.scale > 0.9)
-assert(not FindWidget("Button", IsCatalogPageButton))
+assert(not FindWidget("Button", IsPageButton))
 
 local beforeNext = #messages
 SlashCmdList.WOWEDITOR()
@@ -522,7 +544,7 @@ assert(HasText("1 match"))
 Click(Row("Raven"))
 Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven%2C wild%7Cclaw%25|Wind%7CHollow|1|0|14|2")
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "1|77")
-assert(HasText("Wind||Hollow") and HasInspectorField("Entry", 101) and HasText("Template default"))
+assert(HasText("Wind||Hollow") and HasEntry(101) and HasText("Template default"))
 Click(Button(">"))
 assert(HasText("ID 77"))
 Click(Button(">"))
@@ -547,8 +569,9 @@ model.scripts.OnMouseWheel(model, -10)
 assert(model.zoom == 0, "Zoom should be lower-bounded.")
 Click(Button("<"))
 Advance(5.1)
-assert(HasText("Model preview unavailable") and HasInspectorField("Entry", 101))
+assert(HasText("Model preview unavailable") and HasEntry(101))
 Click(Button(">"))
+Click(Button("Position"))
 
 Click(Button("Preview NPC"))
 local lostStart = LastRequest("PREVIEW_START|101|88")
@@ -710,6 +733,7 @@ do
     Click(Row("Raven"))
     Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
     Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+    Click(Button("Position"))
     Click(Button("Preview NPC"))
     Reply(LastRequest("PREVIEW_START|101|0"), "OK", "slider_preview|1|101|77|103.25|200.01|12.75|45.0")
 
@@ -1004,7 +1028,7 @@ do
     end
     assert(initialOffsets[#initialOffsets] + 3 <= 34, "Initial prefetch must stay bounded even for a huge catalog.")
     assert(HasText("231877 creatures") and not HasText("Page 1"))
-    assert(not FindWidget("Button", IsCatalogPageButton))
+    assert(not FindWidget("Button", IsPageButton))
 
     local scrollbar = assert(WoWEditorTemplateScrollBar)
     assert(scrollbar.template == "UIPanelScrollBarTemplate" and scrollbar.orientation == "VERTICAL" and scrollbar:GetValue() == 0)
@@ -1053,7 +1077,7 @@ do
     Reply(LastRequest("NPC_DETAIL|" .. selectedEntry), "OK",
         ("%d|%s|Hollow|1|0|14|1"):format(selectedEntry, CatalogName(visibleOffset)))
     Reply(LastRequest("NPC_DISPLAYS|" .. selectedEntry .. "|0"), "OK", "0|77")
-    assert(HasInspectorField("Entry", selectedEntry), "Foreground details must complete ahead of subsequent prefetch.")
+    assert(HasEntry(selectedEntry), "Foreground details must complete ahead of subsequent prefetch.")
     PumpCatalog(#messages, catalogTotal, revision)
 
     local beforeEnd = #messages
@@ -1133,96 +1157,124 @@ do
     Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
 
     local general = NamedWidget("Button", "WoWEditorInspectorGeneral")
-    local combat = NamedWidget("Button", "WoWEditorInspectorCombat")
-    local movement = NamedWidget("Button", "WoWEditorInspectorMove")
-    local other = NamedWidget("Button", "WoWEditorInspectorOther")
-    local spawn = NamedWidget("Button", "WoWEditorInspectorSpawn")
-    local generalPage = LastRequest("NPC_INSPECT|101|GENERAL|0")
-    local generalFields = "6|101|Native%7C label,Raven%2C wing%7Ctip%25|Primary habitat,Hollow marsh|Tag,Rook|Size,2|Role,Scout|Family,Lake"
-    Reply(generalPage, "OK", generalFields)
-    assert(HasInspectorField("Native|| label", "Raven, wing||tip%"), "Inspector labels and values must decode independently.")
-    assert(FindWidget("PlayerModel", function(frame) return frame.display == 77 end))
+    local position = NamedWidget("Button", "WoWEditorInspectorPosition")
+    local generalPanel = NamedWidget("Frame", "WoWEditorGeneralPanel")
+    local positionPanel = assert(WoWEditorPositionPanel)
+    local toolbar = NamedWidget("Frame", "WoWEditorCreatureActions")
+    assert(general.template == "PanelTopTabButtonTemplate" and position.template == "PanelTopTabButtonTemplate")
+    assert(generalPanel:IsVisible() and not positionPanel:IsVisible() and not FindWidget("Button", IsPageButton))
+    assert(HasEntry(101) and HasText("Hollow") and FindWidget("PlayerModel", function(frame) return frame.display == 77 end))
+    for _, label in ipairs({ "Combat", "Move", "Other", "Spawn Target" }) do
+        assert(not FindWidget("Button", function(frame) return frame.text == label end))
+    end
 
-    local nextFields = NamedWidget("Button", "WoWEditorInspectorNext")
-    Click(nextFields)
-    local generalTail = LastRequest("NPC_INSPECT|101|GENERAL|6")
-    Reply(generalTail, "OK", "0|101|General tail,Marsh entry notes|Tag,Gull|Growth,4|Class,Shore|Species,Sparrow|Home,Basin")
-    assert(HasText("Marsh entry notes") and not nextFields:IsEnabled())
-    local beforePrevious = #messages
-    Click(NamedWidget("Button", "WoWEditorInspectorPrevious"))
+    local labels = { "Preview NPC", "Save", "Cancel", "Delete Spawn" }
+    local actions, anchors = {}, {}
+    local toolbarPoints, toolbarPointCount = toolbar.points, #toolbar.points
+    for index, label in ipairs(labels) do
+        actions[index] = Button(label)
+        anchors[index] = actions[index].points[1]
+    end
+
+    local function CheckToolbar(canPreview, canSave, canCancel, canDelete)
+        local enabled = { canPreview, canSave, canCancel, canDelete }
+        assert(toolbar:IsVisible() and toolbar.points == toolbarPoints and #toolbar.points == toolbarPointCount)
+        for index, label in ipairs(labels) do
+            local button = Button(label)
+            assert(button == actions[index] and button.owner == toolbar and #button.points == 1
+                and button.points[1] == anchors[index] and button:IsEnabled() == enabled[index],
+                ("The %s action must stay in the toolbar and follow the current world editing state."):format(label))
+        end
+    end
+
+    CheckToolbar(true, false, false, true)
+    local statsHead = LastRequest("NPC_INSPECT|101|COMBAT|0")
+    Reply(statsHead, "OK", "3|101|Context,Unbuffed creature baseline|Spawn level,11 – 12|Level source,Classic table")
+    local statsValues = LastRequest("NPC_INSPECT|101|COMBAT|3")
+    local statsComplete = #messages
+    Reply(statsValues, "OK", "8|101|Power type,Mana|Health,666 – 721|Armor,518|Max mana,0|Health rate,1.0x")
     Advance(0.26)
-    assert(#messages == beforePrevious and HasText("Hollow marsh") and not HasText("Marsh entry notes"),
-        "Previous must show the cached earlier fields without repeating the request.")
-
-    Click(movement)
-    local obsoleteSection = LastRequest("NPC_INSPECT|101|MOVEMENT|0")
-    local beforeSwitch = #messages
-    Click(combat)
-    assert(#messages == beforeSwitch, "A new inspector tab must wait for the current read to finish.")
-    Reply(obsoleteSection, "OK", "0|101|Obsolete field,Stale movement result")
-    assert(not HasText("Stale movement result"), "A late tab response must not populate the newly selected tab.")
-    local combatPage = ExpectNewRequest(beforeSwitch, "NPC_INSPECT|101|COMBAT|0")
-    Reply(combatPage, "OK", "0|101|Attack school,Frost combat profile")
-    assert(HasText("Frost combat profile") and not HasText("Marsh entry notes"))
-    local beforeZone = #messages
-    Event("ZONE_CHANGED")
-    assert(not HasText("Frost combat profile"), "Zone changes must clear the previous combat baseline.")
-    local newCombatContext = ExpectNewRequest(beforeZone, "NPC_INSPECT|101|COMBAT|0")
-    Reply(newCombatContext, "OK", "0|101|Attack school,New zone baseline")
-    assert(HasText("New zone baseline"))
-
-    Click(other)
-    Reply(LastRequest("NPC_INSPECT|101|OTHER|0"), "OK", "0|202|Wrong template,An unrelated creature")
-    assert(not HasText("An unrelated creature"), "A response must match the inspected template entry.")
-    Click(other)
-    Reply(LastRequest("NPC_INSPECT|101|OTHER|0"), "OK", "7|101|Incorrect offset,Skipped details")
-    assert(not HasText("Skipped details"), "The continuation offset must agree with the number of fields received.")
+    assert(#messages == statsComplete, "General needs no further requests once its four values are known.")
+    assert(HasStat("Level", "11 – 12") and HasStat("Health", "666 – 721") and HasStat("Mana", "0") and HasStat("Armor", "518"))
+    assert(not HasText("Unbuffed creature baseline") and not HasText("Classic table") and not HasText("Health rate")
+        and not FindWidget("Button", IsPageButton), "General must keep diagnostics and pagination out of sight.")
 
     local beforeTarget = #messages
     TargetCreature("Creature-0-1-0-1-101-0000000010")
-    Advance(0.26)
-    assert(#messages == beforeTarget, "Changing target must not query spawn data from a template tab.")
-    Click(spawn)
-    local originalSpawn = LastRequest("SPAWN_INSPECT|0|0")
-    local spawnID = "18446744073709551614"
-    Reply(originalSpawn, "OK", "2|" .. spawnID .. "|World spawn,Original persistent spawn|Entry,101")
-    assert(HasText("Original persistent spawn") and not HasText("New zone baseline"))
-    Click(nextFields)
-    local obsoleteTarget = LastRequest("SPAWN_INSPECT|" .. spawnID .. "|2")
-    local beforeRetarget = #messages
-    TargetCreature("Creature-0-1-0-1-202-0000000011")
-    assert(not HasText("Original persistent spawn"), "Retargeting must immediately clear the old spawn fields.")
-    Reply(obsoleteTarget, "OK", "0|" .. spawnID .. "|Old waypoint,Stale spawn result")
-    assert(not HasText("Stale spawn result"))
-    local newSpawn = ExpectNewRequest(beforeRetarget, "SPAWN_INSPECT|0|0")
-    Reply(newSpawn, "OK", "0|4294967296|World spawn,New persistent spawn")
-    assert(HasText("New persistent spawn") and not HasText("Original persistent spawn"))
-
     TargetCreature(nil)
-    assert(not HasText("New persistent spawn"), "Clearing the game target must clear the spawn fields.")
-    assert(HasText("Target a creature"))
-    local backToGeneral = #messages
+    Click(position)
+    assert(positionPanel:IsVisible() and not generalPanel:IsVisible() and not HasStat("Health", "666 – 721"))
+    CheckToolbar(true, false, false, true)
     Click(general)
-    Advance(0.26)
-    if #messages ~= backToGeneral then
-        Reply(LastRequest("NPC_INSPECT|101|GENERAL|0"), "OK", "0|101|Only a template,Hollow marsh")
-    end
-    assert(HasText("Hollow marsh") and not HasText("New persistent spawn"), "Spawn inspection must preserve the catalog template selection.")
+    assert(generalPanel:IsVisible() and HasStat("Health", "666 – 721") and #messages == beforeTarget,
+        "Target changes and switching back to cached General stats must not send requests.")
 
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|101|0"), "OK", "tab_preview|1|101|77|103.25|200.01|12.75|45.0")
+    CheckToolbar(false, true, true, false)
+    Click(position)
+    CheckToolbar(false, true, true, false)
+    local lateral = NamedWidget("Slider", "WoWEditorPlacementLateral")
+    local lateralValue = NamedWidget("EditBox", "WoWEditorPlacementLateralValue")
+    local range = NamedWidget("Button", "WoWEditorPlacementRange")
+    assert(lateral:GetValue() == 0 and range:GetText() == "Range ±50 yd")
+    Click(range)
+    local beforeMove = #messages
+    EnterExact(lateralValue, "-1.2")
+    local moved = ExpectNewRequest(beforeMove, "PREVIEW_SET|tab_preview|1|-12|0|0|0")
+    CheckToolbar(false, false, false, false)
+    Click(general)
+    assert(#messages == beforeMove + 1 and HasStat("Armor", "518"), "Switching tabs must leave a pending move intact.")
+    CheckToolbar(false, false, false, false)
+    Reply(moved, "OK", "tab_preview|2|101|77|103.25|201.21|12.75|45.0")
+    CheckToolbar(false, true, true, false)
+    Click(position)
+    assert(lateral:GetValue() == -1.2 and lateralValue:GetText() == "-1.2" and range:GetText() == "Range ±100 yd")
+    local beforeDraft = #messages
+    lateralValue:SetFocus()
+    lateralValue:TypeText("-1.4")
+    assert(not Button("Save"):IsEnabled())
+    Click(general)
+    local draft = ExpectNewRequest(beforeDraft, "PREVIEW_SET|tab_preview|2|-14|0|0|0")
+    Reply(draft, "OK", "tab_preview|3|101|77|103.25|201.41|12.75|45.0")
+    Click(position)
+    assert(lateralValue:GetText() == "-1.4", "Leaving Position must preserve a valid numerical draft.")
+    local precision = NamedWidget("Button", "WoWEditorPlacementMode")
+    Click(precision)
+    Click(general)
+    Click(position)
+    assert(precision:GetText() == "Sliders" and not lateral:IsVisible(), "Tab changes must retain precision mode.")
+    CheckToolbar(false, true, true, false)
+    Click(general)
+    Click(Button("Save"))
+    Reply(LastRequest("SPAWN_SAVE|tab_preview|3"), "OK", "18446744073709551614")
+    CheckToolbar(true, false, false, true)
+
+    local beforeZone = #messages
+    Event("ZONE_CHANGED")
+    assert(not HasStat("Health", "666 – 721"), "A new zone must clear the previous combat baseline.")
+    local refreshed = ExpectNewRequest(beforeZone, "NPC_INSPECT|101|COMBAT|0")
+    Reply(refreshed, "OK", "0|101|Spawn level,11|Health,687|Armor,518|Max mana,0")
+    assert(HasStat("Health", "687"))
+
+    Event("ZONE_CHANGED")
+    local abandoned = LastRequest("NPC_INSPECT|101|COMBAT|0")
     Click(Row("Harbor Wolf"))
     Reply(LastRequest("NPC_DETAIL|202"), "OK", "202|Harbor Wolf|Coast|1|0|14|1")
     Reply(LastRequest("NPC_DISPLAYS|202|0"), "OK", "0|88")
-    local refreshedGeneral = LastRequest("NPC_INSPECT|202|GENERAL|0")
-    Reply(generalPage, "OK", "0|101|Outdated selection,Stale Raven template")
-    assert(not HasText("Stale Raven template"))
-    Reply(refreshedGeneral, "OK", "0|202|Template source,Harbor Wolf record")
-    assert(HasText("Harbor Wolf record") and not HasText("Hollow marsh"))
-    assert(FindWidget("PlayerModel", function(frame) return frame.display == 88 end) and Button("Preview NPC"):IsEnabled())
-    Click(combat)
+    local secondStats = LastRequest("NPC_INSPECT|202|COMBAT|0")
+    Reply(abandoned, "OK", "0|101|Health,999|Armor,999|Max mana,999|Spawn level,99")
+    assert(not HasStat("Health", "999") and not HasStat("Health", "687"))
+    Reply(secondStats, "OK", "0|202|Spawn level,14|Health,288|Armor,329|Max power (raw),100")
+    assert(HasStat("Level", "14") and HasStat("Health", "288") and HasStat("Mana", "None") and HasStat("Armor", "329"),
+        "A different power resource is not presented as mana.")
+    assert(FindWidget("PlayerModel", function(frame) return frame.display == 88 end))
+
     local beforeForbidden = #messages
-    Reply(LastRequest("NPC_INSPECT|202|COMBAT|0"), "ERR", "FORBIDDEN")
+    Event("ZONE_CHANGED")
+    Reply(ExpectNewRequest(beforeForbidden, "NPC_INSPECT|202|COMBAT|0"), "ERR", "FORBIDDEN")
     Advance(0.26)
-    assert(#messages == beforeForbidden and not HasText("Harbor Wolf record"), "Permission changes must stop inspector reads and clear values.")
+    assert(#messages == beforeForbidden + 1 and not HasStat("Health", "288"), "Permission changes must stop General reads and clear values.")
     assert(HasText("Forbidden") or HasText("permission") or HasText("FORBIDDEN"), "Permission denial must be visible.")
 end
 
@@ -1238,7 +1290,7 @@ local beforeLegacyDisplay = #messages
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
 Advance(0.26)
 assert(#messages == beforeLegacyDisplay, "Older servers must keep basic details without sending unsupported inspector requests.")
-assert(WoWEditorWorkspace:IsVisible() and HasText("Model preview unavailable") and HasInspectorField("Entry", 101))
+assert(WoWEditorWorkspace:IsVisible() and HasText("Model preview unavailable") and HasEntry(101))
 assert(Button("Preview NPC"):IsEnabled() and not HasAtlas("spellbook-Page-Left-C60"))
 Click(Button("Preview NPC"))
 Reply(LastRequest("PREVIEW_START|101|0"), "OK", "legacy_preview|1|101|77|103.25|200.01|12.75|45.0")
@@ -1246,4 +1298,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, catalog, model, template and spawn inspector, placement, save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, catalog, model, General and Position tabs, global toolbar, placement, save and staged deletion in the mocked client")
