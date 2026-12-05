@@ -37,12 +37,13 @@ constexpr auto PreviewLifetime = 5min;
 constexpr auto DeleteLifetime = 30s;
 constexpr auto ReceiptLifetime = 2min;
 constexpr float PreviewDistance = 5.0f;
-constexpr float MaxEditorDistance = 30.0f;
+constexpr float MaxPreviewDistance = 150.0f;
+constexpr float MaxDeleteDistance = 30.0f;
 constexpr float MaxRaise = 10.0f;
 constexpr float MaxFloorChange = 6.0f;
 constexpr float Epsilon = 0.02f;
 constexpr float RadiansPerDegree = std::numbers::pi_v<float> / 180.0f;
-constexpr int32 MaxSideOrForwardTenths = 300;
+constexpr int32 MaxSideOrForwardTenths = 1000;
 constexpr int32 MaxElevationTenths = 100;
 constexpr std::array MoveSteps{ 0.1f, 0.5f, 1.0f, 5.0f };
 constexpr std::array RotateSteps{ 5.0f, 15.0f, 45.0f };
@@ -234,7 +235,7 @@ bool HasPersistablePhase(Player const& player)
 bool IsValidLocation(Player const& player, Position const& pos)
 {
     return MapManager::IsValidMapCoord(player.GetMapId(), pos) &&
-        player.GetExactDist(pos) <= MaxEditorDistance && player.GetMap()->IsGridLoaded(pos) &&
+        player.GetExactDist(pos) <= MaxPreviewDistance && player.GetMap()->IsGridLoaded(pos) &&
         player.IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 1.0f);
 }
 
@@ -696,7 +697,7 @@ std::string_view GetSelectionDeleteRejection(Player const& player, Creature cons
         return "DELETE_MAP";
     if (!player.InSamePhase(&creature))
         return "DELETE_PHASED";
-    if (player.GetExactDist(creature) > MaxEditorDistance)
+    if (player.GetExactDist(creature) > MaxDeleteDistance)
         return "DELETE_DISTANCE";
     return Persistence::GetDeleteRejection(creature);
 }

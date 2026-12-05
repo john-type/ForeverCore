@@ -1158,13 +1158,13 @@ local function CreateWorkspace()
     divider:SetColorTexture(0.39, 0.24, 0.12, 0.65)
 
     AddLabel(right, "GameFontNormal", 17, -279, "World Preview", true)
+    AddLabel(right, "GameFontNormalSmall", 330, -282, "Elevation above ground", true)
     view.place = Button(right, 17, -302, 120, "Preview NPC", StartPreview)
     view.save = Button(right, 145, -302, 83, "Save", SaveSpawn)
     view.cancel = Button(right, 236, -302, 83, "Cancel", CancelPreview)
     view.delete = Button(right, 332, -302, 128, "Delete Spawn", StageDelete)
 
     view.placementControls = editor.CreatePlacementControls(right, SetPlacementValue, PlacementInteraction, ResetPlacement, Notice)
-    AddLabel(right, "GameFontNormalSmall", 155, -439, "Elevation above ground", true)
 
     local confirmation = CreateFrame("Frame", "WoWEditorDeleteConfirmation", frame, "ButtonFrameTemplate")
     confirmation:SetFrameStrata("FULLSCREEN_DIALOG")

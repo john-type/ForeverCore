@@ -1,8 +1,8 @@
 local _, editor = ...
 
 local axes = {
-    { name = "Lateral", label = "Lateral (Left / Right)", reach = 5, limit = 30, factor = 10 },
-    { name = "Forward", label = "Forward / Back", reach = 5, limit = 30, factor = 10 },
+    { name = "Lateral", label = "Lateral (Left / Right)", limit = 100, factor = 10 },
+    { name = "Forward", label = "Forward / Back", limit = 100, factor = 10 },
     { name = "Elevation", label = "Elevation (Raise / Lower)", reach = 3, limit = 10, factor = 10, minimum = 0 },
     { name = "Rotation", label = "Rotation", reach = 360, limit = 360, factor = 1, minimum = 0 },
 }
@@ -16,6 +16,7 @@ local nudges = {
 
 local moveSteps = { 1, 5, 10, 50 }
 local turnSteps = { 1, 5, 15, 45 }
+local horizontalRanges = { 5, 25, 50, 100 }
 
 local function ToTicks(value, factor)
     local magnitude = math.floor(math.abs(value) * factor + 0.5)
@@ -40,7 +41,7 @@ end
 local function SyncSlider(row)
     local axis = row.axis
     local value = (row.ticks or 0) / axis.factor
-    local reach = math.max(row.reach or axis.reach, math.ceil(math.abs(value)))
+    local reach = math.max(row.reach or row.baseReach, math.ceil(math.abs(value)))
     row.painting = true
     if row.reach ~= reach then
         row.slider:SetMinMaxValues(axis.minimum or -reach, reach)
@@ -73,6 +74,7 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
     local canReset = false
     local buttonMode = false
     local moveStep, turnStep = 1, 1
+    local horizontalRange = 3
     local nudgeButtons = {}
     local sliderPanel = CreateFrame("Frame", "WoWEditorPlacementSliders", parent)
     sliderPanel:SetAllPoints()
@@ -160,7 +162,8 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         input:SetJustifyH("RIGHT")
         input:SetMaxLetters(16)
 
-        local row = { axis = axis, index = index, slider = slider, input = input }
+        local row = { axis = axis, index = index, slider = slider, input = input,
+            baseReach = axis.reach or horizontalRanges[horizontalRange] }
         rows[index] = row
         slider:SetScript("OnValueChanged", function(_, value)
             if not enabled or buttonMode or row.painting then return end
@@ -234,6 +237,19 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         button:SetText(("Turn %d°"):format(turnSteps[turnStep]))
     end)
 
+    local rangeButton = CreateButton(sliderPanel, "WoWEditorPlacementRange", 155, -434, 150,
+        ("Range ±%d yd"):format(horizontalRanges[horizontalRange]), function(button)
+            if not enabled or buttonMode or controls:IsEditing() then return end
+            horizontalRange = horizontalRange % #horizontalRanges + 1
+            local reach = horizontalRanges[horizontalRange]
+            button:SetText(("Range ±%d yd"):format(reach))
+            for index = 1, 2 do
+                local row = rows[index]
+                row.baseReach, row.reach = reach, nil
+                SyncSlider(row)
+            end
+        end)
+
     local function UpdateModeEnabled()
         for _, row in ipairs(rows) do
             row.slider:SetEnabled(enabled and not buttonMode)
@@ -241,6 +257,7 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         end
         moveStepButton:SetEnabled(enabled and buttonMode)
         turnStepButton:SetEnabled(enabled and buttonMode)
+        rangeButton:SetEnabled(enabled and not buttonMode and not controls:IsEditing())
         UpdateNudgeButtons()
     end
 
