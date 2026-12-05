@@ -393,6 +393,37 @@ Reply(repeatedSave, "ERR", "SAVED_WITHOUT_LIVE_SPAWN|" .. spawnID)
 assert(HasText(spawnID) and HasText("could not be loaded") and not Button("Save"):IsEnabled(),
     "A durable save with failed live registration must report its ID and release the preview.")
 
+local deleteRejections = {
+    { "SELECT_PERSISTENT_CREATURE", "Target a permanent creature" },
+    { "DELETE_DISTANCE", "Move closer" },
+    { "DELETE_MAP", "outdoor map" },
+    { "DELETE_COMBAT", "leave combat" },
+    { "DELETE_CONDITION", "world condition uses this specific spawn" },
+    { "DELETE_PRIVATE", "visible only in a private context" },
+    { "DELETE_VEHICLE", "creature is a vehicle" },
+    { "DELETE_TRIGGER", "server-managed trigger" },
+    { "DELETE_ENCOUNTER", "managed by an encounter" },
+    { "DELETE_TRANSPORT", "attached to a transport" },
+    { "DELETE_PHASED", "special phase or terrain" },
+    { "DELETE_GROUP", "spawn group" },
+    { "DELETE_TRACKED", "managed by spawn tracking" },
+    { "DELETE_POOL", "respawn pool" },
+    { "DELETE_MULTIPLE", "more than one live creature" },
+    { "DELETE_FORMATION", "creature formation" },
+    { "DELETE_EVENT", "world event" },
+    { "DELETE_SPAWN_AI", "SmartAI script uses this specific spawn" },
+    { "DELETE_LINKED_RESPAWN", "linked to another object's respawn" },
+    { "DELETE_NOT_ALLOWED", "cannot be removed with the editor" },
+}
+for _, scenario in ipairs(deleteRejections) do
+    Click(Button("Delete Spawn"))
+    local messagesBeforeReply = #messages
+    Reply(LastRequest("DELETE_STAGE"), "ERR", scenario[1])
+    assert(HasText(scenario[2]), "Expected a specific explanation for " .. scenario[1])
+    assert(#messages == messagesBeforeReply and Button("Delete Spawn"):IsEnabled())
+    assert(not FindWidget("Button", function(frame) return frame.text == "Confirm Delete" end))
+end
+
 Click(Button("Delete Spawn"))
 local stage = LastRequest("DELETE_STAGE")
 local messageCount = #messages
@@ -416,10 +447,17 @@ Reply(LastRequest("DELETE_CONFIRM|delete_3"), "ERR", "STALE_DELETE")
 assert(HasText("confirmation expired") and not FindWidget("Button", function(frame) return frame.text == "Confirm Delete" end))
 
 Click(Button("Delete Spawn"))
+Reply(LastRequest("DELETE_STAGE"), "OK", "delete_protected|" .. spawnID .. "|101|0|103.25|200.01|12.75|Raven")
+Click(Button("Confirm Delete"))
+Reply(LastRequest("DELETE_CONFIRM|delete_protected"), "ERR", "DELETE_FORMATION")
+assert(HasText("creature formation") and Button("Delete Spawn"):IsEnabled())
+assert(not FindWidget("Button", function(frame) return frame.text == "Confirm Delete" end))
+
+Click(Button("Delete Spawn"))
 Reply(LastRequest("DELETE_STAGE"), "OK", "delete_4|" .. spawnID .. "|101|0|103.25|200.01|12.75|Raven")
 Click(Button("Confirm Delete"))
 Reply(LastRequest("DELETE_CONFIRM|delete_4"), "ERR", "DELETED_WITH_CLEANUP_ERROR|" .. spawnID)
-assert(HasText("Removed spawn " .. spawnID .. " from the database"))
+assert(HasText("Removed spawn " .. spawnID) and HasText("respawn data"))
 assert(not FindWidget("Button", function(frame) return frame.text == "Confirm Delete" end))
 
 Click(Button("Search"))

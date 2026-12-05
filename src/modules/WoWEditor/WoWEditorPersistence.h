@@ -3,6 +3,8 @@
 
 #include "Define.h"
 #include <functional>
+#include <string>
+#include <string_view>
 
 class Creature;
 class Map;
@@ -26,12 +28,13 @@ struct Result
 {
     Status Outcome;
     uint64 SpawnId;
+    std::string Rejection = {};
 };
 
 using Callback = std::function<void(Result)>;
 
 bool IsSupportedMap(Map const& map);
-bool CanDeleteSpawn(Creature const& creature);
+std::string_view GetDeleteRejection(Creature const& creature);
 
 // Run these on the world thread. Validation errors can complete inline.
 void Save(uint32 entry, uint32 display, Map& map, Position const& position, Callback callback);

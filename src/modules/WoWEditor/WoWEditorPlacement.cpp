@@ -476,7 +476,7 @@ CatalogReply PersistenceReply(Persistence::Result const& result)
         case Persistence::Status::Success:
             return { true, std::to_string(result.SpawnId) };
         case Persistence::Status::Invalid:
-            return Error("INVALID_CONTEXT");
+            return Error(result.Rejection.empty() ? "INVALID_CONTEXT" : result.Rejection);
         case Persistence::Status::Busy:
             return Error("BUSY");
         case Persistence::Status::DatabaseError:
@@ -555,10 +555,15 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
     return FindReceipt(session, MutationKind::Save, token, revision)->Reply.value_or(Error("PENDING"));
 }
 
-bool IsEditableSelection(Player const& player, Creature const& creature)
+std::string_view GetSelectionDeleteRejection(Player const& player, Creature const& creature)
 {
-    return creature.IsInWorld() && creature.GetMap() == player.GetMap() && player.InSamePhase(&creature) &&
-        player.GetExactDist(creature) <= MaxEditorDistance && Persistence::CanDeleteSpawn(creature);
+    if (!creature.IsInWorld() || creature.GetMap() != player.GetMap())
+        return "DELETE_MAP";
+    if (!player.InSamePhase(&creature))
+        return "DELETE_PHASED";
+    if (player.GetExactDist(creature) > MaxEditorDistance)
+        return "DELETE_DISTANCE";
+    return Persistence::GetDeleteRejection(creature);
 }
 
 CatalogReply StageDelete(Player& player, Session& session, std::string_view arguments)
@@ -570,11 +575,11 @@ CatalogReply StageDelete(Player& player, Session& session, std::string_view argu
 
     Unit* selected = player.GetSelectedUnit();
     Creature* creature = selected ? selected->ToCreature() : nullptr;
-    if (!creature || creature->IsPet() || creature->IsTotem() || creature->ToTempSummon() || !creature->GetSpawnId())
+    if (!creature)
         return Error("SELECT_PERSISTENT_CREATURE");
+    if (std::string_view const rejection = GetSelectionDeleteRejection(player, *creature); !rejection.empty())
+        return Error(rejection);
     CreatureData const* data = creature->GetCreatureData();
-    if (!data || !IsEditableSelection(player, *creature))
-        return Error("DELETE_NOT_ALLOWED");
 
     if (!session.PendingDelete || session.PendingDelete->Guid != creature->GetGUID() ||
         !MatchesPosition(session.PendingDelete->SpawnPoint, data->spawnPoint))
@@ -608,9 +613,10 @@ CatalogReply ConfirmDelete(Player& player, Session& session, std::string_view ar
     Creature* creature = player.GetMap()->GetCreature(target.Guid);
     CreatureData const* data = creature ? creature->GetCreatureData() : nullptr;
     if (!data || player.GetSelectedUnit() != creature || creature->GetSpawnId() != target.SpawnId || creature->GetEntry() != target.Entry ||
-        data->mapId != target.World.MapId || !MatchesPosition(data->spawnPoint, target.SpawnPoint) ||
-        !IsEditableSelection(player, *creature))
+        data->mapId != target.World.MapId || !MatchesPosition(data->spawnPoint, target.SpawnPoint))
         return Error("STALE_DELETE");
+    if (std::string_view const rejection = GetSelectionDeleteRejection(player, *creature); !rejection.empty())
+        return Error(rejection);
 
     Persistence::Delete(target.SpawnId, BeginMutation(player, session, MutationKind::Delete, target.Token));
     return FindReceipt(session, MutationKind::Delete, token)->Reply.value_or(Error("PENDING"));

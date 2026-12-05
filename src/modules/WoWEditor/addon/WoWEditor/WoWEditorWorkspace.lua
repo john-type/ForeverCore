@@ -26,7 +26,25 @@ local errors = {
     BAD_REQUEST = "The server rejected the request.",
     BUSY = "The server is still finishing an editor operation. Try again shortly.",
     DATABASE_ERROR = "The database operation did not finish cleanly. Check the server before starting a new operation.",
+    DELETE_COMBAT = "Wait for the targeted creature to leave combat and try again.",
+    DELETE_CONDITION = "A world condition uses this specific spawn.",
+    DELETE_DISTANCE = "Move closer to the targeted creature and try again.",
+    DELETE_ENCOUNTER = "This boss is managed by an encounter.",
+    DELETE_EVENT = "This spawn belongs to a world event.",
+    DELETE_FORMATION = "This spawn is part of a creature formation.",
+    DELETE_GROUP = "This spawn belongs to a spawn group.",
+    DELETE_LINKED_RESPAWN = "This spawn is linked to another object's respawn.",
+    DELETE_MAP = "Choose a spawn on an outdoor map that supports deletion.",
+    DELETE_MULTIPLE = "The server sees more than one live creature for this spawn.",
     DELETE_NOT_ALLOWED = "That spawn cannot be removed with the editor.",
+    DELETE_PHASED = "This spawn belongs to a special phase or terrain.",
+    DELETE_POOL = "This spawn belongs to a respawn pool.",
+    DELETE_PRIVATE = "This creature is visible only in a private context.",
+    DELETE_SPAWN_AI = "A SmartAI script uses this specific spawn.",
+    DELETE_TRACKED = "This spawn is managed by spawn tracking.",
+    DELETE_TRANSPORT = "This spawn is attached to a transport.",
+    DELETE_TRIGGER = "This creature is a server-managed trigger.",
+    DELETE_VEHICLE = "This creature is a vehicle.",
     DISABLED = "The world editor is disabled on this server.",
     FORBIDDEN = "This account no longer has world editor permission.",
     INVALID_CONTEXT = "This operation is unavailable at your current location or in your current state.",
@@ -293,7 +311,7 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         Notice("Save unconfirmed for spawn " .. spawnID .. ". Check the server before placing it again.")
     elseif code == "DELETED_WITH_CLEANUP_ERROR" and spawnID then
         ClearDelete()
-        Notice("Removed spawn " .. spawnID .. " from the database. World cleanup did not finish.")
+        Notice("Removed spawn " .. spawnID .. ". Check its linked records and respawn data on the server.")
     elseif code == "DELETE_UNCONFIRMED" and spawnID then
         ClearDelete()
         Notice("Delete unconfirmed for spawn " .. spawnID .. ". Check the server before trying again.")

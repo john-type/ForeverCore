@@ -68,13 +68,13 @@ Creature const* GetSingleLiveCreature(Map const& map, uint64 spawnId)
     return first->second;
 }
 
-void FinishDelete(uint64 spawnId, Status status, Callback const& callback)
+void FinishDelete(uint64 spawnId, Status status, Callback const& callback, std::string_view rejection = {})
 {
     PendingDeletions.erase(spawnId);
-    callback({ status, spawnId });
+    callback({ status, spawnId, std::string(rejection) });
 }
 
-void RemoveDeletedSpawn(uint64 spawnId, uint32 mapId, Callback callback)
+void RemoveDeletedSpawn(uint64 spawnId, uint32 mapId, bool worldCleanupComplete, Callback callback)
 {
     CharacterDatabaseTransaction transaction = CharacterDatabase.BeginTransaction();
     Creature::RemoveSpawnFromWorld(mapId, spawnId, transaction, true);
@@ -91,56 +91,91 @@ void RemoveDeletedSpawn(uint64 spawnId, uint32 mapId, Callback callback)
     }
 
     Transactions.AddCallback(CharacterDatabase.AsyncCommitTransaction(transaction)).AfterComplete(
-        [spawnId, mapId, callback = std::move(callback)](bool)
+        [spawnId, mapId, worldCleanupComplete, callback = std::move(callback)](bool)
         {
             std::string const query = Trinity::StringFormat(
                 "SELECT COUNT(*) FROM respawn WHERE type = {} AND spawnId = {} AND mapId = {} AND instanceId = 0",
                 uint16(SPAWN_TYPE_CREATURE), spawnId, mapId);
             Queries.AddCallback(CharacterDatabase.AsyncQuery(query.c_str()).WithCallback(
-                [spawnId, callback](QueryResult result)
+                [spawnId, worldCleanupComplete, callback](QueryResult result)
                 {
-                    FinishDelete(spawnId, result && result->Fetch()[0].GetUInt64() == 0
+                    FinishDelete(spawnId, worldCleanupComplete && result && result->Fetch()[0].GetUInt64() == 0
                         ? Status::Success : Status::DeletedWithCleanupError, callback);
                 }));
         });
 }
 
-std::string DeletePredicate(CreatureData const& data)
+std::string SpawnCoordinateChanged(std::string_view column, float coordinate)
 {
-    Position const& position = data.spawnPoint;
-    // Compare the stored position and guard references again in the DELETE.
-    // The numbers come from the checked CreatureData, never client strings.
-    return Trinity::StringFormat(
-        "c.guid = {0} AND c.map = {1} AND c.id = {2} "
-        "AND ABS(c.position_x - {3:.17g}) <= 0.0001 AND ABS(c.position_y - {4:.17g}) <= 0.0001 "
-        "AND ABS(c.position_z - {5:.17g}) <= 0.0001 AND ABS(c.orientation - {6:.17g}) <= 0.0001 "
-        "AND COALESCE(c.ScriptName, '') = '' AND COALESCE(c.StringId, '') IN ('', '{7}') "
-        "AND c.phaseUseFlags = 0 AND c.phaseid = 0 AND c.phasegroup = 0 AND c.terrainSwapMap = -1 "
-        "AND NOT EXISTS (SELECT 1 FROM creature_formations f WHERE f.leaderGUID = c.guid OR f.memberGUID = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM creature_addon a WHERE a.guid = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM creature_movement_override m WHERE m.SpawnId = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM creature_static_flags_override f WHERE f.SpawnId = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM spawn_group g WHERE g.spawnType = 0 AND g.spawnId = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM spawn_tracking t WHERE t.SpawnType = 0 AND t.SpawnId = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM pool_members p WHERE p.type = 0 AND p.spawnId = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM game_event_creature e WHERE e.guid = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM game_event_model_equip e WHERE e.guid = c.guid) "
-        "AND NOT EXISTS (SELECT 1 FROM smart_scripts s WHERE s.source_type = 0 AND s.entryorguid = -CAST(c.guid AS DECIMAL(20))) "
-        "AND NOT EXISTS (SELECT 1 FROM linked_respawn l WHERE (l.guid = c.guid AND l.linkType IN (0, 1)) "
-        "OR (l.linkedGuid = c.guid AND l.linkType IN (0, 3)))",
-        data.spawnId, data.mapId, data.id, double(position.GetPositionX()), double(position.GetPositionY()),
-        double(position.GetPositionZ()), double(position.GetOrientation()), Creature::FixedDisplaySpawnStringId);
+    // Core startup reads FLOATs through the text protocol, which can round the
+    // stored value. Match that representation as well as the original FLOAT.
+    return Trinity::StringFormat("(ABS({0} - {1:.17g}) > 0.0001 "
+        "AND ABS(CAST(CAST({0} AS CHAR) AS FLOAT) - {1:.17g}) > 0.0001)", column, double(coordinate));
 }
 
-void SubmitDelete(uint64 spawnId, uint32 mapId, std::string const& predicate, Callback callback)
+std::string DeleteEligibility(CreatureData const& data)
+{
+    Position const& position = data.spawnPoint;
+    // Creature::LoadFromDB resolves imported Classic spawn heights, and Position
+    // normalizes facing. The SQL check also accepts those original representations.
+    // Use the same check before and during the DELETE, with values from CreatureData.
+    return Trinity::StringFormat(
+        "CASE WHEN c.guid IS NULL OR c.map <> {0} OR c.id <> {1} "
+        "OR TRIM(c.spawnDifficulties) <> '{6}' "
+        "OR {2} OR {3} OR (c.position_z > -14999 AND {4}) "
+        "OR ABS(MOD(ABS(c.orientation - {5:.17g}) + PI(), 2 * PI()) - PI()) > 0.0001 THEN 'STALE_DELETE' "
+        "WHEN c.phaseUseFlags <> 0 OR COALESCE(c.phaseid, 0) <> 0 OR COALESCE(c.phasegroup, 0) <> 0 "
+        "OR c.terrainSwapMap <> -1 THEN 'DELETE_PHASED' "
+        "WHEN EXISTS (SELECT 1 FROM creature_formations f WHERE f.leaderGUID = c.guid OR f.memberGUID = c.guid) THEN 'DELETE_FORMATION' "
+        "WHEN EXISTS (SELECT 1 FROM spawn_group g WHERE g.spawnType = 0 AND g.spawnId = c.guid) THEN 'DELETE_GROUP' "
+        "WHEN EXISTS (SELECT 1 FROM spawn_tracking t WHERE t.SpawnType = 0 AND t.SpawnId = c.guid) THEN 'DELETE_TRACKED' "
+        "WHEN EXISTS (SELECT 1 FROM pool_members p WHERE p.type = 0 AND p.spawnId = c.guid) THEN 'DELETE_POOL' "
+        "WHEN EXISTS (SELECT 1 FROM game_event_creature e WHERE e.guid = c.guid) "
+        "OR EXISTS (SELECT 1 FROM game_event_model_equip e WHERE e.guid = c.guid) THEN 'DELETE_EVENT' "
+        // SmartAI can attach to a spawn or reference it by GUID in targets, events and actions.
+        "WHEN EXISTS (SELECT 1 FROM smart_scripts s WHERE s.source_type = 0 AND s.entryorguid = -CAST(c.guid AS DECIMAL(20))) "
+        "OR EXISTS (SELECT 1 FROM smart_scripts s WHERE (s.target_type = 10 AND s.target_param1 = c.guid) "
+        "OR (s.source_type = 0 AND s.event_type = 75 AND s.event_param1 = c.guid) "
+        "OR (s.action_type = 86 AND s.action_param3 = 10 AND s.action_param4 = c.guid) "
+        "OR (s.action_type = 133 AND s.action_param1 = 0 AND s.action_param2 = c.guid)) THEN 'DELETE_SPAWN_AI' "
+        // Both modern and legacy OBJECT_ENTRY_GUID conditions can name a creature spawn.
+        "WHEN EXISTS (SELECT 1 FROM conditions k WHERE k.ConditionValue3 = c.guid "
+        "AND ((k.ConditionTypeOrReference = 51 AND k.ConditionValue1 = 5) "
+        "OR (k.ConditionTypeOrReference = 31 AND k.ConditionValue1 = 3))) THEN 'DELETE_CONDITION' "
+        "WHEN EXISTS (SELECT 1 FROM linked_respawn l WHERE (l.guid = c.guid AND l.linkType IN (0, 1)) "
+        "OR (l.linkedGuid = c.guid AND l.linkType IN (0, 3))) THEN 'DELETE_LINKED_RESPAWN' "
+        "ELSE 'OK' END",
+        data.mapId, data.id, SpawnCoordinateChanged("c.position_x", position.GetPositionX()),
+        SpawnCoordinateChanged("c.position_y", position.GetPositionY()), SpawnCoordinateChanged("c.position_z", position.GetPositionZ()),
+        double(position.GetOrientation()), uint32(data.spawnDifficulties.front()));
+}
+
+// These overrides belong exclusively to a creature GUID. Their referenced templates
+// and waypoint paths can be shared and are deliberately outside the DELETE targets.
+constexpr char SpawnOwnedRows[] =
+    " LEFT JOIN creature_addon a ON a.guid = {0}"
+    " LEFT JOIN creature_movement_override m ON m.SpawnId = {0}"
+    " LEFT JOIN creature_static_flags_override s ON s.SpawnId = {0}"
+    " LEFT JOIN creature_classic_level_spawn v ON v.guid = {0}";
+
+QueryCallback ReadDeleteState(uint64 spawnId, std::string_view eligibility)
+{
+    std::string const query = Trinity::StringFormat(
+        "SELECT c.guid IS NOT NULL, {}, a.guid IS NULL AND m.SpawnId IS NULL AND s.SpawnId IS NULL AND v.guid IS NULL "
+        "FROM (SELECT CAST({} AS UNSIGNED) AS guid) requested LEFT JOIN creature c ON c.guid = requested.guid {} LIMIT 1",
+        eligibility, spawnId, Trinity::StringFormat(SpawnOwnedRows, "requested.guid"));
+    return WorldDatabase.AsyncQuery(query.c_str());
+}
+
+void SubmitDelete(uint64 spawnId, uint32 mapId, std::string eligibility, Callback callback)
 {
     WorldDatabaseTransaction transaction = WorldDatabase.BeginTransaction();
-    transaction->Append(Trinity::StringFormat("DELETE c FROM creature c WHERE {}", predicate).c_str());
+    transaction->Append(Trinity::StringFormat("DELETE c, a, m, s, v FROM creature c {} WHERE c.guid = {} AND ({}) = 'OK'",
+        Trinity::StringFormat(SpawnOwnedRows, "c.guid"), spawnId, eligibility).c_str());
     Transactions.AddCallback(WorldDatabase.AsyncCommitTransaction(transaction)).AfterComplete(
-        [spawnId, mapId, callback = std::move(callback)](bool)
+        [spawnId, mapId, eligibility = std::move(eligibility), callback = std::move(callback)](bool)
         {
-            std::string const query = Trinity::StringFormat("SELECT COUNT(*) FROM creature WHERE guid = {}", spawnId);
-            Queries.AddCallback(WorldDatabase.AsyncQuery(query.c_str()).WithCallback(
+            Queries.AddCallback(ReadDeleteState(spawnId, eligibility).WithCallback(
                 [spawnId, mapId, callback](QueryResult result)
                 {
                     if (!result)
@@ -148,13 +183,18 @@ void SubmitDelete(uint64 spawnId, uint32 mapId, std::string const& predicate, Ca
                         FinishDelete(spawnId, Status::DeleteUnconfirmed, callback);
                         return;
                     }
-                    if (result->Fetch()[0].GetUInt64() != 0)
+                    Field const* fields = result->Fetch();
+                    if (fields[0].GetUInt64() != 0)
                     {
-                        FinishDelete(spawnId, Status::DatabaseError, callback);
+                        std::string_view const rejection = fields[1].GetStringView();
+                        if (rejection == "OK")
+                            FinishDelete(spawnId, Status::DatabaseError, callback);
+                        else
+                            FinishDelete(spawnId, Status::Invalid, callback, rejection);
                         return;
                     }
 
-                    RemoveDeletedSpawn(spawnId, mapId, callback);
+                    RemoveDeletedSpawn(spawnId, mapId, fields[2].GetUInt64() != 0, callback);
                 }));
         });
 }
@@ -166,22 +206,40 @@ bool IsSupportedMap(Map const& map)
         && map.GetId() <= std::numeric_limits<uint16>::max();
 }
 
-bool CanDeleteSpawn(Creature const& creature)
+std::string_view GetDeleteRejection(Creature const& creature)
 {
     Map const* map = creature.FindMap();
     CreatureData const* data = creature.GetCreatureData();
-    if (!map || !IsSupportedMap(*map) || !creature.IsInWorld() || !creature.IsAlive() || creature.IsInCombat() || !data
-        || !data->spawnId || data->spawnId != creature.GetSpawnId() || data->id != creature.GetEntry()
-        || data->mapId != map->GetId() || !data->dbData || creature.GetTransport() || creature.IsPrivateObject()
-        || creature.IsSummon() || creature.IsPet() || creature.IsTotem() || creature.IsVehicle() || creature.IsTrigger()
-        || creature.IsDungeonBoss() || creature.GetScriptId() || !creature.GetAIName().empty() || creature.GetZoneScript())
-        return false;
-
-    return data->spawnGroupData == sObjectMgr->GetDefaultSpawnGroup() && !data->spawnTrackingData && !data->poolId
-        && !data->phaseUseFlags && !data->phaseId && !data->phaseGroup && data->terrainSwapMap == -1 && data->spawnPoint.IsPositionValid()
-        && data->spawnDifficulties.size() == 1 && data->spawnDifficulties.front() == map->GetDifficultyID()
-        && (data->StringId.empty() || data->StringId == Creature::FixedDisplaySpawnStringId)
-        && GetSingleLiveCreature(*map, data->spawnId) == &creature;
+    if (!data || !data->dbData || !data->spawnId || creature.IsSummon() || creature.IsPet() || creature.IsTotem())
+        return "SELECT_PERSISTENT_CREATURE";
+    if (creature.GetTransport())
+        return "DELETE_TRANSPORT";
+    if (!map || !IsSupportedMap(*map) || !creature.IsInWorld() || data->mapId != map->GetId()
+        || data->spawnDifficulties.size() != 1 || data->spawnDifficulties.front() != map->GetDifficultyID())
+        return "DELETE_MAP";
+    if (data->spawnId != creature.GetSpawnId() || data->id != creature.GetEntry() || !data->spawnPoint.IsPositionValid())
+        return "STALE_DELETE";
+    if (creature.IsInCombat())
+        return "DELETE_COMBAT";
+    if (creature.IsPrivateObject())
+        return "DELETE_PRIVATE";
+    if (creature.IsVehicle())
+        return "DELETE_VEHICLE";
+    if (creature.IsTrigger())
+        return "DELETE_TRIGGER";
+    if (creature.IsDungeonBoss())
+        return "DELETE_ENCOUNTER";
+    if (data->phaseUseFlags || data->phaseId || data->phaseGroup || data->terrainSwapMap != -1)
+        return "DELETE_PHASED";
+    if (data->spawnGroupData != sObjectMgr->GetDefaultSpawnGroup())
+        return "DELETE_GROUP";
+    if (data->spawnTrackingData)
+        return "DELETE_TRACKED";
+    if (data->poolId)
+        return "DELETE_POOL";
+    if (GetSingleLiveCreature(*map, data->spawnId) != &creature)
+        return "DELETE_MULTIPLE";
+    return {};
 }
 
 void Save(uint32 entry, uint32 display, Map& map, Position const& position, Callback callback)
@@ -245,9 +303,10 @@ void Delete(uint64 spawnId, Callback callback)
     CreatureData const* data = sObjectMgr->GetCreatureData(spawnId);
     Map const* map = data ? sMapMgr->FindMap(data->mapId, 0) : nullptr;
     Creature const* creature = map ? GetSingleLiveCreature(*map, spawnId) : nullptr;
-    if (!creature || !CanDeleteSpawn(*creature))
+    std::string_view const rejection = creature ? GetDeleteRejection(*creature) : "STALE_DELETE";
+    if (!rejection.empty())
     {
-        callback({ Status::Invalid, spawnId });
+        callback({ Status::Invalid, spawnId, std::string(rejection) });
         return;
     }
 
@@ -258,11 +317,10 @@ void Delete(uint64 spawnId, Callback callback)
     }
 
     uint32 const mapId = data->mapId;
-    std::string predicate = DeletePredicate(*data);
-    std::string const query = Trinity::StringFormat("SELECT COUNT(*) FROM creature c WHERE {}", predicate);
-    Queries.AddCallback(WorldDatabase.AsyncQuery(query.c_str()).WithCallback(
+    std::string eligibility = DeleteEligibility(*data);
+    Queries.AddCallback(ReadDeleteState(spawnId, eligibility).WithCallback(
         [spawnId, mapId, entry = data->id, position = data->spawnPoint, guid = creature->GetGUID(),
-            predicate = std::move(predicate), callback = std::move(callback)](QueryResult result)
+            eligibility = std::move(eligibility), callback = std::move(callback)](QueryResult result) mutable
         {
             if (!result)
             {
@@ -270,16 +328,28 @@ void Delete(uint64 spawnId, Callback callback)
                 return;
             }
 
-            Map const* currentMap = sMapMgr->FindMap(mapId, 0);
-            Creature const* current = currentMap ? GetSingleLiveCreature(*currentMap, spawnId) : nullptr;
-            if (result->Fetch()[0].GetUInt64() != 1 || !current || current->GetGUID() != guid || current->GetEntry() != entry
-                || !CanDeleteSpawn(*current) || current->GetCreatureData()->spawnPoint != position)
+            std::string_view const databaseRejection = result->Fetch()[1].GetStringView();
+            if (databaseRejection != "OK")
             {
-                FinishDelete(spawnId, Status::Invalid, callback);
+                FinishDelete(spawnId, Status::Invalid, callback, databaseRejection);
                 return;
             }
 
-            SubmitDelete(spawnId, mapId, predicate, callback);
+            Map const* currentMap = sMapMgr->FindMap(mapId, 0);
+            Creature const* current = currentMap ? GetSingleLiveCreature(*currentMap, spawnId) : nullptr;
+            if (!current || current->GetGUID() != guid || current->GetEntry() != entry || !current->GetCreatureData()
+                || current->GetCreatureData()->spawnPoint != position)
+            {
+                FinishDelete(spawnId, Status::Invalid, callback, "STALE_DELETE");
+                return;
+            }
+            if (std::string_view const currentRejection = GetDeleteRejection(*current); !currentRejection.empty())
+            {
+                FinishDelete(spawnId, Status::Invalid, callback, currentRejection);
+                return;
+            }
+
+            SubmitDelete(spawnId, mapId, std::move(eligibility), std::move(callback));
         }));
 }
 
