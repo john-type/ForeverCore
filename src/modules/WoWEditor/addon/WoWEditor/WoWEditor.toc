@@ -2,8 +2,10 @@
 ## Title: WoW Editor
 ## Notes: Browse NPCs and place creature spawns on an authorized ForeverCore server.
 ## Version: 0.2.0
+## SavedVariables: WoWEditorLayout
 
 WoWEditor.lua
 WoWEditorPlacementControls.lua
 WoWEditorInspector.lua
+WoWEditorWindowLayout.lua
 WoWEditorWorkspace.lua

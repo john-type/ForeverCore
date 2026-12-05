@@ -18,20 +18,42 @@ local targetGUID
 
 local function Noop() end
 
+local function AnchorOffset(point, width, height)
+    local x = point:find("LEFT", 1, true) and 0 or (point:find("RIGHT", 1, true) and width or width / 2)
+    local y = point:find("BOTTOM", 1, true) and 0 or (point:find("TOP", 1, true) and height or height / 2)
+    return x, y
+end
+
+local function ScreenRect(widget)
+    local scale = widget:GetEffectiveScale()
+    local width, height = widget:GetWidth() * scale, widget:GetHeight() * scale
+    local point, target, relative, x, y = widget:GetPoint()
+    if not point then return 0, 0, width, height end
+    if type(target) == "number" then
+        x, y, target, relative = target, relative, nil, nil
+    end
+    target = target or widget.owner
+    local left, bottom, targetWidth, targetHeight = ScreenRect(target)
+    local targetX, targetY = AnchorOffset(relative or point, targetWidth, targetHeight)
+    local localX, localY = AnchorOffset(point, width, height)
+    return left + targetX - localX + (x or 0) * scale,
+        bottom + targetY - localY + (y or 0) * scale, width, height
+end
+
 local function NewRegion(kind, name, owner)
     local widget = {
         kind = kind, name = name, owner = owner,
         shown = true, enabled = true, scripts = {}, events = {},
         text = "",
     }
-    -- Geometry and skinning do not need a rendered client for this test.
+    -- Record window geometry and interaction without rendering the client.
     for _, method in ipairs({
         "SetAllPoints", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
-        "EnableMouse", "RegisterForDrag", "StartMoving", "StopMovingOrSizing",
+        "EnableMouse", "RegisterForDrag", "SetUserPlaced",
         "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetHighlightTexture", "SetVerticalScroll",
-        "SetTextColor", "SetAutoFocus", "SetMaxLetters", "SetAlpha", "SetSize", "SetWidth", "SetHeight",
+        "SetTextColor", "SetAutoFocus", "SetMaxLetters", "SetAlpha",
         "SetTitle", "SetWordWrap", "SetSpacing", "SetObeyStepOnDrag", "SetStepsPerPage",
-        "SetTextInsets", "HighlightText",
+        "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture",
     }) do
         widget[method] = Noop
     end
@@ -40,6 +62,23 @@ local function NewRegion(kind, name, owner)
         self.points[#self.points + 1] = { ... }
     end
     function widget:ClearAllPoints() self.points = nil end
+    function widget:GetPoint(index) return unpack(self.points and self.points[index or 1] or {}) end
+    function widget:SetSize(width, height)
+        local changed = self.width ~= width or self.height ~= height
+        self.width, self.height = width, height
+        if changed and self.scripts.OnSizeChanged then
+            self.scripts.OnSizeChanged(self, width, height)
+        end
+    end
+    function widget:SetWidth(width) self:SetSize(width, self.height) end
+    function widget:SetHeight(height) self:SetSize(self.width, height) end
+    function widget:GetWidth() return self.width or 0 end
+    function widget:GetHeight() return self.height or 0 end
+    function widget:SetResizable(enabled) self.resizable = enabled end
+    function widget:SetResizeBounds(...) self.resizeBounds = { ... } end
+    function widget:StartMoving() self.moving = true end
+    function widget:StartSizing(edge) self.sizing = edge end
+    function widget:StopMovingOrSizing() self.moving, self.sizing = nil, nil end
     function widget:SetID(id) self.id = id end
     function widget:GetID() return self.id end
     function widget:GetName() return self.name end
@@ -57,6 +96,19 @@ local function NewRegion(kind, name, owner)
     end
     function widget:GetText() return self.text end
     function widget:SetScale(value) self.scale = value end
+    function widget:GetScale() return self.scale or 1 end
+    function widget:GetEffectiveScale()
+        return self:GetScale() * (self.owner and self.owner:GetEffectiveScale() or 1)
+    end
+    function widget:GetLeft()
+        local left = ScreenRect(self)
+        return left / self:GetEffectiveScale()
+    end
+    function widget:GetTop()
+        local _, bottom, _, height = ScreenRect(self)
+        return (bottom + height) / self:GetEffectiveScale()
+    end
+    function widget:GetRight() return self:GetLeft() + self:GetWidth() end
     function widget:EnableMouseWheel(enabled) self.mouseWheelEnabled = enabled end
     function widget:SetOrientation(orientation) self.orientation = orientation end
     function widget:SetValueStep(step) self.valueStep = step end
@@ -138,10 +190,10 @@ local function ResetClient()
     leftMouseDown = false
     targetGUID = nil
     WoWEditorWorkspace = nil
+    WoWEditorModelPreview = nil
     WoWEditorTemplateScroll, WoWEditorTemplateScrollBar = nil, nil
     UIParent = NewRegion("Frame", "UIParent")
-    function UIParent:GetWidth() return 800 end
-    function UIParent:GetHeight() return 620 end
+    UIParent:SetSize(800, 620)
     UISpecialFrames, SlashCmdList = {}, {}
 
     SOUNDKIT = { IG_SPELLBOOK_OPEN = 829, IG_SPELLBOOK_CLOSE = 830, IG_CHARACTER_INFO_TAB = 841 }
@@ -254,8 +306,9 @@ local function Advance(duration)
     clock = untilTime
 end
 
-local function LoadAddon(hasModel)
+local function LoadAddon(hasModel, layout)
     modelSupported = hasModel
+    WoWEditorLayout = layout
     ResetClient()
     local editor = {}
     for _, file in ipairs(addonFiles) do
@@ -468,7 +521,9 @@ assert(HasText("2 creatures"))
 assert(WoWEditorWorkspace.template == "ButtonFrameTemplate" and HasAtlas("spellbook-Page-Left-C60"))
 assert(WoWEditorWorkspace.selectedTab == 1 and WoWEditorWorkspace.numTabs == 1)
 assert(WoWEditorWorkspaceTab1.template == "PanelTabButtonTemplate" and WoWEditorWorkspaceTab1:GetText() == "Creatures")
-assert(WoWEditorWorkspace.scale < 1 and WoWEditorWorkspace.scale > 0.9)
+assert(WoWEditorWorkspace:GetScale() < 1 and WoWEditorWorkspace:GetLeft() > 0
+    and WoWEditorModelPreview:GetRight() * WoWEditorModelPreview:GetEffectiveScale() <= UIParent:GetWidth(),
+    "The docked pair must fit on a narrow screen.")
 assert(not FindWidget("Button", IsPageButton))
 
 local beforeNext = #messages
@@ -1020,9 +1075,9 @@ do
     Reply(LastRequest("HELLO"), "OK", "HELLO")
     local beforeCatalog = #messages
     Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", scrollingCapabilities)
-    local catalogTotal, revision = 231877, 37
+    local catalogTotal, revision, rowCount = 231877, 37, 9
     local initialOffsets = PumpCatalog(beforeCatalog, catalogTotal, revision)
-    assert(#initialOffsets >= 4 and initialOffsets[1] == 0, "Small wire chunks must still fill eleven visible rows.")
+    assert(#initialOffsets * 3 >= rowCount and initialOffsets[1] == 0, "Small wire chunks must still fill the compact catalog.")
     for index, offset in ipairs(initialOffsets) do
         assert(offset == (index - 1) * 3, "Catalog prefetch skipped or reread part of the initial window.")
     end
@@ -1033,15 +1088,15 @@ do
     local scrollbar = assert(WoWEditorTemplateScrollBar)
     assert(scrollbar.template == "UIPanelScrollBarTemplate" and scrollbar.orientation == "VERTICAL" and scrollbar:GetValue() == 0)
     local minimum, maximum = scrollbar:GetMinMaxValues()
-    assert(minimum == 0 and maximum == catalogTotal - 11, "The scrollbar must represent the complete catalog.")
+    assert(minimum == 0 and maximum == catalogTotal - rowCount, "The scrollbar must represent the complete catalog.")
     local firstRows = {}
-    for offset = 0, 10 do firstRows[Row(CatalogName(offset))] = true end
-    assert(not FindRow(CatalogName(11)), "Offscreen rows must stay outside the visible row pool.")
+    for offset = 0, rowCount - 1 do firstRows[Row(CatalogName(offset))] = true end
+    assert(not FindRow(CatalogName(rowCount)), "Offscreen rows must stay outside the visible row pool.")
 
     local beforeWheel = #messages
     WheelCatalog(-1)
     assert(scrollbar:GetValue() == 3 and not FindRow(CatalogName(0)))
-    assert(Row(CatalogName(3)) and Row(CatalogName(13)))
+    assert(Row(CatalogName(3)) and Row(CatalogName(3 + rowCount - 1)))
     PumpCatalog(beforeWheel, catalogTotal, revision)
     beforeWheel = #messages
     WheelCatalog(1)
@@ -1059,8 +1114,8 @@ do
     local frameCount = #frames
     scrollbar:SetValue(jump)
     local jumpOffsets = PumpCatalog(beforeJump, catalogTotal, revision)
-    assert(jumpOffsets[1] == jump and Row(CatalogName(jump + 10)), "Thumb jumps must address the chosen absolute offset.")
-    for offset = jump, jump + 10 do assert(firstRows[Row(CatalogName(offset))], "The list allocated a new row after jumping.") end
+    assert(jumpOffsets[1] == jump and Row(CatalogName(jump + rowCount - 1)), "Thumb jumps must address the chosen absolute offset.")
+    for offset = jump, jump + rowCount - 1 do assert(firstRows[Row(CatalogName(offset))], "The list allocated a new row after jumping.") end
     assert(#frames == frameCount and not FindRow(CatalogName(0)))
 
     local beforeBackground = #messages
@@ -1083,7 +1138,7 @@ do
     local beforeEnd = #messages
     scrollbar:SetValue(maximum)
     local endOffsets = PumpCatalog(beforeEnd, catalogTotal, revision)
-    assert(endOffsets[1] == catalogTotal - 11 and Row(CatalogName(catalogTotal - 1)))
+    assert(endOffsets[1] == catalogTotal - rowCount and Row(CatalogName(catalogTotal - 1)))
     beforeEnd = #messages
     WheelCatalog(-1)
     Advance(0.51)
@@ -1108,7 +1163,7 @@ do
     Reply(revised, "OK", CatalogSlice(0, replacementTotal, replacementRevision))
     local revisedOffsets = PumpCatalog(#messages, replacementTotal, replacementRevision, "Wind")
     assert(revisedOffsets[1] == 3 and scrollbar:GetValue() == 0 and HasText("13 matches"))
-    assert(Row(CatalogName(10)), "A changed revision must refill the first visible window.")
+    assert(Row(CatalogName(rowCount - 1)), "A changed revision must refill the first visible window.")
 
     input:SetText("Cloud,|%")
     Click(Button("Search"))
@@ -1259,6 +1314,9 @@ do
 
     Event("ZONE_CHANGED")
     local abandoned = LastRequest("NPC_INSPECT|101|COMBAT|0")
+    local companion = NamedWidget("Frame", "WoWEditorModelPreview")
+    Click(companion.CloseButton)
+    assert(not companion:IsVisible() and WoWEditorWorkspace:IsVisible(), "Closing the preview must leave the editor open.")
     Click(Row("Harbor Wolf"))
     Reply(LastRequest("NPC_DETAIL|202"), "OK", "202|Harbor Wolf|Coast|1|0|14|1")
     Reply(LastRequest("NPC_DISPLAYS|202|0"), "OK", "0|88")
@@ -1268,7 +1326,18 @@ do
     Reply(secondStats, "OK", "0|202|Spawn level,14|Health,288|Armor,329|Max power (raw),100")
     assert(HasStat("Level", "14") and HasStat("Health", "288") and HasStat("Mana", "None") and HasStat("Armor", "329"),
         "A different power resource is not presented as mana.")
+    assert(not companion:IsVisible(), "Selecting a creature must respect the hidden preview preference.")
+    local beforeReopen = #messages
+    Click(Button("Model Preview"))
     assert(FindWidget("PlayerModel", function(frame) return frame.display == 88 end))
+    assert(not FindWidget("PlayerModel", function(frame) return frame.display == 77 end) and #messages == beforeReopen,
+        "Reopening must use the current appearance without refetching the previous creature.")
+    SlashCmdList.WOWEDITOR()
+    assert(not WoWEditorWorkspace:IsVisible() and not companion:IsVisible(), "Closing the main window must also hide the companion.")
+    SlashCmdList.WOWEDITOR()
+    assert(WoWEditorWorkspace:IsVisible() and companion:IsVisible()
+        and FindWidget("PlayerModel", function(frame) return frame.display == 88 end),
+        "Reopening the editor must restore a visible companion with the current appearance.")
 
     local beforeForbidden = #messages
     Event("ZONE_CHANGED")
@@ -1276,6 +1345,73 @@ do
     Advance(0.26)
     assert(#messages == beforeForbidden + 1 and not HasStat("Health", "288"), "Permission changes must stop General reads and clear values.")
     assert(HasText("Forbidden") or HasText("permission") or HasText("FORBIDDEN"), "Permission denial must be visible.")
+end
+
+do
+    LoadAddon(true)
+    UIParent:SetSize(1600, 900)
+    Reply(LastRequest("HELLO"), "OK", "HELLO")
+    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
+    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
+
+    local main = WoWEditorWorkspace
+    local preview = NamedWidget("Frame", "WoWEditorModelPreview")
+    local point, relative, relativePoint, gap = preview:GetPoint()
+    assert(main:GetHeight() < 580 and preview.owner == UIParent and point == "TOPLEFT"
+        and relative == main and relativePoint == "TOPRIGHT" and gap > 0,
+        "A fresh companion should be separate and dock to the right of the shorter editor.")
+
+    Fire(main, "OnDragStart")
+    main:ClearAllPoints()
+    main:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", 40, 780)
+    Fire(main, "OnDragStop")
+    local mainLeft, mainTop = main:GetLeft(), main:GetTop()
+    assert(mainLeft == 40 and mainTop == 780 and preview:GetLeft() > main:GetRight(),
+        "A docked companion should move with the main window.")
+
+    local grip = NamedWidget("Button", "WoWEditorModelPreviewResize")
+    Fire(grip, "OnMouseDown", "LeftButton")
+    assert(preview.resizable and preview.resizeBounds and preview.sizing == "BOTTOMRIGHT")
+    preview:SetSize(310, 420)
+    Fire(grip, "OnMouseUp", "LeftButton")
+    assert(not preview.sizing and preview:GetWidth() == 310 and preview:GetHeight() == 420)
+
+    local title = NamedWidget("Frame", "WoWEditorModelPreviewTitle")
+    Fire(title, "OnDragStart")
+    assert(preview.moving, "Dragging the companion title should move that window.")
+    preview:ClearAllPoints()
+    preview:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", 1110, 640)
+    Fire(title, "OnDragStop")
+    local previewLeft, previewTop = preview:GetLeft(), preview:GetTop()
+    assert(not preview.moving and previewLeft == 1110 and previewTop == 640
+        and main:GetLeft() == mainLeft and main:GetTop() == mainTop,
+        "Dragging the companion away must leave the main window in place.")
+    Click(preview.CloseButton)
+    local layout = assert(WoWEditorLayout)
+    assert(layout.main and layout.model.docked == false and layout.model.hidden == true)
+
+    LoadAddon(true, layout)
+    UIParent:SetSize(1600, 900)
+    Reply(LastRequest("HELLO"), "OK", "HELLO")
+    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
+    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
+    assert(WoWEditorWorkspace:GetLeft() == mainLeft and WoWEditorWorkspace:GetTop() == mainTop
+        and not WoWEditorModelPreview:IsVisible(), "The editor must restore its position and the companion visibility preference.")
+    Click(Button("Model Preview"))
+    preview = NamedWidget("Frame", "WoWEditorModelPreview")
+    assert(preview:GetLeft() == previewLeft and preview:GetTop() == previewTop
+        and preview:GetWidth() == 310 and preview:GetHeight() == 420,
+        "Reloading must restore the undocked companion's position and size.")
+
+    main = WoWEditorWorkspace
+    title = NamedWidget("Frame", "WoWEditorModelPreviewTitle")
+    Fire(title, "OnDragStart")
+    preview:ClearAllPoints()
+    preview:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", main:GetRight() + gap + 5, main:GetTop() - 5)
+    Fire(title, "OnDragStop")
+    point, relative, relativePoint = preview:GetPoint()
+    assert(point == "TOPLEFT" and relative == main and relativePoint == "TOPRIGHT" and WoWEditorLayout.model.docked,
+        "Dropping the preview by its original dock must attach it to the editor again.")
 end
 
 LoadAddon(false)
@@ -1298,4 +1434,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, catalog, model, General and Position tabs, global toolbar, placement, save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, catalog, companion model and saved layout, General and Position tabs, global toolbar, placement, save and staged deletion in the mocked client")

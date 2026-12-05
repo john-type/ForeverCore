@@ -7,9 +7,9 @@ local creatureTypes = {
 local classifications = { [0] = "Normal", "Elite", "Rare Elite", "Obsolete", "Rare", "Trivial", "Minor" }
 local maxSearchRows = 12
 local rowHeight = 31
-local visibleRows, prefetchRows = 11, 12
+local visibleRows, prefetchRows = 9, 12
 local cachedRowsBehind, cachedRowsAhead = 120, 125
-local workspaceWidth, workspaceHeight = 812, 580
+local workspaceWidth, workspaceHeight = 812, 490
 local searchInterval = 0.25
 local placementInterval = 0.15
 local capabilities
@@ -252,6 +252,7 @@ local function AddModel(parent)
     end)
 
     return function(displayID, idleText)
+        if loaded and displayID == targetDisplay then return end
         generation = generation + 1
         local thisGeneration = generation
         targetDisplay = nil
@@ -1062,6 +1063,62 @@ local function ConfirmDelete()
     end)
 end
 
+local function ToggleModelPreview()
+    view.layout:TogglePreview()
+end
+
+local function CreateModelPreview()
+    local panel = CreateFrame("Frame", "WoWEditorModelPreview", UIParent, "ButtonFrameTemplate")
+    panel:SetFrameStrata("DIALOG")
+    panel:SetClampedToScreen(true)
+    panel:EnableMouse(true)
+    panel:SetMovable(true)
+    panel:SetTitle("Model Preview")
+    ButtonFrameTemplate_HidePortrait(panel)
+    panel:Hide()
+    panel.CloseButton:SetScript("OnClick", ToggleModelPreview)
+
+    local title = CreateFrame("Frame", "WoWEditorModelPreviewTitle", panel)
+    title:SetPoint("TOPLEFT", 7, -3)
+    title:SetPoint("TOPRIGHT", -31, -3)
+    title:SetHeight(24)
+    title:EnableMouse(true)
+    title:RegisterForDrag("LeftButton")
+
+    local viewport = CreateFrame("Frame", nil, panel, "InsetFrameTemplate")
+    viewport:SetPoint("TOPLEFT", 10, -31)
+    viewport:SetPoint("BOTTOMRIGHT", -10, 48)
+    Texture(viewport, "BACKGROUND", nil, 0.13, 0.091, 0.059, 1)
+    local render = AddModel(viewport)
+    local wantedDisplay, wantedMessage
+    view.showModel = function(displayID, message)
+        wantedDisplay, wantedMessage = displayID, message
+        if panel:IsVisible() then render(wantedDisplay, wantedMessage) end
+    end
+    panel:SetScript("OnShow", function() render(wantedDisplay, wantedMessage) end)
+
+    view.displayPrev = Button(panel, 0, 0, 32, "<", function() PickDisplay(displayIndex - 1) end)
+    view.displayPrev:ClearAllPoints()
+    view.displayPrev:SetPoint("BOTTOMLEFT", 11, 20)
+    view.displayNext = Button(panel, 0, 0, 32, ">", function() PickDisplay(displayIndex + 1) end)
+    view.displayNext:ClearAllPoints()
+    view.displayNext:SetPoint("BOTTOMRIGHT", -11, 20)
+    view.displayLabel = AddLabel(panel, "GameFontHighlightSmall", 0, 0, "")
+    view.displayLabel:ClearAllPoints()
+    view.displayLabel:SetPoint("LEFT", view.displayPrev, "RIGHT", 5, 0)
+    view.displayLabel:SetPoint("RIGHT", view.displayNext, "LEFT", -5, 0)
+    view.displayLabel:SetJustifyH("CENTER")
+    view.displayLabel:SetWordWrap(true)
+
+    local grip = CreateFrame("Button", "WoWEditorModelPreviewResize", panel)
+    grip:SetPoint("BOTTOMRIGHT", -1, 1)
+    grip:SetSize(17, 17)
+    grip:SetNormalTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Up")
+    grip:SetHighlightTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Highlight")
+    grip:SetPushedTexture("Interface\\ChatFrame\\UI-ChatIM-SizeGrabber-Down")
+    view.layout = editor.CreateWindowLayout(view.frame, panel, title, grip)
+end
+
 local function CreateWorkspace()
     local frame = CreateFrame("Frame", "WoWEditorWorkspace", UIParent, "ButtonFrameTemplate")
     frame:SetSize(workspaceWidth, workspaceHeight)
@@ -1071,8 +1128,6 @@ local function CreateWorkspace()
     frame:EnableMouse(true)
     frame:SetMovable(true)
     frame:RegisterForDrag("LeftButton")
-    frame:SetScript("OnDragStart", frame.StartMoving)
-    frame:SetScript("OnDragStop", frame.StopMovingOrSizing)
     frame:SetTitle("WoW Editor")
     ButtonFrameTemplate_HidePortrait(frame)
     frame:Hide()
@@ -1086,21 +1141,23 @@ local function CreateWorkspace()
 
     local left = CreateFrame("Frame", nil, frame, "InsetFrameTemplate")
     left:SetPoint("TOPLEFT", 12, -53)
-    left:SetSize(303, 465)
+    left:SetSize(303, 385)
     Texture(left, "BACKGROUND", "spellbook-Page-Left-C60", 0.78, 0.65, 0.45, 1)
     local right = CreateFrame("Frame", nil, frame, "InsetFrameTemplate")
     right:SetPoint("TOPLEFT", 323, -53)
-    right:SetSize(477, 465)
+    right:SetSize(477, 385)
     Texture(right, "BACKGROUND", "QuestBG-Parchment", 0.79, 0.66, 0.47, 1)
 
     view = { frame = frame, rows = {}, activeTab = "GENERAL" }
+    CreateModelPreview()
+    Button(frame, 550, -27, 126, "Model Preview", ToggleModelPreview)
     view.connection = Button(frame, 684, -27, 108, "Connection", function()
         frame:Hide()
         editor.AbandonBackgroundRequest()
         editor.ShowConnection(true)
     end)
-    view.notice = AddLabel(frame, "GameFontHighlight", 19, -534, "")
-    view.notice:SetPoint("TOPRIGHT", -19, -534)
+    view.notice = AddLabel(frame, "GameFontHighlight", 19, -449, "")
+    view.notice:SetPoint("TOPRIGHT", -19, -449)
     view.notice:SetWordWrap(true)
 
     AddLabel(left, "GameFontNormalLarge", 16, -13, "NPC Templates", true)
@@ -1160,40 +1217,30 @@ local function CreateWorkspace()
         button:Hide()
         view.rows[index] = button
     end
-    view.catalogStatus = AddLabel(left, "GameFontNormalSmall", 16, -432, "", true)
+    view.catalogStatus = AddLabel(left, "GameFontNormalSmall", 16, -87 - visibleRows * rowHeight, "", true)
     view.catalogStatus:SetWidth(271)
     view.catalogStatus:SetJustifyH("CENTER")
 
-    view.name = AddLabel(right, "GameFontNormalLarge", 17, -23, "", true)
-    view.name:SetWidth(192)
+    view.name = AddLabel(right, "GameFontNormalLarge", 17, -17, "", true)
+    view.name:SetWidth(443)
     view.name:SetWordWrap(true)
     view.identity = AddLabel(right, "GameFontNormal", 17, -51, "", true)
     view.identity:ClearAllPoints()
-    view.identity:SetPoint("TOPLEFT", view.name, "BOTTOMLEFT", 0, -13)
-    view.identity:SetWidth(192)
+    view.identity:SetPoint("TOPLEFT", view.name, "BOTTOMLEFT", 0, -10)
+    view.identity:SetWidth(298)
     view.identity:SetWordWrap(true)
     view.entry = AddLabel(right, "GameFontNormalSmall", 17, -77, "", true)
     view.entry:ClearAllPoints()
-    view.entry:SetPoint("TOPLEFT", view.identity, "BOTTOMLEFT", 0, -9)
+    view.entry:SetPoint("TOPRIGHT", view.name, "BOTTOMRIGHT", 0, -10)
+    view.entry:SetJustifyH("RIGHT")
     view.subtitle = AddLabel(right, "GameFontNormalSmall", 17, -102, "", true)
     view.subtitle:ClearAllPoints()
-    view.subtitle:SetPoint("TOPLEFT", view.entry, "BOTTOMLEFT", 0, -11)
-    view.subtitle:SetWidth(192)
+    view.subtitle:SetPoint("TOPLEFT", view.identity, "BOTTOMLEFT", 0, -8)
+    view.subtitle:SetWidth(443)
     view.subtitle:SetWordWrap(true)
 
-    local viewport = CreateFrame("Frame", nil, right, "InsetFrameTemplate")
-    viewport:SetSize(236, 179)
-    viewport:SetPoint("TOPLEFT", 224, -13)
-    Texture(viewport, "BACKGROUND", nil, 0.13, 0.091, 0.059, 1)
-    view.showModel = AddModel(viewport)
-    view.displayPrev = Button(right, 224, -194, 32, "<", function() PickDisplay(displayIndex - 1) end)
-    view.displayNext = Button(right, 428, -194, 32, ">", function() PickDisplay(displayIndex + 1) end)
-    view.displayLabel = AddLabel(right, "GameFontHighlightSmall", 260, -200, "", true)
-    view.displayLabel:SetWidth(164)
-    view.displayLabel:SetJustifyH("CENTER")
-
     local properties = CreateFrame("Frame", "WoWEditorCreatureProperties", right)
-    properties:SetPoint("TOPLEFT", 17, -217)
+    properties:SetPoint("TOPLEFT", view.subtitle, "BOTTOMLEFT", 0, -13)
     properties:SetSize(443, 200)
     properties.minTabWidth = 92
 
@@ -1274,13 +1321,13 @@ local function CreateWorkspace()
     end)
 
     frame:SetScript("OnShow", function()
-        local fit = math.min(1, (UIParent:GetWidth() - 32) / workspaceWidth, (UIParent:GetHeight() - 54) / workspaceHeight)
-        if fit > 0 then
-            frame:SetScale(fit)
-        end
+        view.layout:Refresh()
         PlayKit(SOUNDKIT.IG_SPELLBOOK_OPEN)
     end)
-    frame:SetScript("OnHide", function() PlayKit(SOUNDKIT.IG_SPELLBOOK_CLOSE) end)
+    frame:HookScript("OnHide", function()
+        view.layout:Refresh()
+        PlayKit(SOUNDKIT.IG_SPELLBOOK_CLOSE)
+    end)
     ClearSelection()
     UpdateControls()
 end
@@ -1356,9 +1403,14 @@ inspectorEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
 inspectorEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
 inspectorEvents:RegisterEvent("ZONE_CHANGED")
 inspectorEvents:RegisterEvent("ZONE_CHANGED_INDOORS")
-inspectorEvents:SetScript("OnEvent", function()
-    if view then
-        view.inspector:ContextChanged()
-        UpdateControls()
+inspectorEvents:RegisterEvent("DISPLAY_SIZE_CHANGED")
+inspectorEvents:RegisterEvent("UI_SCALE_CHANGED")
+inspectorEvents:SetScript("OnEvent", function(_, event)
+    if not view then return end
+    if event == "DISPLAY_SIZE_CHANGED" or event == "UI_SCALE_CHANGED" then
+        C_Timer.After(0, function() view.layout:Refresh() end)
+        return
     end
+    view.inspector:ContextChanged()
+    UpdateControls()
 end)
