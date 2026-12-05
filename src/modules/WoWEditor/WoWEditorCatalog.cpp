@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
+#include <tuple>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace WoWEditor::Catalog
@@ -16,6 +19,16 @@ namespace WoWEditor::Catalog
 namespace
 {
 std::vector<uint32> Entries;
+
+struct NamedEntry
+{
+    uint32 Entry;
+    std::wstring Name;
+    std::wstring BaseName;
+    std::string WireRow;
+};
+
+std::unordered_map<LocaleConstant, std::vector<NamedEntry>> LocaleEntries;
 
 constexpr std::size_t MaxQueryBytes = 48;
 constexpr std::size_t MaxSearchRows = 12;
@@ -63,17 +76,24 @@ std::string SearchRow(uint32 entry, std::string_view name)
     return "|" + std::to_string(entry) + "," + ClipField(name, 80);
 }
 
-CatalogReply Search(std::string_view args, LocaleConstant localeIndex)
+struct SearchQuery
+{
+    uint32 Cursor;
+    std::optional<uint32> Entry;
+    std::wstring Name;
+};
+
+std::optional<SearchQuery> ParseSearch(std::string_view args)
 {
     std::size_t const separator = args.find('|');
     if (separator == std::string_view::npos)
-        return { false, "BAD_REQUEST" };
+        return std::nullopt;
 
-    std::optional<uint32> const after = ParseNumber(args.substr(0, separator));
+    std::optional<uint32> const cursor = ParseNumber(args.substr(0, separator));
     std::optional<std::string> const decoded = UnescapeField(args.substr(separator + 1));
-    if (!after || !decoded || decoded->size() > MaxQueryBytes ||
+    if (!cursor || !decoded || decoded->size() > MaxQueryBytes ||
         std::ranges::any_of(*decoded, [](unsigned char c) { return c < 0x20 || c == 0x7F; }))
-        return { false, "BAD_REQUEST" };
+        return std::nullopt;
 
     std::string_view query = *decoded;
     if (std::size_t const first = query.find_first_not_of(' '); first != std::string_view::npos)
@@ -85,28 +105,43 @@ CatalogReply Search(std::string_view args, LocaleConstant localeIndex)
     {
         std::optional<uint32> const entry = ParseNumber(query);
         if (!entry || !*entry)
-            return { false, "BAD_REQUEST" };
-
-        if (*entry > *after)
-            if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(*entry))
-                return { true, "0" + SearchRow(*entry, LocalName(*creature, sObjectMgr->GetCreatureLocale(*entry), localeIndex)) };
-
-        return { true, "0" };
+            return std::nullopt;
+        return SearchQuery{ *cursor, entry, {} };
     }
 
     std::wstring folded;
     if (!query.empty())
     {
         if (!Utf8toWStr(query, folded))
-            return { false, "BAD_REQUEST" };
+            return std::nullopt;
         wstrToLower(folded);
     }
+
+    return SearchQuery{ *cursor, std::nullopt, std::move(folded) };
+}
+
+std::string ExactSearchRow(uint32 entry, LocaleConstant localeIndex)
+{
+    if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry))
+        return SearchRow(entry, LocalName(*creature, sObjectMgr->GetCreatureLocale(entry), localeIndex));
+
+    return {};
+}
+
+CatalogReply Search(std::string_view args, LocaleConstant localeIndex)
+{
+    std::optional<SearchQuery> const search = ParseSearch(args);
+    if (!search)
+        return { false, "BAD_REQUEST" };
+
+    if (search->Entry)
+        return { true, *search->Entry > search->Cursor ? "0" + ExactSearchRow(*search->Entry, localeIndex) : "0" };
 
     std::string rows;
     std::size_t count = 0;
     uint32 last = 0;
     uint32 next = 0;
-    for (auto it = std::upper_bound(Entries.begin(), Entries.end(), *after); it != Entries.end(); ++it)
+    for (auto it = std::upper_bound(Entries.begin(), Entries.end(), search->Cursor); it != Entries.end(); ++it)
     {
         uint32 const entry = *it;
         CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
@@ -114,7 +149,8 @@ CatalogReply Search(std::string_view args, LocaleConstant localeIndex)
             continue;
 
         std::string_view const name = LocalName(*creature, sObjectMgr->GetCreatureLocale(entry), localeIndex);
-        if (!folded.empty() && !Utf8FitTo(name, folded) && (name == creature->Name || !Utf8FitTo(creature->Name, folded)))
+        if (!search->Name.empty() && !Utf8FitTo(name, search->Name) &&
+            (name == creature->Name || !Utf8FitTo(creature->Name, search->Name)))
             continue;
 
         std::string const row = SearchRow(entry, name);
@@ -131,6 +167,90 @@ CatalogReply Search(std::string_view args, LocaleConstant localeIndex)
     }
 
     return { true, std::to_string(next) + rows };
+}
+
+std::wstring FoldName(std::string_view name)
+{
+    std::wstring folded;
+    if (Utf8toWStr(name, folded))
+        wstrToLower(folded);
+    return folded;
+}
+
+std::vector<NamedEntry> const& GetLocaleEntries(LocaleConstant localeIndex)
+{
+    auto const [it, inserted] = LocaleEntries.try_emplace(localeIndex);
+    std::vector<NamedEntry>& entries = it->second;
+    if (!inserted)
+        return entries;
+
+    CreatureTemplateContainer const& creatures = sObjectMgr->GetCreatureTemplates();
+    entries.reserve(creatures.size());
+    for (auto const& [entry, creature] : creatures)
+    {
+        if (!entry)
+            continue;
+
+        std::string_view const name = LocalName(creature, sObjectMgr->GetCreatureLocale(entry), localeIndex);
+        entries.push_back({ entry, FoldName(name), name == creature.Name ? std::wstring{} : FoldName(creature.Name),
+            SearchRow(entry, name) });
+    }
+
+    std::ranges::sort(entries, [](NamedEntry const& left, NamedEntry const& right)
+    {
+        return std::tie(left.Name, left.Entry) < std::tie(right.Name, right.Entry);
+    });
+    return entries;
+}
+
+CatalogReply Browse(std::string_view args, LocaleConstant localeIndex)
+{
+    std::optional<SearchQuery> const search = ParseSearch(args);
+    if (!search)
+        return { false, "BAD_REQUEST" };
+
+    if (search->Entry)
+    {
+        std::string const row = ExactSearchRow(*search->Entry, localeIndex);
+        if (row.empty())
+            return { true, "0|0" };
+        return { true, search->Cursor == 0 ? "0|1" + row : "0|1" };
+    }
+
+    std::vector<NamedEntry> const& entries = GetLocaleEntries(localeIndex);
+    bool const all = search->Name.empty();
+    std::size_t total = all ? std::min<std::size_t>(search->Cursor, entries.size()) : 0;
+    std::size_t end = 0;
+    std::size_t count = 0;
+    std::string rows;
+    bool full = false;
+    constexpr std::size_t HeaderBudget = 2 * MaxEntryFieldBytes + 1;
+    for (auto it = entries.begin() + total; it != entries.end(); ++it)
+    {
+        if (!all && it->Name.find(search->Name) == std::wstring::npos && it->BaseName.find(search->Name) == std::wstring::npos)
+            continue;
+
+        if (++total <= search->Cursor || full)
+            continue;
+
+        if (count == MaxSearchRows || HeaderBudget + rows.size() + it->WireRow.size() > PayloadBudget)
+        {
+            if (all)
+            {
+                total = entries.size();
+                break;
+            }
+            // Filtered pages still count matches after the last returned row.
+            full = true;
+            continue;
+        }
+
+        rows.append(it->WireRow);
+        end = total;
+        ++count;
+    }
+
+    return { true, std::to_string(end < total ? end : 0) + "|" + std::to_string(total) + rows };
 }
 
 CatalogReply Detail(std::string_view args, LocaleConstant localeIndex)
@@ -189,6 +309,7 @@ CatalogReply Displays(std::string_view args)
 
 void Initialize()
 {
+    LocaleEntries.clear();
     CreatureTemplateContainer const& creatures = sObjectMgr->GetCreatureTemplates();
     Entries.clear();
     Entries.reserve(creatures.size());
@@ -203,6 +324,8 @@ CatalogReply Handle(Player& player, std::string_view operation, std::string_view
 {
     if (operation == "NPC_SEARCH")
         return Search(args, player.GetSession()->GetSessionDbLocaleIndex());
+    if (operation == "NPC_CATALOG")
+        return Browse(args, player.GetSession()->GetSessionDbLocaleIndex());
     if (operation == "NPC_DETAIL")
         return Detail(args, player.GetSession()->GetSessionDbLocaleIndex());
     if (operation == "NPC_DISPLAYS")

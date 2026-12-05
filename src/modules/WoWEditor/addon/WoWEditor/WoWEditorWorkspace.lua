@@ -11,10 +11,15 @@ local movementStep, rotationStep = 3, 2
 local maxSearchRows = 12
 local rowHeight = 31
 local workspaceWidth, workspaceHeight = 812, 580
+local searchInterval = 0.25
 local capabilities
 local view
 local busy = false
 local reloadCatalog = true
+local nextSearchAt = 0
+local queuedSearch
+local clearQueued = false
+local RestoreFullCatalog
 local query = ""
 local rows, cursors = {}, { 0 }
 local page, nextCursor = 1, 0
@@ -121,6 +126,19 @@ end
 
 local function Supported(operation)
     return capabilities and capabilities[operation] == true
+end
+
+local function CatalogOperation()
+    if Supported("NPC_CATALOG") then return "NPC_CATALOG" end
+    if Supported("NPC_SEARCH") then return "NPC_SEARCH" end
+end
+
+local function IsSearchOperation(operation)
+    return operation == "NPC_SEARCH" or operation == "NPC_CATALOG"
+end
+
+local function CanClearQuery()
+    return not preview and not previewStartUnconfirmed and not deleteStage and (not busy or IsSearchOperation(busy))
 end
 
 local function Notice(text)
@@ -264,15 +282,19 @@ local function AddModel(parent)
 end
 
 local function UpdateControls()
-    local canPlace = not busy and not preview and not deleteStage
+    local waiting = busy or queuedSearch
+    local canPlace = not waiting and not preview and not deleteStage
     local canBrowse = canPlace and not previewStartUnconfirmed
-    local canAdjust = not busy and preview and not preview.stale and not preview.saveUnconfirmed
+    local canAdjust = not waiting and preview and not preview.stale and not preview.saveUnconfirmed
         and not preview.cancelUnconfirmed and not deleteStage
     view.search:SetEnabled(canBrowse)
     view.query:SetEnabled(canBrowse)
+    if view.query.clearButton then
+        view.query.clearButton:SetEnabled(CanClearQuery())
+    end
     view.previous:SetEnabled(canBrowse and page > 1)
     view.next:SetEnabled(canBrowse and nextCursor ~= 0)
-    view.connection:SetEnabled(not busy and not deleteStage)
+    view.connection:SetEnabled(not waiting and not deleteStage)
     for _, button in ipairs(view.rows) do
         button:SetEnabled(canBrowse)
     end
@@ -316,7 +338,7 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         ClearDelete()
         Notice("Delete unconfirmed for spawn " .. spawnID .. ". Check the server before trying again.")
     elseif code == "DISABLED" or (code == "FORBIDDEN"
-        and (operation == "NPC_SEARCH" or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS")) then
+        and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS")) then
         capabilities = nil
         reloadCatalog = true
         preview, previewStartUnconfirmed = nil, false
@@ -372,7 +394,7 @@ local function Request(operation, args, progress, onSuccess)
     if busy or not Supported(operation) then
         return
     end
-    busy = true
+    busy = operation
     Notice(progress)
     UpdateControls()
     if not editor.Request(operation, args, function(result, value, moduleVersion, message)
@@ -390,6 +412,9 @@ local function Request(operation, args, progress, onSuccess)
             HandleError(operation, value, message, moduleVersion)
         end
         UpdateControls()
+        if IsSearchOperation(operation) then
+            RestoreFullCatalog()
+        end
     end) then
         busy = false
         Notice("Another editor request is still running.")
@@ -438,15 +463,60 @@ local function UpdateRows()
     view.paging:SetText("Page " .. page)
 end
 
-local function Search(searchQuery, targetPage, cursor)
-    Request("NPC_SEARCH", { cursor, EncodeQuery(searchQuery) }, "Searching templates...", function(value)
+local Search
+
+local function ResumeSearch()
+    local request = queuedSearch
+    queuedSearch = nil
+    if clearQueued then
+        clearQueued = false
+        Search("", 1, 0)
+    else
+        Search(request.query, request.page, request.cursor)
+    end
+end
+
+Search = function(searchQuery, targetPage, cursor)
+    local operation = CatalogOperation()
+    if not operation or busy or queuedSearch then
+        return
+    end
+
+    local now = GetTime()
+    if now < nextSearchAt then
+        local request = { query = searchQuery, page = targetPage, cursor = cursor }
+        queuedSearch = request
+        Notice("Searching templates...")
+        UpdateControls()
+        C_Timer.After(nextSearchAt - now, function()
+            if queuedSearch == request and view.frame:IsShown() then
+                ResumeSearch()
+            end
+        end)
+        return
+    end
+
+    nextSearchAt = now + searchInterval
+    if searchQuery == "" and targetPage == 1 then
+        -- Retry on reopen if the full catalog could not be loaded.
+        reloadCatalog = true
+    end
+    local hasCount = operation == "NPC_CATALOG"
+    local firstRow = hasCount and 3 or 2
+    Request(operation, { cursor, EncodeQuery(searchQuery) }, "Searching templates...", function(value)
         local fields = Fields(value, "|")
         local nextPage = UInt(fields[1])
-        if not nextPage or #fields > maxSearchRows + 1 or (nextPage ~= 0 and nextPage <= cursor) then
+        local total = hasCount and UInt(fields[2])
+        local rowCount = #fields - firstRow + 1
+        if not nextPage or rowCount < 0 or rowCount > maxSearchRows or (nextPage ~= 0 and nextPage <= cursor) then
+            return
+        end
+        if hasCount and (not total or (rowCount > 0 and cursor + rowCount > total)
+            or (nextPage ~= 0 and (nextPage ~= cursor + rowCount or nextPage >= total))) then
             return
         end
         local results = {}
-        for index = 2, #fields do
+        for index = firstRow, #fields do
             local entry, encodedName = fields[index]:match("^(%d+),(.*)$")
             entry = UInt(entry)
             local name = encodedName and DecodeText(encodedName)
@@ -462,11 +532,42 @@ local function Search(searchQuery, targetPage, cursor)
         if nextCursor ~= 0 then
             cursors[page + 1] = nextCursor
         end
+        reloadCatalog = false
+        if total then
+            local label = searchQuery == "" and (total == 1 and "creature" or "creatures")
+                or (total == 1 and "match" or "matches")
+            view.total:SetText(("%d %s"):format(total, label))
+        else
+            view.total:SetText("")
+        end
         ClearSelection()
         UpdateRows()
         Notice(#rows == 0 and "No templates match this search." or "Select a template to inspect its appearance.")
         return true
     end)
+end
+
+RestoreFullCatalog = function()
+    if not clearQueued or busy or queuedSearch or not CatalogOperation() or not view.frame:IsShown() or not CanClearQuery() then
+        return
+    end
+
+    clearQueued = false
+    if query ~= "" or reloadCatalog then
+        Search("", 1, 0)
+    end
+end
+
+local function OnQueryTextChanged(editBox)
+    if not CanClearQuery() then
+        return
+    end
+    if editBox:GetText():find("[^ ]") then
+        clearQueued = false
+    elseif query ~= "" or busy or queuedSearch then
+        clearQueued = true
+        RestoreFullCatalog()
+    end
 end
 
 local function RunSearch()
@@ -480,6 +581,7 @@ local function RunSearch()
         return
     end
     view.query:ClearFocus()
+    clearQueued = false
     Search(text, 1, 0)
 end
 
@@ -704,6 +806,9 @@ local function CreateWorkspace()
     view.notice:SetWordWrap(true)
 
     AddLabel(left, "GameFontNormalLarge", 16, -13, "NPC Templates", true)
+    view.total = AddLabel(left, "GameFontNormalSmall", 173, -18, "", true)
+    view.total:SetWidth(113)
+    view.total:SetJustifyH("RIGHT")
     view.query = CreateFrame("EditBox", nil, left, "SearchBoxTemplate")
     view.query:SetPoint("TOPLEFT", 16, -43)
     view.query:SetSize(184, 23)
@@ -711,6 +816,8 @@ local function CreateWorkspace()
     view.query:SetMaxLetters(48)
     view.query:SetScript("OnEnterPressed", RunSearch)
     view.query:SetScript("OnEscapePressed", view.query.ClearFocus)
+    -- Keep the native clear button and search box decoration in sync with text changes.
+    view.query:HookScript("OnTextChanged", OnQueryTextChanged)
     view.search = Button(left, 209, -43, 75, "Search", RunSearch)
 
     local scroll = CreateFrame("ScrollFrame", "WoWEditorTemplateScroll", left, "UIPanelScrollFrameTemplate")
@@ -837,6 +944,19 @@ local function CreateWorkspace()
     UpdateControls()
 end
 
+local function ShowCatalog()
+    view.frame:Show()
+    if queuedSearch then
+        ResumeSearch()
+    elseif clearQueued then
+        RestoreFullCatalog()
+    elseif reloadCatalog then
+        Search(view.query:GetText():find("[^ ]") and query or "", 1, 0)
+    else
+        UpdateControls()
+    end
+end
+
 function editor.CheckCapabilities()
     editor.Request("GET_EDITOR_CAPABILITIES", nil, function(result, value, moduleVersion)
         if result == "ERR" and value == "UNKNOWN_OPERATION" then
@@ -844,11 +964,11 @@ function editor.CheckCapabilities()
             return
         end
         if result == "ERR" and value == "DISABLED" then
-            editor.ShowDisabled(moduleVersion)
+            editor.ShowDisabled(moduleVersion, editor.IsConnectionShown())
             return
         end
         if result == "ERR" and value == "FORBIDDEN" then
-            editor.ShowForbidden(moduleVersion)
+            editor.ShowForbidden(moduleVersion, editor.IsConnectionShown())
             return
         end
         if result ~= "OK" then
@@ -859,7 +979,7 @@ function editor.CheckCapabilities()
         for _, operation in ipairs(Fields(value, ",")) do
             discovered[operation] = true
         end
-        if not (discovered.NPC_SEARCH and discovered.NPC_DETAIL and discovered.NPC_DISPLAYS) then
+        if not ((discovered.NPC_CATALOG or discovered.NPC_SEARCH) and discovered.NPC_DETAIL and discovered.NPC_DISPLAYS) then
             editor.Log("The server has no NPC catalogue.")
             return
         end
@@ -867,13 +987,9 @@ function editor.CheckCapabilities()
         if not view then
             CreateWorkspace()
         end
-        editor.ShowConnection(false)
-        view.frame:Show()
-        if reloadCatalog then
-            reloadCatalog = false
-            Search(query, 1, 0)
-        else
-            UpdateControls()
+        if editor.IsConnectionShown() then
+            editor.ShowConnection(false)
+            ShowCatalog()
         end
     end)
 end
@@ -882,7 +998,11 @@ function editor.ToggleWorkspace()
     if not capabilities or editor.IsConnectionShown() then
         return false
     end
-    view.frame:SetShown(not view.frame:IsShown())
+    if view.frame:IsShown() then
+        view.frame:Hide()
+    else
+        ShowCatalog()
+    end
     return true
 end
 

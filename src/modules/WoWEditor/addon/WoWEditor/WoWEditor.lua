@@ -6,6 +6,7 @@ local maxLogLines = 7
 local pendingRetries = 8
 
 local activeRequest
+local automaticConnectionStarted = false
 local prefixRegistered = false
 local requestNumber = math.floor(GetTime() * 1000) % 4294967296
 local logLines = {}
@@ -303,6 +304,10 @@ SlashCmdList.WOWEDITOR = function()
         return
     end
     frame:SetShown(not frame:IsShown())
+    if frame:IsShown() and editor and editor.ToggleWorkspace and not automaticConnectionStarted then
+        automaticConnectionStarted = true
+        TestConnection()
+    end
 end
 
 if editor then
@@ -310,12 +315,12 @@ if editor then
     editor.Log = Log
     editor.ShowConnection = function(shown) frame:SetShown(shown) end
     editor.IsConnectionShown = function() return frame:IsShown() end
-    editor.ShowDisabled = function(moduleVersion)
+    editor.ShowDisabled = function(moduleVersion, show)
         FinishTest("Disabled (" .. moduleVersion .. ")", "Unknown", responseErrors.DISABLED)
-        frame:Show()
+        frame:SetShown(show ~= false)
     end
-    editor.ShowForbidden = function(moduleVersion)
+    editor.ShowForbidden = function(moduleVersion, show)
         FinishTest("Available (" .. moduleVersion .. ")", "Forbidden", responseErrors.FORBIDDEN)
-        frame:Show()
+        frame:SetShown(show ~= false)
     end
 end

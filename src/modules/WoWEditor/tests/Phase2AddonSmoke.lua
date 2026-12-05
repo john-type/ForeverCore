@@ -40,6 +40,12 @@ local function NewRegion(kind, name, owner)
             self.scripts.OnTextChanged(self, false)
         end
     end
+    function widget:TypeText(text)
+        self.text = text
+        if self.scripts.OnTextChanged then
+            self.scripts.OnTextChanged(self, true)
+        end
+    end
     function widget:GetText() return self.text end
     function widget:SetScale(value) self.scale = value end
     function widget:Enable() self.enabled = true end
@@ -61,6 +67,13 @@ local function NewRegion(kind, name, owner)
     function widget:ClearFocus() Noop() end
     function widget:SetAtlas(atlas) self.atlas = atlas end
     function widget:SetScript(event, handler) self.scripts[event] = handler end
+    function widget:HookScript(event, handler)
+        local original = self.scripts[event]
+        self.scripts[event] = function(...)
+            if original then original(...) end
+            handler(...)
+        end
+    end
     function widget:RegisterEvent(event) self.events[event] = true end
     function widget:SetScrollChild(child) self.scrollChild = child end
     function widget:CreateTexture(regionName)
@@ -86,6 +99,7 @@ local function ResetClient()
     frames, regions, timers, messages = {}, {}, {}, {}
     clock, mouseX, mouseY = 420.5, 0, 0
     leftMouseDown = false
+    WoWEditorWorkspace = nil
     UIParent = NewRegion("Frame", "UIParent")
     function UIParent:GetWidth() return 800 end
     function UIParent:GetHeight() return 620 end
@@ -118,6 +132,13 @@ local function ResetClient()
         frame.template = template
         if template == "ButtonFrameTemplate" then
             frame.CloseButton = NewRegion("Button", nil, frame)
+        elseif template == "SearchBoxTemplate" then
+            frame.clearButton = NewRegion("Button", nil, frame)
+            frame.clearButton:Hide()
+            frame.clearButton:SetScript("OnClick", function() frame:SetText("") end)
+            frame:SetScript("OnTextChanged", function()
+                frame.clearButton:SetShown(frame:GetText() ~= "")
+            end)
         end
         frames[#frames + 1] = frame
         if name then _G[name] = frame end
@@ -197,7 +218,12 @@ local function Reply(request, status, value, version)
 end
 
 local function LastRequest(command)
-    local request = assert(messages[#messages], "Expected the addon to send " .. command)
+    local request = messages[#messages]
+    if (not request or request.command ~= command) and (command:match("^NPC_CATALOG|") or command:match("^NPC_SEARCH|")) then
+        Advance(0.26)
+        request = messages[#messages]
+    end
+    assert(request, "Expected the addon to send " .. command)
     assert(request.command == command, "Expected " .. command .. ", got " .. request.command)
     return request
 end
@@ -245,52 +271,125 @@ local function Row(fragment)
     error("No result row contains " .. fragment)
 end
 
-local capabilities = "NPC_SEARCH,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM"
+local legacyCapabilities = "NPC_SEARCH,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM"
+local capabilities = "NPC_CATALOG," .. legacyCapabilities
 
 LoadAddon(true)
-Click(Button("Test Connection"))
 Reply(LastRequest("HELLO"), "ERR", "FORBIDDEN")
 assert(#messages == 1 and HasText("Forbidden"), "A regular account must stay on diagnostics.")
 assert(not HasText("Delete Spawn"))
+Click(Button("Test Connection"))
+Reply(LastRequest("HELLO"), "ERR", "FORBIDDEN")
+assert(#messages == 2 and HasText("Forbidden"), "Manual diagnostics must remain available.")
 
 LoadAddon(true)
-Click(Button("Test Connection"))
 Reply(LastRequest("HELLO"), "OK", "HELLO", "0.1.0")
 Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "ERR", "UNKNOWN_OPERATION", "0.1.0")
 assert(#messages == 2 and HasText("Authorized"), "Phase 1 authorization must survive a missing capability command.")
 assert(not HasText("Delete Spawn"))
+SlashCmdList.WOWEDITOR()
+SlashCmdList.WOWEDITOR()
+assert(#messages == 2 and HasText("Authorized"), "Reopening diagnostics must not continually reconnect.")
 
 LoadAddon(true)
-Click(Button("Test Connection"))
+Reply(LastRequest("HELLO"), "OK", "HELLO")
+SlashCmdList.WOWEDITOR()
+Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "ERR", "DISABLED")
+assert(#messages == 2 and not WoWEditorFrame:IsVisible(), "A late capability error must not reopen diagnostics.")
+SlashCmdList.WOWEDITOR()
+assert(#messages == 2 and HasText("Disabled"))
+
+LoadAddon(true)
+SlashCmdList.WOWEDITOR()
 Reply(LastRequest("HELLO"), "OK", "HELLO")
 Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", capabilities)
-local firstPage = LastRequest("NPC_SEARCH|0|")
-Reply(firstPage, "OK", "101|101,Raven%2C wild%7Cclaw%25")
+assert(#messages == 2 and not WoWEditorWorkspace:IsVisible(), "A late connection reply must not reopen a closed editor.")
+SlashCmdList.WOWEDITOR()
+local failedFirstPage = LastRequest("NPC_CATALOG|0|")
+Reply(failedFirstPage, "ERR", "RATE_LIMITED")
+SlashCmdList.WOWEDITOR()
+SlashCmdList.WOWEDITOR()
+Advance(0.26)
+local firstPage = LastRequest("NPC_CATALOG|0|")
+assert(firstPage.id ~= failedFirstPage.id, "Reopen must recover an unsuccessful initial search.")
+Reply(firstPage, "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
 assert(WoWEditorWorkspace:IsVisible() and HasText("Raven, wild||claw%"))
+assert(HasText("2 creatures") and HasText("Page 1"))
 assert(WoWEditorWorkspace.template == "ButtonFrameTemplate" and HasAtlas("spellbook-Page-Left-C60"))
 assert(WoWEditorWorkspace.selectedTab == 1 and WoWEditorWorkspace.numTabs == 1)
 assert(WoWEditorWorkspaceTab1.template == "PanelTabButtonTemplate" and WoWEditorWorkspaceTab1:GetText() == "Creatures")
 assert(WoWEditorWorkspace.scale < 1 and WoWEditorWorkspace.scale > 0.9)
 assert(not Button("Previous"):IsEnabled() and Button("Next"):IsEnabled())
 
+local beforeNext = #messages
 Click(Button("Next"))
-local secondPage = LastRequest("NPC_SEARCH|101|")
-Reply(firstPage, "OK", "0|999,Stale result")
-assert(not HasText("Stale result"), "A delayed result from an older request must be ignored.")
-Reply(secondPage, "OK", "0|202,Second page beast")
+assert(#messages == beforeNext, "A fast page click needs to wait for the search throttle.")
+SlashCmdList.WOWEDITOR()
+Advance(0.5)
+assert(#messages == beforeNext and not WoWEditorWorkspace:IsVisible(), "Queued pages must stay deferred while closed.")
+SlashCmdList.WOWEDITOR()
+local secondPage = LastRequest("NPC_CATALOG|1|")
+Reply(firstPage, "OK", "0|1|999,Stale result")
+assert(not HasText("Stale result") and HasText("2 creatures"), "A delayed result must not alter rows or count.")
+Reply(secondPage, "OK", "0|2|202,Second page beast")
 assert(HasText("Page 2") and HasText("Second page beast") and not Button("Next"):IsEnabled())
+local requestsBeforeReopen = #messages
+SlashCmdList.WOWEDITOR()
+SlashCmdList.WOWEDITOR()
+assert(#messages == requestsBeforeReopen and HasText("Page 2") and HasText("2 creatures"))
 Click(Button("Previous"))
-Reply(LastRequest("NPC_SEARCH|0|"), "OK", "101|101,Raven%2C wild%7Cclaw%25")
+Reply(LastRequest("NPC_CATALOG|0|"), "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
 assert(HasText("Page 1") and not HasText("Second page beast"))
 
 local input = assert(FindWidget("EditBox", function(frame) return frame.template == "SearchBoxTemplate" end))
 input:SetText("  Raven,|%  ")
 Click(Button("Search"))
-Reply(LastRequest("NPC_SEARCH|0|Raven%2C%7C%25"), "OK", "0|101,Raven%2C wild%7Cclaw%25")
+Reply(LastRequest("NPC_CATALOG|0|Raven%2C%7C%25"), "OK", "0|1|101,Raven%2C wild%7Cclaw%25")
+assert(HasText("1 match") and not HasText("2 creatures"))
+local requestsBeforeClear = #messages
+Click(input.clearButton)
+assert(not input.clearButton:IsShown(), "The native clear button still follows the input text.")
+local cleared = LastRequest("NPC_CATALOG|0|")
+assert(#messages == requestsBeforeClear + 1)
+Reply(cleared, "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
+assert(HasText("2 creatures") and HasText("Page 1"))
+input:TypeText("R")
+input:TypeText("")
+input:SetText("")
+Advance(0.5)
+assert(#messages == requestsBeforeClear + 1, "Typing and re-clearing a blank catalog must not loop.")
+
+input:TypeText("Missing")
+Click(Button("Search"))
+Reply(LastRequest("NPC_CATALOG|0|Missing"), "OK", "0|0")
+assert(HasText("0 matches") and HasText("No templates match"))
+input:TypeText("")
+local throttledClear = LastRequest("NPC_CATALOG|0|")
+Reply(throttledClear, "ERR", "RATE_LIMITED")
+SlashCmdList.WOWEDITOR()
+SlashCmdList.WOWEDITOR()
+Advance(0.26)
+local restoredClear = LastRequest("NPC_CATALOG|0|")
+assert(restoredClear.id ~= throttledClear.id, "Reopen must retry a throttled blank search.")
+Reply(restoredClear, "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
+
+input:SetText("Raven")
+Click(Button("Search"))
+local filtered = LastRequest("NPC_CATALOG|0|Raven")
+input:SetText("")
+Reply(filtered, "OK", "0|1|101,Raven")
+Reply(LastRequest("NPC_CATALOG|0|"), "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
+assert(HasText("2 creatures"), "Clearing during a filtered request must restore the full catalog.")
+
+input:SetText("Broken")
+Click(Button("Search"))
+Reply(LastRequest("NPC_CATALOG|0|Broken"), "OK", "2|3|101,Bad cursor row")
+assert(HasText("invalid response") and not HasText("Bad cursor row") and HasText("2 creatures"))
+
 input:SetText("101")
 input.scripts.OnEnterPressed(input)
-Reply(LastRequest("NPC_SEARCH|0|101"), "OK", "0|101,Raven%2C wild%7Cclaw%25")
-assert(not Button("Next"):IsEnabled())
+Reply(LastRequest("NPC_CATALOG|0|101"), "OK", "0|1|101,Raven%2C wild%7Cclaw%25")
+assert(HasText("1 match") and not Button("Next"):IsEnabled())
 
 Click(Row("Raven"))
 Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven%2C wild%7Cclaw%25|Wind%7CHollow|1|0|14|2")
@@ -371,12 +470,18 @@ Click(Button("Right"))
 Reply(LastRequest("PREVIEW_ADJUST|preview_2|1|RIGHT|4"), "OK", "preview_2|2|101|88|103.25|195.01|12.75|45.0")
 Click(Button("Save"))
 local save = LastRequest("SPAWN_SAVE|preview_2|2")
+assert(not input.clearButton:IsEnabled(), "The native clear button must be disabled throughout Save.")
+input:SetText("")
 Reply(save, "ERR", "PENDING")
 Advance(0.6)
 assert(LastRequest(save.command).payload == save.payload)
 local spawnID = "18446744073709551614"
+local saveRequestCount = #messages
 Reply(save, "OK", spawnID)
-assert(HasText("Saved spawn " .. spawnID), "Spawn IDs must retain all 64 bits.")
+Advance(0.26)
+assert(HasText("Saved spawn " .. spawnID) and #messages == saveRequestCount,
+    "Clearing while Save is pending must leave the exact spawn ID visible.")
+input:SetText("101")
 
 Click(Button("Preview NPC"))
 Reply(LastRequest("PREVIEW_START|101|88"), "OK", "preview_3|1|101|88|103.25|200.01|12.75|45.0")
@@ -461,14 +566,14 @@ assert(HasText("Removed spawn " .. spawnID) and HasText("respawn data"))
 assert(not FindWidget("Button", function(frame) return frame.text == "Confirm Delete" end))
 
 Click(Button("Search"))
-Reply(LastRequest("NPC_SEARCH|0|101"), "ERR", "DISABLED")
+Reply(LastRequest("NPC_CATALOG|0|101"), "ERR", "DISABLED")
 assert(not WoWEditorWorkspace:IsVisible() and HasText("Disabled"), "Disabling the module should return to diagnostics.")
 
 LoadAddon(false)
-Click(Button("Test Connection"))
 Reply(LastRequest("HELLO"), "OK", "HELLO")
-Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", capabilities)
+Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", legacyCapabilities)
 Reply(LastRequest("NPC_SEARCH|0|"), "OK", "0|101,Raven")
+assert(HasText("Page 1") and not HasText("1 creature"), "Legacy catalogs have no total.")
 Click(Row("Raven"))
 Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")

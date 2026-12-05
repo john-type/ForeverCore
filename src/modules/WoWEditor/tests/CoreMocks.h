@@ -77,6 +77,7 @@ struct WorldScript
     explicit WorldScript(std::string_view) { Script = this; }
     virtual ~WorldScript() { Script = nullptr; }
     virtual void OnWorldInitialized() { }
+    virtual void OnAfterReload(std::string_view) { }
     virtual void OnBeforeMapsUpdate(uint32) { }
 };
 

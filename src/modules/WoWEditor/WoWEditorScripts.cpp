@@ -75,10 +75,10 @@ private:
             return { reply.Ok, std::string(reply.Value) };
         }
 
-        if (request.Operation == "NPC_SEARCH" || route == WoWEditor::Route::Placement)
+        bool const search = request.Operation == "NPC_SEARCH" || request.Operation == "NPC_CATALOG";
+        if (search || route == WoWEditor::Route::Placement)
         {
             Limits& limits = _limits[session.GetAccountId()];
-            bool const search = route == WoWEditor::Route::Catalog;
             Clock::time_point& next = search ? limits.NextSearch : limits.NextPlacement;
             Clock::time_point const now = Clock::now();
             if (now < next && request.Operation != "PREVIEW_CANCEL")
@@ -102,6 +102,13 @@ public:
     void OnWorldInitialized() override
     {
         WoWEditor::Catalog::Initialize();
+    }
+
+    void OnAfterReload(std::string_view command) override
+    {
+        if (command == "reload creature_template" || command == "reload creature_template_locale" ||
+            command == "reload all locales" || command == "reload all")
+            WoWEditor::Catalog::Initialize();
     }
 
     void OnBeforeMapsUpdate(uint32) override

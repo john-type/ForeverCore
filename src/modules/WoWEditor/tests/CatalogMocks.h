@@ -3,7 +3,6 @@
 
 #include <codecvt>
 #include <cstdint>
-#include <cwctype>
 #include <locale>
 #include <stdexcept>
 #include <string>
@@ -79,7 +78,9 @@ inline DisplayInfoStore sCreatureDisplayInfoStore;
 
 struct WorldSession
 {
-    LocaleConstant GetSessionDbLocaleIndex() const { return 1; }
+    LocaleConstant GetSessionDbLocaleIndex() const { return Locale; }
+
+    LocaleConstant Locale = 1;
 };
 
 struct Player
@@ -106,7 +107,9 @@ inline bool Utf8toWStr(std::string_view text, std::wstring& result)
 inline void wstrToLower(std::wstring& text)
 {
     for (wchar_t& letter : text)
-        letter = static_cast<wchar_t>(std::towlower(letter));
+        if ((letter >= L'A' && letter <= L'Z') || (letter >= 0x00C0 && letter <= 0x00D6) ||
+            (letter >= 0x00D8 && letter <= 0x00DE))
+            letter += 0x0020;
 }
 
 inline bool Utf8FitTo(std::string_view text, std::wstring_view search)

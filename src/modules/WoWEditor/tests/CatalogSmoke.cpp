@@ -116,4 +116,80 @@ int main()
     TestObjectMgr.Locales[8].Name[1] = "Renamed";
     succeeds("NPC_SEARCH", "0|renamed", "0|8,Renamed");
     succeeds("NPC_SEARCH", "0|LOUP", "0");
+
+    TestObjectMgr.Locales[8].Name[1] = "Loup % | ,";
+    templates[0].Name = "Ignored";
+    templates[1].Name = "zulu";
+    templates[2].Name = "ALPHA";
+    templates[3].Name = "Élan";
+    templates[4].Name = "Alpha base";
+    templates[135].Name = "Alpha";
+    templates[140].Name = "éLAN";
+    TestObjectMgr.Locales[4].Name = { "", "Zebra" };
+    Catalog::Initialize();
+
+    succeeds("NPC_CATALOG", "0| 0008  ", "0|1|8,Loup %25 %7C %2C");
+    succeeds("NPC_CATALOG", "1|8", "0|1");
+    succeeds("NPC_CATALOG", "0|999", "0|0");
+    succeeds("NPC_CATALOG", "0|Unknown", "0|0");
+    succeeds("NPC_CATALOG", "0|LOUP", "0|1|8,Loup %25 %7C %2C");
+    succeeds("NPC_CATALOG", "0|wolf", "0|1|8,Loup %25 %7C %2C");
+    succeeds("NPC_CATALOG", "0|alpha", "0|3|2,ALPHA|135,Alpha|4,Zebra");
+    succeeds("NPC_CATALOG", "1|alpha", "0|3|135,Alpha|4,Zebra");
+    succeeds("NPC_CATALOG", "4294967295|alpha", "0|3");
+    succeeds("NPC_CATALOG", "0|éLan", "0|2|3,Élan|140,éLAN");
+    succeeds("NPC_SEARCH", "0|alpha", "0|2,ALPHA|4,Zebra|135,Alpha");
+    fails("NPC_CATALOG", "0|4294967296", "BAD_REQUEST");
+    fails("NPC_CATALOG", "4294967296|wolf", "BAD_REQUEST");
+    fails("NPC_CATALOG", "0|%7Fwolf", "BAD_REQUEST");
+
+    player.Session.Locale = 0;
+    succeeds("NPC_CATALOG", "0|LOUP", "0|0");
+    succeeds("NPC_CATALOG", "0|wolf", "0|1|8,Wolf");
+    succeeds("NPC_CATALOG", "0|alpha", "0|3|2,ALPHA|135,Alpha|4,Alpha base");
+    player.Session.Locale = 1;
+
+    std::vector<uint32> alphabetical = { 2, 135 };
+    for (uint32 entry = 100; entry < 125; ++entry)
+        alphabetical.push_back(entry);
+    alphabetical.insert(alphabetical.end(), { 8, 9, 4, 1, 3, 140 });
+
+    auto collect = [&](std::string_view query, std::vector<uint32> const& expectedEntries)
+    {
+        std::size_t offset = 0;
+        do
+        {
+            CatalogReply const page = request("NPC_CATALOG", std::to_string(offset) + "|" + std::string(query));
+            assert(page.Ok);
+            auto const fields = Split(page.Value, '|');
+            assert(fields.size() >= 3 && fields.size() <= 14);
+            assert(fields[1] == std::to_string(expectedEntries.size()));
+            for (std::size_t i = 2; i < fields.size(); ++i)
+            {
+                auto const row = Split(fields[i], ',');
+                assert(offset < expectedEntries.size() && row.size() == 2 && row[0] == std::to_string(expectedEntries[offset++]));
+                auto const name = UnescapeField(row[1]);
+                std::wstring decoded;
+                assert(name && Utf8toWStr(*name, decoded));
+                if (name->starts_with("Bear"))
+                    assert(name->starts_with("Bear È | , ") && name->ends_with("..."));
+            }
+            assert(fields[0] == (offset < expectedEntries.size() ? std::to_string(offset) : "0"));
+        } while (offset < expectedEntries.size());
+    };
+
+    collect("", alphabetical);
+    collect("bear è", { alphabetical.begin() + 2, alphabetical.begin() + 27 });
+    succeeds("NPC_CATALOG", "33|", "0|33");
+
+    templates.erase(2);
+    templates[71].Name = "Alpha";
+    TestObjectMgr.Locales[4].Name[1] = "Aardvark";
+    Catalog::Initialize();
+    succeeds("NPC_CATALOG", "0|alpha", "0|3|4,Aardvark|71,Alpha|135,Alpha");
+    succeeds("NPC_SEARCH", "0|alpha", "0|4,Aardvark|71,Alpha|135,Alpha");
+
+    templates.clear();
+    Catalog::Initialize();
+    succeeds("NPC_CATALOG", "0|", "0|0");
 }
