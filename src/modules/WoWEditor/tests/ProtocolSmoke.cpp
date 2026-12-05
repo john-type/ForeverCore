@@ -30,6 +30,12 @@ int main()
     std::string const capabilities = Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES");
     assert(capabilities.find("NPC_SEARCH,NPC_CATALOG,NPC_DETAIL") != std::string::npos);
     assert(capabilities.ends_with(",NPC_CATALOG_SCROLL,PREVIEW_SET"));
+    assert(capabilities.find(",NPC_INSPECT,SPAWN_INSPECT,") != std::string::npos);
+    auto const inspect = WoWEditor::ParseRequest("Q|1|0123abcd|NPC_INSPECT|448|COMBAT|0");
+    assert(inspect && inspect->Error.empty() && inspect->Arguments == "448|COMBAT|0"
+        && WoWEditor::GetRoute(inspect->Operation) == WoWEditor::Route::Catalog);
+    assert(WoWEditor::GetRoute("SPAWN_INSPECT") == WoWEditor::Route::Catalog);
+    assert(Reply("Q|1|0123abcd|SPAWN_INSPECT") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
 
     auto const search = WoWEditor::ParseRequest("Q|1|0123abcd|NPC_SEARCH|0|Moon%7CBear");
     assert(search && search->Error.empty() && search->Arguments == "0|Moon%7CBear");

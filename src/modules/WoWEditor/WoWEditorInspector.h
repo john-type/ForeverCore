@@ -1,0 +1,29 @@
+#ifndef WOW_EDITOR_INSPECTOR_H
+#define WOW_EDITOR_INSPECTOR_H
+
+#include "WoWEditorProtocol.h"
+#include <cstdint>
+#include <utility>
+#include <vector>
+
+class Player;
+struct CreatureTemplate;
+
+namespace WoWEditor::Inspector
+{
+using Rows = std::vector<std::pair<std::string, std::string>>;
+
+struct LevelRange
+{
+    unsigned Minimum;
+    unsigned Maximum;
+    bool Classic;
+};
+
+CatalogReply Handle(Player& player, std::string_view operation, std::string_view arguments);
+std::optional<LevelRange> GetTemplateLevelRange(Player const& player, CreatureTemplate const& creature);
+void AddCombatRows(Rows& rows, Player const& player, CreatureTemplate const& creature);
+std::string_view AddSpawnRows(Rows& rows, Player& player, std::uint64_t& spawnId);
+}
+
+#endif

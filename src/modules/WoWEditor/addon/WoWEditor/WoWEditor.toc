@@ -5,4 +5,5 @@
 
 WoWEditor.lua
 WoWEditorPlacementControls.lua
+WoWEditorInspector.lua
 WoWEditorWorkspace.lua

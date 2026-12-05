@@ -61,6 +61,7 @@ local errors = {
     RATE_LIMITED = "The server is receiving requests too quickly. Try again shortly.",
     RESPONSE_TOO_LARGE = "The server response exceeded the addon message limit.",
     SELECT_PERSISTENT_CREATURE = "Target a permanent creature in the world first.",
+    STALE_TARGET = "The creature target changed. Select Spawn Target to refresh.",
     STALE_DELETE = "The delete confirmation expired or the spawn changed. Target it again.",
     STALE_PREVIEW = "The preview expired or is no longer available.",
     STALE_REVISION = "The preview changed on the server. Cancel it and place the NPC again.",
@@ -314,6 +315,8 @@ local function UpdateControls()
     view.confirmDelete:SetEnabled(not busy and deleteStage ~= nil)
     view.closeDelete:SetEnabled(not busy)
     view.placementControls:Update(preview and preview.desired, CanAdjustPlacement() or false)
+    view.inspector:Update(Supported("NPC_INSPECT") and Supported("SPAWN_INSPECT"), UnitExists("target"),
+        not busy and not preview and not deleteStage and view.frame:IsShown())
 end
 
 local function ClearDelete()
@@ -338,7 +341,8 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         ClearDelete()
         Notice("Delete unconfirmed for spawn " .. spawnID .. ". Check the server before trying again.")
     elseif code == "DISABLED" or (code == "FORBIDDEN"
-        and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS")) then
+        and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS"
+            or operation == "NPC_INSPECT" or operation == "SPAWN_INSPECT")) then
         local shown = view.frame:IsShown() or editor.IsConnectionShown()
         capabilities, catalog = nil, nil
         preview, previewStartUnconfirmed = nil, false
@@ -411,9 +415,9 @@ local function HandleError(operation, value, localMessage, moduleVersion)
     end
 end
 
-local function Request(operation, args, progress, onSuccess)
+local function Request(operation, args, progress, onSuccess, onError)
     if busy or not Supported(operation) then
-        return
+        return false
     end
     busy = operation
     Notice(progress)
@@ -421,6 +425,7 @@ local function Request(operation, args, progress, onSuccess)
     local function Send()
         if not Supported(operation) then
             busy = false
+            if onError then onError("DISABLED") end
             UpdateControls()
             return
         end
@@ -434,9 +439,11 @@ local function Request(operation, args, progress, onSuccess)
                     else
                         Notice("The server returned an invalid response.")
                     end
+                    if onError then onError("BAD_REPLY") end
                 end
             else
                 HandleError(operation, value, message, moduleVersion)
+                if onError then onError(value) end
             end
             if operation == "PREVIEW_SET" then
                 nextPlacementAt = math.max(nextPlacementAt, GetTime() + 0.075)
@@ -446,6 +453,7 @@ local function Request(operation, args, progress, onSuccess)
             PumpCatalog()
         end) then
             busy = false
+            if onError then onError("BUSY") end
             if operation == "PREVIEW_SET" then
                 HandleError(operation, "BUSY")
                 PumpPlacement()
@@ -460,6 +468,7 @@ local function Request(operation, args, progress, onSuccess)
     else
         Send()
     end
+    return true
 end
 
 local function UpdateDisplay()
@@ -481,7 +490,7 @@ local function ClearSelection()
     displays, nextDisplay, displayIndex = {}, 0, 0
     view.name:SetText("Select an NPC")
     view.subtitle:SetText("")
-    view.metadata:SetText("")
+    view.inspector:ShowTemplate(nil)
     for _, button in ipairs(view.rows) do
         button.selected:Hide()
     end
@@ -825,9 +834,13 @@ local function SelectRow(index)
         UpdateRows()
         view.name:SetText(name ~= "" and name or row.name)
         view.subtitle:SetText(subtitle)
-        view.metadata:SetText(("Entry  %d\nType  %s\nClassification  %s\nFaction  %d\nDisplays  %d")
-            :format(selected, creatureTypes[creatureType] or tostring(creatureType),
-                classifications[classification] or tostring(classification), faction, displayCount))
+        view.inspector:ShowTemplate(selected, {
+            { "Entry", tostring(selected) },
+            { "Type", creatureTypes[creatureType] or tostring(creatureType) },
+            { "Classification", classifications[classification] or tostring(classification) },
+            { "Faction template", tostring(faction) },
+            { "Displays", tostring(displayCount) },
+        })
         UpdateDisplay()
         if displayCount > 0 then
             LoadDisplays(0, 0)
@@ -1138,8 +1151,7 @@ local function CreateWorkspace()
     view.name:SetWidth(194)
     view.subtitle = AddLabel(right, "GameFontNormalSmall", 17, -92, "", true)
     view.subtitle:SetWidth(194)
-    view.metadata = AddLabel(right, "GameFontHighlight", 17, -130, "", true)
-    view.metadata:SetSpacing(5)
+    view.inspector = editor.CreateCreatureInspector(right, Request)
 
     local viewport = CreateFrame("Frame", nil, right, "InsetFrameTemplate")
     viewport:SetSize(236, 179)
@@ -1263,3 +1275,20 @@ end
 function editor.ResetCapabilities()
     capabilities = nil
 end
+
+local inspectorEvents = CreateFrame("Frame")
+inspectorEvents:RegisterEvent("PLAYER_TARGET_CHANGED")
+inspectorEvents:RegisterEvent("PLAYER_ENTERING_WORLD")
+inspectorEvents:RegisterEvent("ZONE_CHANGED_NEW_AREA")
+inspectorEvents:RegisterEvent("ZONE_CHANGED")
+inspectorEvents:RegisterEvent("ZONE_CHANGED_INDOORS")
+inspectorEvents:SetScript("OnEvent", function(_, event)
+    if view then
+        if event == "PLAYER_TARGET_CHANGED" then
+            view.inspector:TargetChanged()
+        else
+            view.inspector:ContextChanged()
+        end
+        UpdateControls()
+    end
+end)

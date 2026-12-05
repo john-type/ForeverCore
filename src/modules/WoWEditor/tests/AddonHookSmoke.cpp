@@ -6,6 +6,7 @@ void AddSC_wow_editor();
 namespace
 {
 unsigned CatalogCalls = 0;
+unsigned InspectorCalls = 0;
 unsigned PlacementCalls = 0;
 unsigned CleanupCalls = 0;
 unsigned WorldCalls = 0;
@@ -46,6 +47,21 @@ CatalogReply Handle(Player&, std::string_view operation, std::string_view argume
     }
     assert(operation == "PREVIEW_CANCEL" && arguments == "valid-token");
     return { true, "CANCELED" };
+}
+}
+
+namespace WoWEditor::Inspector
+{
+CatalogReply Handle(Player&, std::string_view operation, std::string_view arguments)
+{
+    ++InspectorCalls;
+    if (operation == "NPC_INSPECT")
+    {
+        assert(arguments == "448|COMBAT|0");
+        return { true, "0|448|Health,500" };
+    }
+    assert(operation == "SPAWN_INSPECT" && arguments == "0|0");
+    return { true, "0|20080531|Configured respawn,120 s" };
 }
 }
 
@@ -112,6 +128,12 @@ int main()
     assert(session.Sent == 5);
 
     session.Security = 0;
+    std::string const templateInspect = "Q|1|abcd1234|NPC_INSPECT|448|COMBAT|0";
+    std::string const spawnInspect = "Q|1|abcd1234|SPAWN_INSPECT|0|0";
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", templateInspect, &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && InspectorCalls == 0);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", spawnInspect, &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && InspectorCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
@@ -125,6 +147,10 @@ int main()
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
 
     session.Security = SEC_GAMEMASTER;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", templateInspect, &sender);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|448|Health,500" && InspectorCalls == 1);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", spawnInspect, &sender);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|20080531|Configured respawn,120 s" && InspectorCalls == 2);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
     assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1,Wolf" && CatalogCalls == 1);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);

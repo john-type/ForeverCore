@@ -1,4 +1,5 @@
 #include "WoWEditorCatalog.h"
+#include "WoWEditorInspector.h"
 #include "WoWEditorPersistence.h"
 #include "WoWEditorPlacement.h"
 #include "WoWEditorProtocol.h"
@@ -87,6 +88,8 @@ private:
             next = now + (search ? std::chrono::milliseconds(200) : std::chrono::milliseconds(60));
         }
 
+        if (request.Operation == "NPC_INSPECT" || request.Operation == "SPAWN_INSPECT")
+            return WoWEditor::Inspector::Handle(player, request.Operation, request.Arguments);
         if (route == WoWEditor::Route::Catalog)
             return WoWEditor::Catalog::Handle(player, request.Operation, request.Arguments);
         return WoWEditor::Placement::Handle(player, request.Operation, request.Arguments);

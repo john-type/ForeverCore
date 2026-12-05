@@ -6,6 +6,10 @@ endif()
 add_library(wow-editor STATIC
   WoWEditorCatalog.cpp
   WoWEditorCatalog.h
+  WoWEditorInspector.cpp
+  WoWEditorInspector.h
+  WoWEditorInspectorCombat.cpp
+  WoWEditorInspectorSpawn.cpp
   WoWEditorPersistence.cpp
   WoWEditorPersistence.h
   WoWEditorPlacement.cpp
