@@ -41,17 +41,23 @@ Response fields are the direction, server protocol version, request ID, result, 
 
 The core caps addon prefixes at 16 bytes and normal addon-message bodies at 255 bytes. The module bounds valid request frames to 64 bytes and uses the existing addon chat throttle. Requests that cannot be correlated to a valid ID are discarded. A future operation with a larger reply can page results first. If chunking is needed, reserve an explicit frame type with the original request ID, chunk index and count, enforce a total size limit, and expire incomplete replies. Phase 1 uses a single packet per reply.
 
-## Apply and build the module
+## Download and build the module
 
-1. Open a terminal in your ForeverCore source folder. Run `git status --short --branch` and `git rev-parse HEAD` to see your local changes and revision. Create a development branch with `git switch -c woweditor-phase1` if you haven't already. The changes add `src/modules/WoWEditor/` and this guide. If applying a patch, run `git apply --check "path/to/WoWEditor-Phase1.patch"` first, then run the same command without `--check` when it passes.
-2. Reuse the CMake build folder and toolchain for your working local server. Replace `build` below if your build folder has a different name. Run the commands below from the source folder.
+1. Open a terminal in the folder where you keep your projects. Clone `woweditor` into its own folder so you can build it alongside your existing ForeverCore checkout.
 
    ```sh
-   cmake -S . -B build -DBUILD_WOW_EDITOR=ON
+   git clone --depth 1 --branch woweditor --single-branch https://github.com/john-type/ForeverCore.git ForeverCore-WoWEditor
+   cd ForeverCore-WoWEditor
+   ```
+
+2. Run the commands below from the source folder. If you already have a CMake build directory for this checkout, you can use its name in place of `build` and keep its toolchain settings.
+
+   ```sh
+   cmake -S . -B build -DSERVERS=ON -DSCRIPTS=static -DBUILD_WOW_EDITOR=ON
    cmake --build build --config RelWithDebInfo --target worldserver --parallel 2
    ```
 
-   Use your usual configuration in place of `RelWithDebInfo` if you build `Release` or another configuration. For a fresh build, install the dependencies in [ForeverSetup.md](ForeverSetup.md), configure with `-DSERVERS=ON -DSCRIPTS=static -DBUILD_WOW_EDITOR=ON`, and keep any compiler or dependency paths your OS setup needs. An existing working server already has the extracted game data. A repack alone contains a prebuilt executable, so use the source setup for the custom module.
+   Use your usual configuration in place of `RelWithDebInfo` if you build `Release` or another configuration. For a fresh build, install the dependencies in [ForeverSetup.md](ForeverSetup.md) and set any compiler or dependency paths your OS setup needs. An existing working server already has the extracted game data. A repack alone contains a prebuilt executable, so use the source setup for the custom module.
 3. Look for `Modules: AddSC_wow_editor` in the CMake configure output. A standard Windows build puts `worldserver.exe` under `build/bin/<configuration>/`, and the standard Linux build layout is `build/bin/<configuration>/bin/worldserver`. Stop your **test** worldserver and deploy the new executable using your normal build/install layout. Keep the previous executable and your working config files so you can switch back. Keep using your existing test database and `DataDir` settings.
 4. In the config directory your worldserver actually loads, copy `src/modules/WoWEditor/conf/woweditor.conf.dist` to `worldserver.conf.d/woweditor.conf`. Set `WoWEditor.Enable = 1` in the copied file. Leave its `[woweditor]` header in place. Confirm `AddonChannel = 1` in your existing `worldserver.conf`.
 5. Start the test worldserver as usual. The startup console lists any additional config file it loads. If you need to pass the locations explicitly, run the binary from your usual server working directory with `--config "path/to/worldserver.conf" --config-dir "path/to/worldserver.conf.d"`. Set `WoWEditor.Enable = 0` and restart to disable the module. Rebuild with `-DBUILD_WOW_EDITOR=OFF` to omit it from the executable.
@@ -67,6 +73,16 @@ For detailed server-side diagnostics, add `Logger.scripts.woweditor=2,Server` to
 5. Disable `WoWEditor.Enable` and restart the worldserver. Run the test again and expect the disabled response. Re-enable it and restart when finished. Check ordinary chat and another addon, if available, on the same test realm.
 
 If the addon reports a timeout, record the exact client build from the login screen and the WoWEditor log. Check that the correct `worldserver` binary is running, `AddonChannel` is enabled, and the connection test was sent while out of combat. A timeout leaves the server and permission statuses unknown. Use the optional server debug logs to check whether the same request ID reached the module. A client send failure, a request rejected by chat handling, and a missing server module can all prevent a reply.
+
+## Run the local smoke tests
+
+With Bash, a C++20 compiler such as GCC or Clang, and Lua 5.1 or a compatible interpreter installed, run this from the source folder.
+
+```sh
+bash src/modules/WoWEditor/tests/run.sh
+```
+
+Set `CXX` or `LUA` to select a particular executable. On a toolchain with AddressSanitizer and UndefinedBehaviorSanitizer, run `SANITIZE=1 bash src/modules/WoWEditor/tests/run.sh` to enable them. The tests use temporary build files and mocked client and server objects.
 
 ## Verification status
 

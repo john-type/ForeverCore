@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+tests_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+module_dir="$(dirname -- "$tests_dir")"
+cxx="${CXX:-c++}"
+lua="${LUA:-}"
+
+if [[ -z "$lua" ]]; then
+    for candidate in lua5.1 luajit lua lua5.4 lua5.3 lua5.2; do
+        if command -v "$candidate" >/dev/null; then
+            lua="$candidate"
+            break
+        fi
+    done
+fi
+
+if [[ -z "$lua" ]]; then
+    echo "Install Lua 5.1 or a compatible interpreter, or set LUA to its executable." >&2
+    exit 1
+fi
+
+test_build="$(mktemp -d "${TMPDIR:-/tmp}/woweditor-tests.XXXXXXXX")"
+trap 'rm -rf -- "$test_build"' EXIT
+
+flags=(-std=c++20 -Wall -Wextra -Wpedantic -I "$module_dir")
+if [[ "${SANITIZE:-0}" == 1 ]]; then
+    flags+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
+fi
+
+protocol="$module_dir/WoWEditorProtocol.cpp"
+"$cxx" "${flags[@]}" "$protocol" "$tests_dir/ProtocolSmoke.cpp" -o "$test_build/protocol-smoke"
+"$test_build/protocol-smoke"
+echo "Passed: protocol operations, responses, and message bounds"
+
+"$cxx" "${flags[@]}" "$protocol" "$tests_dir/ProtocolStress.cpp" -o "$test_build/protocol-stress"
+"$test_build/protocol-stress"
+echo "Passed: 60,000 deterministic parser inputs"
+
+# Compile the module's actual addon hook against stand-ins for server types.
+for header in ChatPackets Common Config Log Player RBAC ScriptMgr WorldSession; do
+    printf '#include "CoreMocks.h"\n' > "$test_build/$header.h"
+done
+"$cxx" "${flags[@]}" -I "$test_build" -I "$tests_dir" "$protocol" \
+    "$module_dir/WoWEditorScripts.cpp" "$tests_dir/AddonHookSmoke.cpp" -o "$test_build/addon-hook-smoke"
+"$test_build/addon-hook-smoke"
+echo "Passed: mocked server hook filters, authorization, and responses"
+
+"$cxx" "${flags[@]}" "$protocol" "$tests_dir/ProtocolBridge.cpp" -o "$test_build/protocol-bridge"
+"$lua" "$tests_dir/AddonSmoke.lua" "$module_dir/addon/WoWEditor/WoWEditor.lua" "$test_build/protocol-bridge"

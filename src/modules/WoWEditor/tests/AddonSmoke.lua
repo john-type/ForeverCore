@@ -1,0 +1,240 @@
+UIParent = {}
+UISpecialFrames = {}
+SlashCmdList = {}
+
+local frames, strings, pendingTimers, sentMessages = {}, {}, {}, {}
+local firstName, fullName = "Aster", "Aster Rowan"
+local realm, normalizedRealm = "Test Realm", "TestRealm"
+local registerResult, sendResult = 0, 0
+local secret = {}
+local cannedResponse
+local unpack = table.unpack or unpack
+
+local function MatchStartsWith(value, expected)
+    assert(value:sub(1, #expected) == expected, ("Expected '%s', got '%s'"):format(expected, value))
+end
+
+function GetTime() return 420.5 end
+function GetRealmName() return realm end
+function GetNormalizedRealmName() return normalizedRealm end
+function GetUnitName(unit, showServer)
+    assert(unit == "player" and showServer)
+    return fullName
+end
+function UnitName(unit)
+    assert(unit == "player")
+    return firstName, "Rowan"
+end
+function issecretvalue(value) return value == secret end
+
+C_AddOns = {
+    GetAddOnMetadata = function(addonName, field)
+        assert(addonName == "WoWEditor" and field == "Version")
+        return "0.1.0"
+    end
+}
+Enum = {
+    SendAddonMessageResult = { Success = 0, AddonMessageThrottle = 3, AddOnMessageLockdown = 11, TargetOffline = 12 },
+    RegisterAddonMessagePrefixResult = { Success = 0, DuplicatePrefix = 1, InvalidPrefix = 2 },
+}
+C_ChatInfo = {
+    RegisterAddonMessagePrefix = function(prefix)
+        assert(prefix == "WoWEditor")
+        return registerResult
+    end,
+    SendAddonMessage = function(prefix, message, distribution, target)
+        assert(prefix == "WoWEditor" and distribution == "WHISPER")
+        assert(target == "Aster")
+        local id = assert(message:match("^Q|1|([0-9a-f]+)|HELLO$"))
+        assert(#id == 8)
+        sentMessages[#sentMessages + 1] = { id = id, text = message, target = target }
+        if cannedResponse then
+            cannedResponse(id)
+        end
+        return sendResult
+    end,
+}
+C_Timer = {
+    After = function(seconds, callback)
+        assert(seconds == 5)
+        pendingTimers[#pendingTimers + 1] = callback
+    end,
+}
+
+local function Noop() end
+local function AddWidgetMethods(widget)
+    for _, method in ipairs({ "SetSize", "SetPoint", "SetFrameStrata", "SetClampedToScreen",
+        "EnableMouse", "SetMovable", "RegisterForDrag", "StartMoving", "StopMovingOrSizing",
+        "SetColorTexture", "SetAllPoints", "SetHeight", "SetJustifyH", "SetJustifyV" }) do
+        widget[method] = Noop
+    end
+    function widget:SetText(value) self.text = value end
+    return widget
+end
+function CreateFrame(kind, name, parent, template)
+    local frame = AddWidgetMethods({ kind = kind, name = name, parent = parent, template = template, shown = true, enabled = true, scripts = {}, events = {} })
+    function frame:GetName() return self.name end
+    function frame:Hide() self.shown = false end
+    function frame:SetShown(shown) self.shown = shown end
+    function frame:IsShown() return self.shown end
+    function frame:Enable() self.enabled = true end
+    function frame:Disable() self.enabled = false end
+    function frame:SetScript(event, fn) self.scripts[event] = fn end
+    function frame:RegisterEvent(event) self.events[event] = true end
+    function frame:CreateTexture() return AddWidgetMethods({}) end
+    function frame:CreateFontString()
+        local label = AddWidgetMethods({})
+        strings[#strings + 1] = label
+        return label
+    end
+    frames[#frames + 1] = frame
+    return frame
+end
+
+assert(loadfile(assert(arg[1])))("WoWEditor")
+local panel, _, button, events = unpack(frames)
+local _, version, _, _, moduleStatus, authorization, _, log = unpack(strings)
+
+local function AssertStatus(module, auth)
+    assert(moduleStatus.text == module, ("Expected module '%s', got '%s'"):format(module, moduleStatus.text))
+    assert(authorization.text == auth, ("Expected auth '%s', got '%s'"):format(auth, authorization.text))
+end
+
+local function Reply(payload, sender, distribution, prefix)
+    assert(events.events.CHAT_MSG_ADDON)
+    events.scripts.OnEvent(events, "CHAT_MSG_ADDON", prefix or "WoWEditor", payload, distribution or "WHISPER", sender or "Aster Rowan")
+end
+
+local function FormatReply(id, outcome, detail)
+    local payload = ("R|1|%s|%s|0.1.0|%s"):format(id, outcome, detail)
+    return payload
+end
+
+local function ShellQuote(value)
+    return "'" .. value:gsub("'", "'\\''") .. "'"
+end
+
+local function Click()
+    button.scripts.OnClick(button)
+    return sentMessages[#sentMessages] and sentMessages[#sentMessages].id
+end
+
+local function LatestTimer()
+    return assert(pendingTimers[#pendingTimers])
+end
+
+assert(version.text == "Addon 0.1.0")
+assert(SLASH_WOWEDITOR1 == "/woweditor" and SLASH_WOWEDITOR2 == "/we" and UISpecialFrames[1] == panel.name)
+assert(not panel:IsShown())
+SlashCmdList.WOWEDITOR()
+assert(panel:IsShown() and #sentMessages == 0)
+SlashCmdList.WOWEDITOR()
+assert(not panel:IsShown())
+AssertStatus("Not tested", "Unknown")
+assert(events.events.PLAYER_LOGIN)
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+
+local id = Click()
+AssertStatus("Waiting for reply", "Unknown")
+assert(not button.enabled)
+local before = #sentMessages
+Click()
+assert(#sentMessages == before)
+local currentReply = FormatReply(id, "OK", "HELLO")
+Reply(sentMessages[#sentMessages].text)
+Reply(nil)
+Reply(123)
+Reply(currentReply .. ("a"):rep(256))
+Reply(currentReply, "Someone Else")
+Reply(currentReply, "Aster-AnotherRealm")
+Reply(currentReply, "Aster Rowan", "PARTY")
+Reply(currentReply, "Aster Rowan", "WHISPER", "Unrelated")
+Reply(currentReply, secret)
+Reply(FormatReply("deadbeef", "OK", "HELLO"))
+Reply(FormatReply(id, "OK", "PING"))
+Reply(FormatReply(id, "ERR", "UNEXPECTED"))
+Reply(currentReply:gsub("|1|", "|2|", 1))
+AssertStatus("Waiting for reply", "Unknown")
+Reply(currentReply, "Aster Rowan Test Realm")
+AssertStatus("Available (0.1.0)", "Authorized")
+assert(button.enabled)
+assert(log.text:find("HELLO acknowledged (protocol 1).", 1, true))
+LatestTimer()()
+AssertStatus("Available (0.1.0)", "Authorized")
+
+id = Click()
+local expired = LatestTimer()
+expired()
+AssertStatus("Unconfirmed", "Unknown")
+Reply(FormatReply(id, "OK", "HELLO"))
+AssertStatus("Unconfirmed", "Unknown")
+
+local responses = {
+    { "FORBIDDEN", "Available (0.1.0)", "Forbidden" },
+    { "DISABLED", "Disabled (0.1.0)", "Unknown" },
+    { "BAD_REQUEST", "Responded (0.1.0)", "Unknown" },
+    { "VERSION_MISMATCH", "Responded (0.1.0)", "Unknown" },
+    { "UNKNOWN_OPERATION", "Responded (0.1.0)", "Unknown" },
+}
+for _, response in ipairs(responses) do
+    id = Click()
+    Reply(FormatReply(id, "ERR", response[1]), "Aster")
+    AssertStatus(response[2], response[3])
+    assert(button.enabled)
+end
+
+local protocolBridge = assert(arg[2], "Pass the compiled protocol bridge as the second argument.")
+local capture = protocolBridge .. ".reply"
+for _, scenario in ipairs({
+    { "enabled", "gm", "Available (0.1.0)", "Authorized" },
+    { "enabled", "player", "Available (0.1.0)", "Forbidden" },
+    { "disabled", "gm", "Disabled (0.1.0)", "Unknown" },
+}) do
+    Click()
+    local command = table.concat({
+        ShellQuote(protocolBridge), ShellQuote(scenario[1]), ShellQuote(scenario[2]),
+        ShellQuote(sentMessages[#sentMessages].text), ">", ShellQuote(capture),
+    }, " ")
+    local result = os.execute(command)
+    assert(result == 0 or result == true, "Protocol bridge failed.")
+    local output = assert(io.open(capture, "r"))
+    local serverReply = assert(output:read("*l"))
+    output:close()
+    os.remove(capture)
+    Reply(serverReply, "Aster Rowan-TestRealm")
+    AssertStatus(scenario[3], scenario[4])
+end
+print("Passed: C++ protocol replies through the mocked Lua client")
+
+sendResult = Enum.SendAddonMessageResult.AddonMessageThrottle
+Click()
+AssertStatus("Send failed", "Unknown")
+assert(button.enabled)
+local logEnd = log.text:match("[^\n]+$")
+MatchStartsWith(logEnd, "The client is throttling")
+local _, linesBefore = log.text:gsub("\n", "\n")
+assert(linesBefore == 6)
+
+sendResult = Enum.SendAddonMessageResult.Success
+registerResult = Enum.RegisterAddonMessagePrefixResult.InvalidPrefix
+events.scripts.OnEvent(events, "PLAYER_LOGIN")
+local sendCount = #sentMessages
+Click()
+AssertStatus("Client unavailable", "Unknown")
+assert(#sentMessages == sendCount)
+registerResult = Enum.RegisterAddonMessagePrefixResult.DuplicatePrefix
+fullName = "Aster "
+cannedResponse = function(syncID) Reply(FormatReply(syncID, "OK", "HELLO"), "Aster-Test Realm") end
+Click()
+AssertStatus("Available (0.1.0)", "Authorized")
+assert(sentMessages[#sentMessages].target == "Aster")
+cannedResponse = nil
+
+firstName = nil
+local sendCount = #sentMessages
+Click()
+AssertStatus("Client unavailable", "Unknown")
+assert(#sentMessages == sendCount)
+assert(button.enabled)
+
+print("Passed: UI, both slash commands, manual self-whisper, response filtering, server errors, timeout, prefix/send failures, and bounded log")
