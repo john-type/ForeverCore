@@ -26,10 +26,11 @@ local function NewRegion(kind, name, owner)
     -- Geometry and skinning do not need a rendered client for this test.
     for _, method in ipairs({
         "SetPoint", "SetAllPoints", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
-        "EnableMouse", "EnableMouseWheel", "RegisterForDrag", "StartMoving", "StopMovingOrSizing",
+        "EnableMouse", "RegisterForDrag", "StartMoving", "StopMovingOrSizing",
         "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetHighlightTexture", "SetVerticalScroll",
         "SetTextColor", "SetAutoFocus", "SetMaxLetters", "SetAlpha", "SetSize", "SetWidth", "SetHeight",
-        "SetTitle", "SetWordWrap", "SetSpacing",
+        "SetTitle", "SetWordWrap", "SetSpacing", "SetObeyStepOnDrag", "SetStepsPerPage",
+        "ClearAllPoints",
     }) do
         widget[method] = Noop
     end
@@ -48,6 +49,22 @@ local function NewRegion(kind, name, owner)
     end
     function widget:GetText() return self.text end
     function widget:SetScale(value) self.scale = value end
+    function widget:EnableMouseWheel(enabled) self.mouseWheelEnabled = enabled end
+    function widget:SetOrientation(orientation) self.orientation = orientation end
+    function widget:SetValueStep(step) self.valueStep = step end
+    function widget:GetValue() return self.value or 0 end
+    function widget:SetValue(value)
+        value = math.max(self.minimum or value, math.min(self.maximum or value, value))
+        if value ~= self:GetValue() then
+            self.value = value
+            if self.scripts.OnValueChanged then self.scripts.OnValueChanged(self, value) end
+        end
+    end
+    function widget:SetMinMaxValues(minimum, maximum)
+        self.minimum, self.maximum = minimum, maximum
+        self:SetValue(self:GetValue())
+    end
+    function widget:GetMinMaxValues() return self.minimum, self.maximum end
     function widget:Enable() self.enabled = true end
     function widget:Disable() self.enabled = false end
     function widget:SetEnabled(value) self.enabled = not not value end
@@ -100,6 +117,7 @@ local function ResetClient()
     clock, mouseX, mouseY = 420.5, 0, 0
     leftMouseDown = false
     WoWEditorWorkspace = nil
+    WoWEditorTemplateScroll, WoWEditorTemplateScrollBar = nil, nil
     UIParent = NewRegion("Frame", "UIParent")
     function UIParent:GetWidth() return 800 end
     function UIParent:GetHeight() return 620 end
@@ -139,6 +157,11 @@ local function ResetClient()
             frame:SetScript("OnTextChanged", function()
                 frame.clearButton:SetShown(frame:GetText() ~= "")
             end)
+        elseif template == "UIPanelScrollBarTemplate" then
+            frame.ScrollUpButton = NewRegion("Button", nil, frame)
+            frame.ScrollDownButton = NewRegion("Button", nil, frame)
+            frame.ScrollUpButton:SetScript("OnClick", function() frame:SetValue(frame:GetValue() - 1) end)
+            frame.ScrollDownButton:SetScript("OnClick", function() frame:SetValue(frame:GetValue() + 1) end)
         end
         frames[#frames + 1] = frame
         if name then _G[name] = frame end
@@ -219,7 +242,7 @@ end
 
 local function LastRequest(command)
     local request = messages[#messages]
-    if (not request or request.command ~= command) and (command:match("^NPC_CATALOG|") or command:match("^NPC_SEARCH|")) then
+    if (not request or request.command ~= command) and (command:match("^NPC_CATALOG[_A-Z]*|") or command:match("^NPC_SEARCH|")) then
         Advance(0.26)
         request = messages[#messages]
     end
@@ -261,18 +284,64 @@ local function HasAtlas(atlas)
     return false
 end
 
-local function Row(fragment)
+local function FindRow(fragment)
     for _, region in ipairs(regions) do
         if region.kind == "FontString" and region:IsVisible() and region.owner.kind == "Button"
             and type(region.text) == "string" and region.text:find(fragment, 1, true) then
             return region.owner
         end
     end
-    error("No result row contains " .. fragment)
+end
+
+local function Row(fragment)
+    return assert(FindRow(fragment), "No result row contains " .. fragment)
 end
 
 local legacyCapabilities = "NPC_SEARCH,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM"
 local capabilities = "NPC_CATALOG," .. legacyCapabilities
+local scrollingCapabilities = "NPC_CATALOG_SCROLL," .. capabilities
+
+local function CatalogName(offset)
+    return ("Harbor creature %05d"):format(offset + 1)
+end
+
+local function CatalogSlice(offset, total, revision)
+    local stop = math.min(offset + 3, total)
+    local fields = { stop < total and stop or 0, total, revision }
+    for row = offset, stop - 1 do
+        fields[#fields + 1] = ("%d,%s"):format(1000 + row, CatalogName(row))
+    end
+    return table.concat(fields, "|")
+end
+
+local function CatalogRequest(request, expectedQuery)
+    local offset, revision, query = request.command:match("^NPC_CATALOG_SCROLL|(%d+)|(%d+)|(.*)$")
+    assert(offset and query == expectedQuery, "Unexpected catalog request " .. request.command)
+    return tonumber(offset), tonumber(revision)
+end
+
+local function PumpCatalog(after, total, revision, query)
+    local offsets = {}
+    while true do
+        if #messages == after then Advance(0.26) end
+        if #messages == after then break end
+        assert(#messages == after + 1, "Only one catalog request may be in flight.")
+        local request = messages[after + 1]
+        local offset, requestedRevision = CatalogRequest(request, query or "")
+        assert(requestedRevision == revision or (offset == 0 and requestedRevision == 0),
+            "Non-initial requests must use the catalog's server revision.")
+        offsets[#offsets + 1] = offset
+        assert(#offsets <= 12, "Catalog continued fetching beyond the viewport and its prefetch window.")
+        after = after + 1
+        Reply(request, "OK", CatalogSlice(offset, total, revision))
+    end
+    return offsets
+end
+
+local function WheelCatalog(delta)
+    assert(WoWEditorTemplateScroll:IsVisible() and WoWEditorTemplateScroll.mouseWheelEnabled)
+    WoWEditorTemplateScroll.scripts.OnMouseWheel(WoWEditorTemplateScroll, delta)
+end
 
 LoadAddon(true)
 Reply(LastRequest("HELLO"), "ERR", "FORBIDDEN")
@@ -309,37 +378,32 @@ local failedFirstPage = LastRequest("NPC_CATALOG|0|")
 Reply(failedFirstPage, "ERR", "RATE_LIMITED")
 SlashCmdList.WOWEDITOR()
 SlashCmdList.WOWEDITOR()
-Advance(0.26)
+Advance(0.31)
 local firstPage = LastRequest("NPC_CATALOG|0|")
 assert(firstPage.id ~= failedFirstPage.id, "Reopen must recover an unsuccessful initial search.")
 Reply(firstPage, "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
 assert(WoWEditorWorkspace:IsVisible() and HasText("Raven, wild||claw%"))
-assert(HasText("2 creatures") and HasText("Page 1"))
+assert(HasText("2 creatures"))
 assert(WoWEditorWorkspace.template == "ButtonFrameTemplate" and HasAtlas("spellbook-Page-Left-C60"))
 assert(WoWEditorWorkspace.selectedTab == 1 and WoWEditorWorkspace.numTabs == 1)
 assert(WoWEditorWorkspaceTab1.template == "PanelTabButtonTemplate" and WoWEditorWorkspaceTab1:GetText() == "Creatures")
 assert(WoWEditorWorkspace.scale < 1 and WoWEditorWorkspace.scale > 0.9)
-assert(not Button("Previous"):IsEnabled() and Button("Next"):IsEnabled())
+assert(not FindWidget("Button", function(frame) return frame.text == "Previous" or frame.text == "Next" end))
 
 local beforeNext = #messages
-Click(Button("Next"))
-assert(#messages == beforeNext, "A fast page click needs to wait for the search throttle.")
 SlashCmdList.WOWEDITOR()
 Advance(0.5)
-assert(#messages == beforeNext and not WoWEditorWorkspace:IsVisible(), "Queued pages must stay deferred while closed.")
+assert(#messages == beforeNext and not WoWEditorWorkspace:IsVisible(), "Catalog prefetch must stay deferred while closed.")
 SlashCmdList.WOWEDITOR()
 local secondPage = LastRequest("NPC_CATALOG|1|")
 Reply(firstPage, "OK", "0|1|999,Stale result")
 assert(not HasText("Stale result") and HasText("2 creatures"), "A delayed result must not alter rows or count.")
 Reply(secondPage, "OK", "0|2|202,Second page beast")
-assert(HasText("Page 2") and HasText("Second page beast") and not Button("Next"):IsEnabled())
+assert(HasText("Second page beast") and HasText("Raven, wild||claw%"))
 local requestsBeforeReopen = #messages
 SlashCmdList.WOWEDITOR()
 SlashCmdList.WOWEDITOR()
-assert(#messages == requestsBeforeReopen and HasText("Page 2") and HasText("2 creatures"))
-Click(Button("Previous"))
-Reply(LastRequest("NPC_CATALOG|0|"), "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
-assert(HasText("Page 1") and not HasText("Second page beast"))
+assert(#messages == requestsBeforeReopen and HasText("Second page beast") and HasText("2 creatures"))
 
 local input = assert(FindWidget("EditBox", function(frame) return frame.template == "SearchBoxTemplate" end))
 input:SetText("  Raven,|%  ")
@@ -351,8 +415,8 @@ Click(input.clearButton)
 assert(not input.clearButton:IsShown(), "The native clear button still follows the input text.")
 local cleared = LastRequest("NPC_CATALOG|0|")
 assert(#messages == requestsBeforeClear + 1)
-Reply(cleared, "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
-assert(HasText("2 creatures") and HasText("Page 1"))
+Reply(cleared, "OK", "0|2|101,Raven%2C wild%7Cclaw%25|202,Second page beast")
+assert(HasText("2 creatures") and HasText("Second page beast"))
 input:TypeText("R")
 input:TypeText("")
 input:SetText("")
@@ -368,28 +432,33 @@ local throttledClear = LastRequest("NPC_CATALOG|0|")
 Reply(throttledClear, "ERR", "RATE_LIMITED")
 SlashCmdList.WOWEDITOR()
 SlashCmdList.WOWEDITOR()
-Advance(0.26)
+Advance(0.31)
 local restoredClear = LastRequest("NPC_CATALOG|0|")
 assert(restoredClear.id ~= throttledClear.id, "Reopen must retry a throttled blank search.")
-Reply(restoredClear, "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
+Reply(restoredClear, "OK", "0|2|101,Raven%2C wild%7Cclaw%25|202,Second page beast")
 
 input:SetText("Raven")
 Click(Button("Search"))
 local filtered = LastRequest("NPC_CATALOG|0|Raven")
 input:SetText("")
 Reply(filtered, "OK", "0|1|101,Raven")
-Reply(LastRequest("NPC_CATALOG|0|"), "OK", "1|2|101,Raven%2C wild%7Cclaw%25")
+Reply(LastRequest("NPC_CATALOG|0|"), "OK", "0|2|101,Raven%2C wild%7Cclaw%25|202,Second page beast")
 assert(HasText("2 creatures"), "Clearing during a filtered request must restore the full catalog.")
 
 input:SetText("Broken")
 Click(Button("Search"))
 Reply(LastRequest("NPC_CATALOG|0|Broken"), "OK", "2|3|101,Bad cursor row")
-assert(HasText("invalid response") and not HasText("Bad cursor row") and HasText("2 creatures"))
+assert(HasText("Invalid catalog reply") and not HasText("Bad cursor row"))
 
+LoadAddon(true)
+Reply(LastRequest("HELLO"), "OK", "HELLO")
+Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", scrollingCapabilities)
+Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|2|37|101,Raven%2C wild%7Cclaw%25|202,Second page beast")
+input = assert(FindWidget("EditBox", function(frame) return frame.template == "SearchBoxTemplate" end))
 input:SetText("101")
 input.scripts.OnEnterPressed(input)
-Reply(LastRequest("NPC_CATALOG|0|101"), "OK", "0|1|101,Raven%2C wild%7Cclaw%25")
-assert(HasText("1 match") and not Button("Next"):IsEnabled())
+Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|101"), "OK", "0|1|37|101,Raven%2C wild%7Cclaw%25")
+assert(HasText("1 match"))
 
 Click(Row("Raven"))
 Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven%2C wild%7Cclaw%25|Wind%7CHollow|1|0|14|2")
@@ -566,18 +635,151 @@ assert(HasText("Removed spawn " .. spawnID) and HasText("respawn data"))
 assert(not FindWidget("Button", function(frame) return frame.text == "Confirm Delete" end))
 
 Click(Button("Search"))
-Reply(LastRequest("NPC_CATALOG|0|101"), "ERR", "DISABLED")
+Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|101"), "ERR", "DISABLED")
 assert(not WoWEditorWorkspace:IsVisible() and HasText("Disabled"), "Disabling the module should return to diagnostics.")
+
+do
+    LoadAddon(true)
+    Reply(LastRequest("HELLO"), "OK", "HELLO")
+    local beforeCatalog = #messages
+    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", scrollingCapabilities)
+    local catalogTotal, revision = 231877, 37
+    local initialOffsets = PumpCatalog(beforeCatalog, catalogTotal, revision)
+    assert(#initialOffsets >= 4 and initialOffsets[1] == 0, "Small wire chunks must still fill eleven visible rows.")
+    for index, offset in ipairs(initialOffsets) do
+        assert(offset == (index - 1) * 3, "Catalog prefetch skipped or reread part of the initial window.")
+    end
+    assert(initialOffsets[#initialOffsets] + 3 <= 34, "Initial prefetch must stay bounded even for a huge catalog.")
+    assert(HasText("231877 creatures") and not HasText("Page 1"))
+    assert(not FindWidget("Button", function(frame) return frame.text == "Previous" or frame.text == "Next" end))
+
+    local scrollbar = assert(WoWEditorTemplateScrollBar)
+    assert(scrollbar.template == "UIPanelScrollBarTemplate" and scrollbar.orientation == "VERTICAL" and scrollbar:GetValue() == 0)
+    local minimum, maximum = scrollbar:GetMinMaxValues()
+    assert(minimum == 0 and maximum == catalogTotal - 11, "The scrollbar must represent the complete catalog.")
+    local firstRows = {}
+    for offset = 0, 10 do firstRows[Row(CatalogName(offset))] = true end
+    assert(not FindRow(CatalogName(11)), "Offscreen rows must stay outside the visible row pool.")
+
+    local beforeWheel = #messages
+    WheelCatalog(-1)
+    assert(scrollbar:GetValue() == 3 and not FindRow(CatalogName(0)))
+    assert(Row(CatalogName(3)) and Row(CatalogName(13)))
+    PumpCatalog(beforeWheel, catalogTotal, revision)
+    beforeWheel = #messages
+    WheelCatalog(1)
+    Advance(0.51)
+    assert(scrollbar:GetValue() == 0 and Row(CatalogName(0)))
+    assert(#messages == beforeWheel, "Scrolling back within the cache must not request the same rows again.")
+    assert(not scrollbar.ScrollUpButton:IsEnabled())
+    Click(scrollbar.ScrollDownButton)
+    assert(scrollbar:GetValue() == 1 and Row(CatalogName(1)))
+    Click(scrollbar.ScrollUpButton)
+    assert(scrollbar:GetValue() == 0 and not scrollbar.ScrollUpButton:IsEnabled())
+
+    local jump = 15000
+    local beforeJump = #messages
+    local frameCount = #frames
+    scrollbar:SetValue(jump)
+    local jumpOffsets = PumpCatalog(beforeJump, catalogTotal, revision)
+    assert(jumpOffsets[1] == jump and Row(CatalogName(jump + 10)), "Thumb jumps must address the chosen absolute offset.")
+    for offset = jump, jump + 10 do assert(firstRows[Row(CatalogName(offset))], "The list allocated a new row after jumping.") end
+    assert(#frames == frameCount and not FindRow(CatalogName(0)))
+
+    local beforeBackground = #messages
+    WheelCatalog(-1)
+    Advance(0.26)
+    assert(#messages == beforeBackground + 1, "Scrolling must refill the bounded lookahead.")
+    local background = messages[#messages]
+    local backgroundOffset = CatalogRequest(background, "")
+    local visibleOffset = jump + 3
+    Click(Row(CatalogName(visibleOffset)))
+    assert(#messages == beforeBackground + 1, "Selecting a cached row should queue a foreground read while prefetch is in flight.")
+    Reply(background, "OK", CatalogSlice(backgroundOffset, catalogTotal, revision))
+    local selectedEntry = 1000 + visibleOffset
+    Reply(LastRequest("NPC_DETAIL|" .. selectedEntry), "OK",
+        ("%d|%s|Hollow|1|0|14|1"):format(selectedEntry, CatalogName(visibleOffset)))
+    Reply(LastRequest("NPC_DISPLAYS|" .. selectedEntry .. "|0"), "OK", "0|77")
+    assert(HasText("Entry  " .. selectedEntry), "Foreground details must complete ahead of subsequent prefetch.")
+    PumpCatalog(#messages, catalogTotal, revision)
+
+    local beforeEnd = #messages
+    scrollbar:SetValue(maximum)
+    local endOffsets = PumpCatalog(beforeEnd, catalogTotal, revision)
+    assert(endOffsets[1] == catalogTotal - 11 and Row(CatalogName(catalogTotal - 1)))
+    beforeEnd = #messages
+    WheelCatalog(-1)
+    Advance(0.51)
+    assert(#messages == beforeEnd and not scrollbar.ScrollDownButton:IsEnabled(), "The final row must clamp further scrolling.")
+
+    input = assert(FindWidget("EditBox", function(frame) return frame.template == "SearchBoxTemplate" end))
+    input:SetText("Wind" .. string.char(127))
+    local beforeInvalidQuery = #messages
+    Click(Button("Search"))
+    assert(#messages == beforeInvalidQuery and HasText("cannot contain control characters"))
+    input:SetText("Wind")
+    Click(Button("Search"))
+    local filteredFirst = LastRequest("NPC_CATALOG_SCROLL|0|0|Wind")
+    Reply(filteredFirst, "OK", CatalogSlice(0, catalogTotal, revision))
+    PumpCatalog(#messages, catalogTotal, revision, "Wind")
+    local changedOffset = 27000
+    scrollbar:SetValue(changedOffset)
+    Reply(LastRequest(("NPC_CATALOG_SCROLL|%d|%d|Wind"):format(changedOffset, revision)), "ERR", "CATALOG_CHANGED")
+    local revised = LastRequest("NPC_CATALOG_SCROLL|0|0|Wind")
+    assert(revised.id ~= filteredFirst.id and not FindRow(CatalogName(changedOffset)))
+    local replacementTotal, replacementRevision = 13, 38
+    Reply(revised, "OK", CatalogSlice(0, replacementTotal, replacementRevision))
+    local revisedOffsets = PumpCatalog(#messages, replacementTotal, replacementRevision, "Wind")
+    assert(revisedOffsets[1] == 3 and scrollbar:GetValue() == 0 and HasText("13 matches"))
+    assert(Row(CatalogName(10)), "A changed revision must refill the first visible window.")
+
+    input:SetText("Cloud,|%")
+    Click(Button("Search"))
+    local superseded = LastRequest("NPC_CATALOG_SCROLL|0|0|Cloud%2C%7C%25")
+    Click(input.clearButton)
+    Reply(superseded, "OK", "0|1|38|700,Obsolete matches")
+    assert(not FindRow("Obsolete matches"), "Clearing a search must discard the in-flight filtered result.")
+    local restored = LastRequest("NPC_CATALOG_SCROLL|0|0|")
+    Reply(restored, "OK", "0|1|38|42,Restored creature")
+    Reply(superseded, "OK", "0|1|38|700,Delayed obsolete matches")
+    assert(Row("Restored creature") and HasText("1 creature") and not FindRow("Delayed obsolete matches"))
+    local beforeRapidClear = #messages
+    input:TypeText("R")
+    Click(input.clearButton)
+    input:TypeText("Ra")
+    input:TypeText("")
+    Advance(0.76)
+    assert(#messages == beforeRapidClear, "Clearing repeatedly within the blank catalog must not start new queries.")
+
+    input:SetText("Malformed")
+    Click(Button("Search"))
+    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|Malformed"), "OK", "0|2|38|450,Duplicate first|450,Duplicate second")
+    assert(HasText("Invalid catalog reply") and not FindRow("Duplicate first") and not FindRow("Duplicate second"))
+
+    input:SetText("Throttled")
+    Click(Button("Search"))
+    local firstThrottle = LastRequest("NPC_CATALOG_SCROLL|0|0|Throttled")
+    Reply(firstThrottle, "ERR", "RATE_LIMITED")
+    local beforeRetry = #messages
+    Advance(0.28)
+    assert(#messages == beforeRetry, "A server throttle must delay the retry.")
+    Advance(0.03)
+    local retry = LastRequest(firstThrottle.command)
+    assert(#messages == beforeRetry + 1 and retry.id ~= firstThrottle.id)
+    Reply(retry, "OK", "0|1|38|567,Retried creature")
+    assert(Row("Retried creature") and HasText("1 match"))
+end
 
 LoadAddon(false)
 Reply(LastRequest("HELLO"), "OK", "HELLO")
 Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", legacyCapabilities)
-Reply(LastRequest("NPC_SEARCH|0|"), "OK", "0|101,Raven")
-assert(HasText("Page 1") and not HasText("1 creature"), "Legacy catalogs have no total.")
+Reply(LastRequest("NPC_SEARCH|0|"), "OK", "102|101,Raven|102,Swallow")
+Reply(LastRequest("NPC_SEARCH|102|"), "OK", "0|203,Heron")
+assert(Row("Raven") and Row("Swallow") and Row("Heron"), "Legacy entry-ID cursors must also populate the virtual list.")
 Click(Row("Raven"))
 Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
 assert(WoWEditorWorkspace:IsVisible() and HasText("Model preview unavailable") and HasText("Entry  101"))
 assert(Button("Preview NPC"):IsEnabled() and not HasAtlas("spellbook-Page-Left-C60"))
 
-print("Passed: Phase 2 negotiation, catalog, model, placement, pending save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, continuous catalog, model, placement, pending save and staged deletion in the mocked client")

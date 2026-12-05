@@ -154,17 +154,21 @@ int main()
         alphabetical.push_back(entry);
     alphabetical.insert(alphabetical.end(), { 8, 9, 4, 1, 3, 140 });
 
-    auto collect = [&](std::string_view query, std::vector<uint32> const& expectedEntries)
+    auto collect = [&](std::string_view query, std::vector<uint32> const& expectedEntries,
+        std::size_t offset = 0, std::string_view revision = {})
     {
-        std::size_t offset = 0;
+        std::string_view const operation = revision.empty() ? "NPC_CATALOG" : "NPC_CATALOG_SCROLL";
+        std::size_t const firstRow = revision.empty() ? 2 : 3;
+        std::string const suffix = revision.empty() ? "|" : "|" + std::string(revision) + "|";
         do
         {
-            CatalogReply const page = request("NPC_CATALOG", std::to_string(offset) + "|" + std::string(query));
+            CatalogReply const page = request(operation, std::to_string(offset) + suffix + std::string(query));
             assert(page.Ok);
             auto const fields = Split(page.Value, '|');
-            assert(fields.size() >= 3 && fields.size() <= 14);
+            assert(fields.size() > firstRow && fields.size() <= firstRow + 12);
             assert(fields[1] == std::to_string(expectedEntries.size()));
-            for (std::size_t i = 2; i < fields.size(); ++i)
+            assert(revision.empty() || fields[2] == revision);
+            for (std::size_t i = firstRow; i < fields.size(); ++i)
             {
                 auto const row = Split(fields[i], ',');
                 assert(offset < expectedEntries.size() && row.size() == 2 && row[0] == std::to_string(expectedEntries[offset++]));
@@ -182,10 +186,43 @@ int main()
     collect("bear è", { alphabetical.begin() + 2, alphabetical.begin() + 27 });
     succeeds("NPC_CATALOG", "33|", "0|33");
 
+    CatalogReply const initialScroll = request("NPC_CATALOG_SCROLL", "30|0|");
+    auto const initialFields = Split(initialScroll.Value, '|');
+    assert(initialScroll.Ok && initialFields.size() == 6 && initialFields[0] == "0" && initialFields[1] == "33");
+    std::string const revision(initialFields[2]);
+    assert(std::stoul(revision) > 0);
+    assert(initialFields[3] == "1,zulu" && initialFields[4] == "3,Élan" && initialFields[5] == "140,éLAN");
+
+    collect("", alphabetical, 20, revision);
+    collect("Bear È", { alphabetical.begin() + 2, alphabetical.begin() + 27 }, 15, revision);
+    collect("bear è", { alphabetical.begin() + 2, alphabetical.begin() + 27 }, 5, revision);
+    succeeds("NPC_CATALOG_SCROLL", "2|" + revision + "|alpha", "0|3|" + revision + "|4,Zebra");
+    succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|wolf", "0|1|" + revision + "|8,Loup %25 %7C %2C");
+    succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|8", "0|1|" + revision + "|8,Loup %25 %7C %2C");
+    succeeds("NPC_CATALOG_SCROLL", "1|" + revision + "|8", "0|1|" + revision);
+    succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|Missing search", "0|0|" + revision);
+    succeeds("NPC_CATALOG_SCROLL", "4294967295|" + revision + "|", "0|33|" + revision);
+    player.Session.Locale = 0;
+    succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|wolf", "0|1|" + revision + "|8,Wolf");
+    player.Session.Locale = 1;
+    fails("NPC_CATALOG_SCROLL", "0|0", "BAD_REQUEST");
+    fails("NPC_CATALOG_SCROLL", "0||", "BAD_REQUEST");
+    fails("NPC_CATALOG_SCROLL", "0|-1|", "BAD_REQUEST");
+    fails("NPC_CATALOG_SCROLL", "0|4294967296|", "BAD_REQUEST");
+    fails("NPC_CATALOG_SCROLL", "4294967296|0|", "BAD_REQUEST");
+    fails("NPC_CATALOG_SCROLL", "0|0|unexpected|field", "BAD_REQUEST");
+
     templates.erase(2);
     templates[71].Name = "Alpha";
     TestObjectMgr.Locales[4].Name[1] = "Aardvark";
     Catalog::Initialize();
+    fails("NPC_CATALOG_SCROLL", "0|" + revision + "|8", "CATALOG_CHANGED");
+    fails("NPC_CATALOG_SCROLL", "2|" + revision + "|alpha", "CATALOG_CHANGED");
+    CatalogReply const reloadedScroll = request("NPC_CATALOG_SCROLL", "0|0|alpha");
+    auto const reloadedFields = Split(reloadedScroll.Value, '|');
+    assert(reloadedScroll.Ok && reloadedFields.size() == 6 && reloadedFields[2] != revision);
+    std::string const reloadedRevision(reloadedFields[2]);
+    succeeds("NPC_CATALOG_SCROLL", "1|" + reloadedRevision + "|alpha", "0|3|" + reloadedRevision + "|71,Alpha|135,Alpha");
     succeeds("NPC_CATALOG", "0|alpha", "0|3|4,Aardvark|71,Alpha|135,Alpha");
     succeeds("NPC_SEARCH", "0|alpha", "0|4,Aardvark|71,Alpha|135,Alpha");
 

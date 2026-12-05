@@ -75,7 +75,8 @@ private:
             return { reply.Ok, std::string(reply.Value) };
         }
 
-        bool const search = request.Operation == "NPC_SEARCH" || request.Operation == "NPC_CATALOG";
+        bool const search = request.Operation == "NPC_SEARCH" || request.Operation == "NPC_CATALOG" ||
+            request.Operation == "NPC_CATALOG_SCROLL";
         if (search || route == WoWEditor::Route::Placement)
         {
             Limits& limits = _limits[session.GetAccountId()];

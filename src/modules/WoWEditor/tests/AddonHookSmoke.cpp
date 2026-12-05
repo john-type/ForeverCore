@@ -22,6 +22,11 @@ CatalogReply Handle(Player&, std::string_view operation, std::string_view argume
         assert(arguments == "0|");
         return { true, "0|1|1,Wolf" };
     }
+    if (operation == "NPC_CATALOG_SCROLL")
+    {
+        assert(arguments == "0|0|");
+        return { true, "0|1|2|1,Wolf" };
+    }
     assert(operation == "NPC_SEARCH" && arguments == "0|Wolf");
     return { true, "0|1,Wolf" };
 }
@@ -106,6 +111,8 @@ int main()
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG_SCROLL|0|0|", &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|PREVIEW_CANCEL|valid-token", &sender);
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
 
@@ -116,14 +123,21 @@ int main()
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 1);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 1);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG_SCROLL|0|0|", &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 1);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|PREVIEW_CANCEL|valid-token", &sender);
     assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|CANCELED" && PlacementCalls == 1);
 
     PlayerScript::Script->OnMapChanged(&sender);
     PlayerScript::Script->OnLogout(&sender);
     assert(CleanupCalls == 2);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG_SCROLL|0|0|", &sender);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1|2|1,Wolf" && CatalogCalls == 2);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1|1,Wolf" && CatalogCalls == 2);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 2);
+    PlayerScript::Script->OnLogout(&sender);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1|1,Wolf" && CatalogCalls == 3);
     delete PlayerScript::Script;
     delete WorldScript::Script;
 }

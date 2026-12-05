@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
+#include <span>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -19,6 +20,7 @@ namespace WoWEditor::Catalog
 namespace
 {
 std::vector<uint32> Entries;
+uint32 CatalogRevision = 1;
 
 struct NamedEntry
 {
@@ -28,7 +30,15 @@ struct NamedEntry
     std::string WireRow;
 };
 
-std::unordered_map<LocaleConstant, std::vector<NamedEntry>> LocaleEntries;
+struct LocaleCatalog
+{
+    std::vector<NamedEntry> Entries;
+    // Reuse one filter per locale so scrolling does not rescan the index.
+    std::wstring LastQuery;
+    std::vector<uint32> Matches;
+};
+
+std::unordered_map<LocaleConstant, LocaleCatalog> LocaleCatalogs;
 
 constexpr std::size_t MaxQueryBytes = 48;
 constexpr std::size_t MaxSearchRows = 12;
@@ -79,19 +89,35 @@ std::string SearchRow(uint32 entry, std::string_view name)
 struct SearchQuery
 {
     uint32 Cursor;
+    uint32 Revision;
     std::optional<uint32> Entry;
     std::wstring Name;
 };
 
-std::optional<SearchQuery> ParseSearch(std::string_view args)
+std::optional<SearchQuery> ParseSearch(std::string_view args, bool hasRevision = false)
 {
     std::size_t const separator = args.find('|');
     if (separator == std::string_view::npos)
         return std::nullopt;
 
     std::optional<uint32> const cursor = ParseNumber(args.substr(0, separator));
-    std::optional<std::string> const decoded = UnescapeField(args.substr(separator + 1));
-    if (!cursor || !decoded || decoded->size() > MaxQueryBytes ||
+    if (!cursor)
+        return std::nullopt;
+    args.remove_prefix(separator + 1);
+
+    uint32 revision = 0;
+    if (hasRevision)
+    {
+        std::size_t const revisionEnd = args.find('|');
+        std::optional<uint32> const supplied = ParseNumber(args.substr(0, revisionEnd));
+        if (revisionEnd == std::string_view::npos || !supplied)
+            return std::nullopt;
+        revision = *supplied;
+        args.remove_prefix(revisionEnd + 1);
+    }
+
+    std::optional<std::string> const decoded = UnescapeField(args);
+    if (!decoded || decoded->size() > MaxQueryBytes ||
         std::ranges::any_of(*decoded, [](unsigned char c) { return c < 0x20 || c == 0x7F; }))
         return std::nullopt;
 
@@ -106,7 +132,7 @@ std::optional<SearchQuery> ParseSearch(std::string_view args)
         std::optional<uint32> const entry = ParseNumber(query);
         if (!entry || !*entry)
             return std::nullopt;
-        return SearchQuery{ *cursor, entry, {} };
+        return SearchQuery{ *cursor, revision, entry, {} };
     }
 
     std::wstring folded;
@@ -117,7 +143,7 @@ std::optional<SearchQuery> ParseSearch(std::string_view args)
         wstrToLower(folded);
     }
 
-    return SearchQuery{ *cursor, std::nullopt, std::move(folded) };
+    return SearchQuery{ *cursor, revision, std::nullopt, std::move(folded) };
 }
 
 std::string ExactSearchRow(uint32 entry, LocaleConstant localeIndex)
@@ -177,13 +203,14 @@ std::wstring FoldName(std::string_view name)
     return folded;
 }
 
-std::vector<NamedEntry> const& GetLocaleEntries(LocaleConstant localeIndex)
+LocaleCatalog& GetLocaleCatalog(LocaleConstant localeIndex)
 {
-    auto const [it, inserted] = LocaleEntries.try_emplace(localeIndex);
-    std::vector<NamedEntry>& entries = it->second;
+    auto const [it, inserted] = LocaleCatalogs.try_emplace(localeIndex);
+    LocaleCatalog& catalog = it->second;
     if (!inserted)
-        return entries;
+        return catalog;
 
+    std::vector<NamedEntry>& entries = catalog.Entries;
     CreatureTemplateContainer const& creatures = sObjectMgr->GetCreatureTemplates();
     entries.reserve(creatures.size());
     for (auto const& [entry, creature] : creatures)
@@ -200,57 +227,66 @@ std::vector<NamedEntry> const& GetLocaleEntries(LocaleConstant localeIndex)
     {
         return std::tie(left.Name, left.Entry) < std::tie(right.Name, right.Entry);
     });
-    return entries;
+    return catalog;
 }
 
-CatalogReply Browse(std::string_view args, LocaleConstant localeIndex)
+std::span<uint32 const> GetMatches(LocaleCatalog& catalog, std::wstring_view query)
 {
-    std::optional<SearchQuery> const search = ParseSearch(args);
+    if (catalog.LastQuery != query)
+    {
+        catalog.LastQuery = query;
+        catalog.Matches.clear();
+        for (std::size_t index = 0; index < catalog.Entries.size(); ++index)
+        {
+            NamedEntry const& entry = catalog.Entries[index];
+            if (entry.Name.find(query) != std::wstring::npos || entry.BaseName.find(query) != std::wstring::npos)
+                catalog.Matches.push_back(static_cast<uint32>(index));
+        }
+    }
+    return catalog.Matches;
+}
+
+CatalogReply Browse(std::string_view args, LocaleConstant localeIndex, bool hasRevision)
+{
+    std::optional<SearchQuery> const search = ParseSearch(args, hasRevision);
     if (!search)
         return { false, "BAD_REQUEST" };
 
+    if (search->Revision && search->Revision != CatalogRevision)
+        return { false, "CATALOG_CHANGED" };
+
+    std::string const revision = hasRevision ? "|" + std::to_string(CatalogRevision) : "";
+    std::size_t total;
+    std::size_t end;
+    std::string rows;
     if (search->Entry)
     {
-        std::string const row = ExactSearchRow(*search->Entry, localeIndex);
-        if (row.empty())
-            return { true, "0|0" };
-        return { true, search->Cursor == 0 ? "0|1" + row : "0|1" };
-    }
-
-    std::vector<NamedEntry> const& entries = GetLocaleEntries(localeIndex);
-    bool const all = search->Name.empty();
-    std::size_t total = all ? std::min<std::size_t>(search->Cursor, entries.size()) : 0;
-    std::size_t end = 0;
-    std::size_t count = 0;
-    std::string rows;
-    bool full = false;
-    constexpr std::size_t HeaderBudget = 2 * MaxEntryFieldBytes + 1;
-    for (auto it = entries.begin() + total; it != entries.end(); ++it)
-    {
-        if (!all && it->Name.find(search->Name) == std::wstring::npos && it->BaseName.find(search->Name) == std::wstring::npos)
-            continue;
-
-        if (++total <= search->Cursor || full)
-            continue;
-
-        if (count == MaxSearchRows || HeaderBudget + rows.size() + it->WireRow.size() > PayloadBudget)
-        {
-            if (all)
-            {
-                total = entries.size();
-                break;
-            }
-            // Filtered pages still count matches after the last returned row.
-            full = true;
-            continue;
-        }
-
-        rows.append(it->WireRow);
+        rows = ExactSearchRow(*search->Entry, localeIndex);
+        total = rows.empty() ? 0 : 1;
         end = total;
-        ++count;
+        if (search->Cursor > 0)
+            rows.clear();
+    }
+    else
+    {
+        LocaleCatalog& catalog = GetLocaleCatalog(localeIndex);
+        bool const all = search->Name.empty();
+        std::span<uint32 const> const matches = all ? std::span<uint32 const>{} : GetMatches(catalog, search->Name);
+        total = all ? catalog.Entries.size() : matches.size();
+        end = std::min<std::size_t>(search->Cursor, total);
+
+        std::size_t const headerBudget = 2 * MaxEntryFieldBytes + 1 + revision.size();
+        for (std::size_t count = 0; end < total && count < MaxSearchRows; ++end, ++count)
+        {
+            std::string const& row = catalog.Entries[all ? end : matches[end]].WireRow;
+            if (headerBudget + rows.size() + row.size() > PayloadBudget)
+                break;
+
+            rows.append(row);
+        }
     }
 
-    return { true, std::to_string(end < total ? end : 0) + "|" + std::to_string(total) + rows };
+    return { true, std::to_string(end < total ? end : 0) + "|" + std::to_string(total) + revision + rows };
 }
 
 CatalogReply Detail(std::string_view args, LocaleConstant localeIndex)
@@ -309,7 +345,9 @@ CatalogReply Displays(std::string_view args)
 
 void Initialize()
 {
-    LocaleEntries.clear();
+    if (++CatalogRevision == 0)
+        CatalogRevision = 1;
+    LocaleCatalogs.clear();
     CreatureTemplateContainer const& creatures = sObjectMgr->GetCreatureTemplates();
     Entries.clear();
     Entries.reserve(creatures.size());
@@ -324,8 +362,8 @@ CatalogReply Handle(Player& player, std::string_view operation, std::string_view
 {
     if (operation == "NPC_SEARCH")
         return Search(args, player.GetSession()->GetSessionDbLocaleIndex());
-    if (operation == "NPC_CATALOG")
-        return Browse(args, player.GetSession()->GetSessionDbLocaleIndex());
+    if (operation == "NPC_CATALOG" || operation == "NPC_CATALOG_SCROLL")
+        return Browse(args, player.GetSession()->GetSessionDbLocaleIndex(), operation == "NPC_CATALOG_SCROLL");
     if (operation == "NPC_DETAIL")
         return Detail(args, player.GetSession()->GetSessionDbLocaleIndex());
     if (operation == "NPC_DISPLAYS")

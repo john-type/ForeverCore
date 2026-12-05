@@ -10,19 +10,16 @@ local classifications = { [0] = "Normal", "Elite", "Rare Elite", "Obsolete", "Ra
 local movementStep, rotationStep = 3, 2
 local maxSearchRows = 12
 local rowHeight = 31
+local visibleRows, prefetchRows = 11, 12
+local cachedRowsBehind, cachedRowsAhead = 120, 125
 local workspaceWidth, workspaceHeight = 812, 580
 local searchInterval = 0.25
 local capabilities
 local view
 local busy = false
-local reloadCatalog = true
 local nextSearchAt = 0
-local queuedSearch
-local clearQueued = false
-local RestoreFullCatalog
-local query = ""
-local rows, cursors = {}, { 0 }
-local page, nextCursor = 1, 0
+local catalog, catalogInFlight, catalogTimer, pendingAction
+local PumpCatalog
 local selected, detail, preview, deleteStage
 local previewStartUnconfirmed = false
 local displays, nextDisplay, displayIndex = {}, 0, 0
@@ -129,16 +126,17 @@ local function Supported(operation)
 end
 
 local function CatalogOperation()
+    if Supported("NPC_CATALOG_SCROLL") then return "NPC_CATALOG_SCROLL" end
     if Supported("NPC_CATALOG") then return "NPC_CATALOG" end
     if Supported("NPC_SEARCH") then return "NPC_SEARCH" end
 end
 
 local function IsSearchOperation(operation)
-    return operation == "NPC_SEARCH" or operation == "NPC_CATALOG"
+    return operation == "NPC_SEARCH" or operation == "NPC_CATALOG" or operation == "NPC_CATALOG_SCROLL"
 end
 
-local function CanClearQuery()
-    return not preview and not previewStartUnconfirmed and not deleteStage and (not busy or IsSearchOperation(busy))
+local function CanBrowse()
+    return not busy and not preview and not previewStartUnconfirmed and not deleteStage
 end
 
 local function Notice(text)
@@ -282,19 +280,16 @@ local function AddModel(parent)
 end
 
 local function UpdateControls()
-    local waiting = busy or queuedSearch
-    local canPlace = not waiting and not preview and not deleteStage
-    local canBrowse = canPlace and not previewStartUnconfirmed
-    local canAdjust = not waiting and preview and not preview.stale and not preview.saveUnconfirmed
+    local canPlace = not busy and not preview and not deleteStage
+    local canBrowse = CanBrowse()
+    local canAdjust = not busy and preview and not preview.stale and not preview.saveUnconfirmed
         and not preview.cancelUnconfirmed and not deleteStage
     view.search:SetEnabled(canBrowse)
     view.query:SetEnabled(canBrowse)
     if view.query.clearButton then
-        view.query.clearButton:SetEnabled(CanClearQuery())
+        view.query.clearButton:SetEnabled(canBrowse)
     end
-    view.previous:SetEnabled(canBrowse and page > 1)
-    view.next:SetEnabled(canBrowse and nextCursor ~= 0)
-    view.connection:SetEnabled(not waiting and not deleteStage)
+    view.connection:SetEnabled(not busy and not catalogInFlight and not deleteStage)
     for _, button in ipairs(view.rows) do
         button:SetEnabled(canBrowse)
     end
@@ -339,15 +334,15 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         Notice("Delete unconfirmed for spawn " .. spawnID .. ". Check the server before trying again.")
     elseif code == "DISABLED" or (code == "FORBIDDEN"
         and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS")) then
-        capabilities = nil
-        reloadCatalog = true
+        local shown = view.frame:IsShown() or editor.IsConnectionShown()
+        capabilities, catalog = nil, nil
         preview, previewStartUnconfirmed = nil, false
         ClearDelete()
         view.frame:Hide()
         if code == "DISABLED" then
-            editor.ShowDisabled(moduleVersion)
+            editor.ShowDisabled(moduleVersion, shown)
         else
-            editor.ShowForbidden(moduleVersion)
+            editor.ShowForbidden(moduleVersion, shown)
         end
     else
         local unconfirmed = code == "TIMEOUT" or code == "PENDING"
@@ -397,28 +392,38 @@ local function Request(operation, args, progress, onSuccess)
     busy = operation
     Notice(progress)
     UpdateControls()
-    if not editor.Request(operation, args, function(result, value, moduleVersion, message)
-        busy = false
-        if result == "OK" then
-            if not onSuccess(value) then
-                if operation == "PREVIEW_START" or operation == "PREVIEW_ADJUST" or operation == "SPAWN_SAVE"
-                    or operation == "DELETE_CONFIRM" then
-                    HandleError(operation, "TIMEOUT", "The reply was invalid. Check the server before starting a new operation.")
-                else
-                    Notice("The server returned an invalid response.")
+    local function Send()
+        if not Supported(operation) then
+            busy = false
+            UpdateControls()
+            return
+        end
+        if not editor.Request(operation, args, function(result, value, moduleVersion, message)
+            busy = false
+            if result == "OK" then
+                if not onSuccess(value) then
+                    if operation == "PREVIEW_START" or operation == "PREVIEW_ADJUST" or operation == "SPAWN_SAVE"
+                        or operation == "DELETE_CONFIRM" then
+                        HandleError(operation, "TIMEOUT", "The reply was invalid. Check the server before starting a new operation.")
+                    else
+                        Notice("The server returned an invalid response.")
+                    end
                 end
+            else
+                HandleError(operation, value, message, moduleVersion)
             end
-        else
-            HandleError(operation, value, message, moduleVersion)
+            UpdateControls()
+            PumpCatalog()
+        end) then
+            busy = false
+            Notice("Another editor request is still running.")
+            UpdateControls()
         end
-        UpdateControls()
-        if IsSearchOperation(operation) then
-            RestoreFullCatalog()
-        end
-    end) then
-        busy = false
-        Notice("Another editor request is still running.")
-        UpdateControls()
+    end
+    if catalogInFlight then
+        pendingAction = Send
+    else
+        Send()
     end
 end
 
@@ -448,129 +453,283 @@ local function ClearSelection()
     UpdateDisplay()
 end
 
+local function MaxCatalogTop()
+    if not catalog then
+        return 0
+    end
+    return math.max(0, (catalog.total or catalog.knownEnd + 1) - visibleRows)
+end
+
 local function UpdateRows()
+    local maximum = MaxCatalogTop()
+    local top = catalog and math.min(catalog.top, maximum) or 0
+    if catalog then
+        catalog.top = top
+    end
+    view.settingScroll = true
+    if view.scrollMaximum ~= maximum then
+        view.scrollBar:SetMinMaxValues(0, maximum)
+        view.scrollMaximum = maximum
+    end
+    if view.scrollBar:GetValue() ~= top then
+        view.scrollBar:SetValue(top)
+    end
+    view.scrollBar:SetEnabled(maximum > 0)
+    if view.scrollBar.ScrollUpButton then
+        view.scrollBar.ScrollUpButton:SetEnabled(top > 0)
+        view.scrollBar.ScrollDownButton:SetEnabled(top < maximum)
+    end
+    view.settingScroll = false
+
+    local total = catalog and catalog.total
+    local shown = 0
     for index, button in ipairs(view.rows) do
-        local row = rows[index]
+        local position = top + index - 1
+        local row = catalog and (not total or position < total) and catalog.rows[position] or nil
         button.selected:SetShown(row ~= nil and row.entry == selected)
         if row then
             button.name:SetText(row.name)
             button.id:SetText(tostring(row.entry))
+            shown = shown + 1
         end
         button:SetShown(row ~= nil)
     end
-    view.scrollContent:SetHeight(math.max(1, #rows * rowHeight))
-    view.scroll:SetVerticalScroll(0)
-    view.paging:SetText("Page " .. page)
-end
 
-local Search
-
-local function ResumeSearch()
-    local request = queuedSearch
-    queuedSearch = nil
-    if clearQueued then
-        clearQueued = false
-        Search("", 1, 0)
+    if total then
+        local label = catalog.query == "" and (total == 1 and "creature" or "creatures")
+            or (total == 1 and "match" or "matches")
+        view.total:SetText(("%d %s"):format(total, label))
+    elseif catalog and catalog.knownEnd > 0 then
+        view.total:SetText(("%d loaded"):format(catalog.knownEnd))
     else
-        Search(request.query, request.page, request.cursor)
+        view.total:SetText("")
+    end
+
+    local visibleEnd = math.min(top + visibleRows, total or top + visibleRows)
+    if catalog and catalog.error then
+        view.catalogStatus:SetText(catalog.error)
+    elseif total == 0 then
+        view.catalogStatus:SetText("No templates match.")
+    elseif catalog and shown < visibleEnd - top then
+        view.catalogStatus:SetText("Loading creatures...")
+    elseif shown > 0 then
+        view.catalogStatus:SetText(("%d–%d"):format(top + 1, visibleEnd))
+    else
+        view.catalogStatus:SetText("")
     end
 end
 
-Search = function(searchQuery, targetPage, cursor)
+local function ResetCatalog(query, keepSelection)
     local operation = CatalogOperation()
-    if not operation or busy or queuedSearch then
+    catalog = {
+        query = query,
+        operation = operation,
+        revision = 0,
+        top = 0,
+        rows = {},
+        positions = {},
+        knownEnd = 0,
+        legacyCursors = operation == "NPC_SEARCH" and { [0] = 0 } or nil,
+    }
+    if not keepSelection then
+        ClearSelection()
+    end
+    UpdateRows()
+end
+
+local function ApplyCatalogBatch(state, offset, cursor, value)
+    local fields = Fields(value, "|")
+    local legacy = state.legacyCursors ~= nil
+    local revisioned = state.operation == "NPC_CATALOG_SCROLL"
+    local firstRow = revisioned and 4 or (legacy and 2 or 3)
+    local nextCursor = UInt(fields[1])
+    local rowCount = #fields - firstRow + 1
+    local total = not legacy and UInt(fields[2])
+    local revision = revisioned and UInt(fields[3])
+    local last = offset + rowCount
+
+    if not nextCursor or rowCount < 0 or rowCount > maxSearchRows
+        or (nextCursor ~= 0 and (nextCursor <= cursor or rowCount == 0)) then
+        return
+    end
+    if not legacy and (not total or (state.total and state.total ~= total)
+        or (rowCount > 0 and last > total)
+        or (nextCursor == 0 and last < total)
+        or (nextCursor ~= 0 and (nextCursor ~= last or last >= total))) then
+        return
+    end
+    if revisioned and (not revision or revision == 0 or (state.revision ~= 0 and state.revision ~= revision)) then
+        return
+    end
+
+    local received, seenEntries = {}, {}
+    for index = firstRow, #fields do
+        local entry, encodedName = fields[index]:match("^(%d+),(.*)$")
+        entry = UInt(entry)
+        local name = encodedName and DecodeText(encodedName)
+        local position = offset + index - firstRow
+        local previous = state.rows[position]
+        local known = state.positions[entry]
+        if not entry or entry == 0 or not name or seenEntries[entry]
+            or (previous and previous.entry ~= entry) or (known and known ~= position) then
+            return
+        end
+        seenEntries[entry] = true
+        received[#received + 1] = { entry = entry, name = name ~= "" and name or "Unnamed creature" }
+    end
+    if legacy and nextCursor ~= 0 and received[#received].entry ~= nextCursor then
+        return
+    end
+
+    state.total = total or state.total
+    state.revision = revision or state.revision
+    if legacy then
+        state.knownEnd = math.max(state.knownEnd, last)
+        if nextCursor == 0 then
+            state.total = last
+        else
+            state.legacyCursors[last] = nextCursor
+        end
+    end
+
+    -- Keep a bounded neighborhood of the viewport, even after a long session.
+    local low, high = state.top - cachedRowsBehind, state.top + cachedRowsAhead
+    for position, row in pairs(state.rows) do
+        if position < low or position > high then
+            state.positions[row.entry] = nil
+            state.rows[position] = nil
+        end
+    end
+    for index, row in ipairs(received) do
+        local position = offset + index - 1
+        if position >= low and position <= high then
+            state.rows[position] = row
+            state.positions[row.entry] = position
+        end
+    end
+    return true
+end
+
+local function FindCatalogRequest(state)
+    local target = state.top + visibleRows + prefetchRows
+    for position = state.top, math.min(target, state.total or target) - 1 do
+        if not state.rows[position] then
+            if not state.legacyCursors then
+                return position, position
+            end
+
+            -- Older servers use the final entry ID as a cursor.
+            local offset = 0
+            for checkpoint in pairs(state.legacyCursors) do
+                if checkpoint <= position and checkpoint > offset then
+                    offset = checkpoint
+                end
+            end
+            return offset, state.legacyCursors[offset]
+        end
+    end
+end
+
+PumpCatalog = function()
+    local state = catalog
+    if not state or not Supported(state.operation) or state.error or catalogInFlight
+        or not view.frame:IsShown() or not CanBrowse() then
+        return
+    end
+
+    local offset, cursor = FindCatalogRequest(state)
+    if not offset then
         return
     end
 
     local now = GetTime()
     if now < nextSearchAt then
-        local request = { query = searchQuery, page = targetPage, cursor = cursor }
-        queuedSearch = request
-        Notice("Searching templates...")
-        UpdateControls()
-        C_Timer.After(nextSearchAt - now, function()
-            if queuedSearch == request and view.frame:IsShown() then
-                ResumeSearch()
-            end
-        end)
+        if not catalogTimer then
+            catalogTimer = true
+            C_Timer.After(nextSearchAt - now, function()
+                catalogTimer = nil
+                PumpCatalog()
+            end)
+        end
         return
     end
 
-    nextSearchAt = now + searchInterval
-    if searchQuery == "" and targetPage == 1 then
-        -- Retry on reopen if the full catalog could not be loaded.
-        reloadCatalog = true
+    local args = { cursor, EncodeQuery(state.query) }
+    if state.operation == "NPC_CATALOG_SCROLL" then
+        table.insert(args, 2, state.revision)
     end
-    local hasCount = operation == "NPC_CATALOG"
-    local firstRow = hasCount and 3 or 2
-    Request(operation, { cursor, EncodeQuery(searchQuery) }, "Searching templates...", function(value)
-        local fields = Fields(value, "|")
-        local nextPage = UInt(fields[1])
-        local total = hasCount and UInt(fields[2])
-        local rowCount = #fields - firstRow + 1
-        if not nextPage or rowCount < 0 or rowCount > maxSearchRows or (nextPage ~= 0 and nextPage <= cursor) then
-            return
-        end
-        if hasCount and (not total or (rowCount > 0 and cursor + rowCount > total)
-            or (nextPage ~= 0 and (nextPage ~= cursor + rowCount or nextPage >= total))) then
-            return
-        end
-        local results = {}
-        for index = firstRow, #fields do
-            local entry, encodedName = fields[index]:match("^(%d+),(.*)$")
-            entry = UInt(entry)
-            local name = encodedName and DecodeText(encodedName)
-            if not entry or entry == 0 or not name then
-                return
+    nextSearchAt = now + searchInterval
+    catalogInFlight = true
+    UpdateControls()
+    if not editor.Request(state.operation, args, function(result, value, moduleVersion)
+        catalogInFlight = nil
+        if catalog == state then
+            if result == "OK" then
+                if ApplyCatalogBatch(state, offset, cursor, value) then
+                    state.throttledOffset = nil
+                else
+                    state.error = "Invalid catalog reply. Scroll or search to retry."
+                end
+            elseif value == "DISABLED" or value == "FORBIDDEN" then
+                HandleError(state.operation, value, nil, moduleVersion)
+            elseif value == "CATALOG_CHANGED" then
+                ResetCatalog(state.query, true)
+            elseif value == "RATE_LIMITED" and state.throttledOffset ~= offset then
+                state.throttledOffset = offset
+                nextSearchAt = math.max(nextSearchAt, GetTime() + 0.3)
+            else
+                state.error = "Unable to load creatures. Scroll or search to retry."
             end
-            results[#results + 1] = { entry = entry, name = name ~= "" and name or "Unnamed creature" }
+            UpdateRows()
         end
-        if targetPage == 1 then
-            cursors = { 0 }
-        end
-        page, nextCursor, rows, query = targetPage, nextPage, results, searchQuery
-        if nextCursor ~= 0 then
-            cursors[page + 1] = nextCursor
-        end
-        reloadCatalog = false
-        if total then
-            local label = searchQuery == "" and (total == 1 and "creature" or "creatures")
-                or (total == 1 and "match" or "matches")
-            view.total:SetText(("%d %s"):format(total, label))
+        UpdateControls()
+        if pendingAction then
+            local send = pendingAction
+            pendingAction = nil
+            send()
         else
-            view.total:SetText("")
+            PumpCatalog()
         end
-        ClearSelection()
+    end) then
+        catalogInFlight = nil
+        state.error = "Unable to load creatures. Scroll or search to retry."
         UpdateRows()
-        Notice(#rows == 0 and "No templates match this search." or "Select a template to inspect its appearance.")
-        return true
-    end)
+        UpdateControls()
+    end
 end
 
-RestoreFullCatalog = function()
-    if not clearQueued or busy or queuedSearch or not CatalogOperation() or not view.frame:IsShown() or not CanClearQuery() then
+local function ScrollCatalog(top)
+    if not catalog or view.settingScroll then
         return
     end
+    catalog.top = math.max(0, math.min(math.floor(top + 0.5), MaxCatalogTop()))
+    catalog.error, catalog.throttledOffset = nil, nil
+    UpdateRows()
+    PumpCatalog()
+end
 
-    clearQueued = false
-    if query ~= "" or reloadCatalog then
-        Search("", 1, 0)
+local function ScrollWithWheel(_, delta)
+    if catalog then
+        ScrollCatalog(catalog.top - delta * 3)
     end
+end
+
+local function Search(text)
+    ResetCatalog(text)
+    Notice("Select a template to inspect its appearance.")
+    PumpCatalog()
 end
 
 local function OnQueryTextChanged(editBox)
-    if not CanClearQuery() then
-        return
-    end
-    if editBox:GetText():find("[^ ]") then
-        clearQueued = false
-    elseif query ~= "" or busy or queuedSearch then
-        clearQueued = true
-        RestoreFullCatalog()
+    if catalog and catalog.query ~= "" and CanBrowse() and not editBox:GetText():find("[^ ]") then
+        Search("")
     end
 end
 
 local function RunSearch()
+    if not CatalogOperation() or not CanBrowse() then
+        return
+    end
     local text = view.query:GetText():match("^ *(.-) *$")
     if #text > 48 then
         Notice("Use up to 48 bytes in a search.")
@@ -581,8 +740,7 @@ local function RunSearch()
         return
     end
     view.query:ClearFocus()
-    clearQueued = false
-    Search(text, 1, 0)
+    Search(text)
 end
 
 local function LoadDisplays(index, chosenIndex)
@@ -613,8 +771,8 @@ local function LoadDisplays(index, chosenIndex)
 end
 
 local function SelectRow(index)
-    local row = rows[index]
-    if busy or not row then
+    local row = catalog and catalog.rows[catalog.top + index - 1]
+    if not CanBrowse() or not row then
         return
     end
     Request("NPC_DETAIL", { row.entry }, "Reading template details...", function(value)
@@ -629,7 +787,7 @@ local function SelectRow(index)
         end
         ClearSelection()
         selected, detail = row.entry, { displayCount = displayCount }
-        view.rows[index].selected:Show()
+        UpdateRows()
         view.name:SetText(name ~= "" and name or row.name)
         view.subtitle:SetText(subtitle)
         view.metadata:SetText(("Entry  %d\nType  %s\nClassification  %s\nFaction  %d\nDisplays  %d")
@@ -820,16 +978,26 @@ local function CreateWorkspace()
     view.query:HookScript("OnTextChanged", OnQueryTextChanged)
     view.search = Button(left, 209, -43, 75, "Search", RunSearch)
 
-    local scroll = CreateFrame("ScrollFrame", "WoWEditorTemplateScroll", left, "UIPanelScrollFrameTemplate")
-    scroll:SetSize(248, 332)
+    local scroll = CreateFrame("Frame", "WoWEditorTemplateScroll", left)
+    scroll:SetSize(248, visibleRows * rowHeight)
     scroll:SetPoint("TOPLEFT", 16, -79)
-    local content = CreateFrame("Frame", nil, scroll)
-    content:SetSize(248, 1)
-    scroll:SetScrollChild(content)
-    view.scroll, view.scrollContent = scroll, content
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", ScrollWithWheel)
 
-    for index = 1, maxSearchRows do
-        local button = CreateFrame("Button", nil, content)
+    local scrollBar = CreateFrame("Slider", "WoWEditorTemplateScrollBar", left, "UIPanelScrollBarTemplate")
+    scrollBar:SetScript("OnValueChanged", function(_, value) ScrollCatalog(value) end)
+    scrollBar:SetPoint("TOPLEFT", scroll, "TOPRIGHT", 6, -16)
+    scrollBar:SetPoint("BOTTOMLEFT", scroll, "BOTTOMRIGHT", 6, 16)
+    scrollBar:SetOrientation("VERTICAL")
+    scrollBar:SetValueStep(1)
+    scrollBar:SetObeyStepOnDrag(true)
+    scrollBar.scrollStep = 1
+    scrollBar:EnableMouseWheel(true)
+    scrollBar:SetScript("OnMouseWheel", ScrollWithWheel)
+    view.scrollBar = scrollBar
+
+    for index = 1, visibleRows do
+        local button = CreateFrame("Button", nil, scroll)
         button:SetSize(248, rowHeight)
         button:SetPoint("TOPLEFT", 0, -(index - 1) * rowHeight)
         Texture(button, "HIGHLIGHT", nil, 0.69, 0.49, 0.24, 0.24)
@@ -846,19 +1014,15 @@ local function CreateWorkspace()
         line:SetPoint("BOTTOMRIGHT", 0, 0)
         line:SetHeight(1)
         line:SetColorTexture(0.38, 0.21, 0.10, 0.27)
+        button:EnableMouseWheel(true)
+        button:SetScript("OnMouseWheel", ScrollWithWheel)
         button:SetScript("OnClick", function() SelectRow(index) end)
         button:Hide()
         view.rows[index] = button
     end
-    view.previous = Button(left, 17, -426, 83, "Previous", function()
-        Search(query, page - 1, cursors[page - 1])
-    end)
-    view.paging = AddLabel(left, "GameFontNormal", 109, -430, "Page 1", true)
-    view.paging:SetWidth(84)
-    view.paging:SetJustifyH("CENTER")
-    view.next = Button(left, 203, -426, 83, "Next", function()
-        Search(query, page + 1, nextCursor)
-    end)
+    view.catalogStatus = AddLabel(left, "GameFontNormalSmall", 16, -432, "", true)
+    view.catalogStatus:SetWidth(271)
+    view.catalogStatus:SetJustifyH("CENTER")
 
     AddLabel(right, "GameFontNormalLarge", 17, -13, "Template Details", true)
     view.name = AddLabel(right, "GameFontNormalLarge", 17, -48, "", true)
@@ -946,15 +1110,14 @@ end
 
 local function ShowCatalog()
     view.frame:Show()
-    if queuedSearch then
-        ResumeSearch()
-    elseif clearQueued then
-        RestoreFullCatalog()
-    elseif reloadCatalog then
-        Search(view.query:GetText():find("[^ ]") and query or "", 1, 0)
+    if not catalog or catalog.operation ~= CatalogOperation() then
+        Search(catalog and catalog.query or "")
     else
-        UpdateControls()
+        catalog.error, catalog.throttledOffset = nil, nil
+        UpdateRows()
+        PumpCatalog()
     end
+    UpdateControls()
 end
 
 function editor.CheckCapabilities()
@@ -979,7 +1142,8 @@ function editor.CheckCapabilities()
         for _, operation in ipairs(Fields(value, ",")) do
             discovered[operation] = true
         end
-        if not ((discovered.NPC_CATALOG or discovered.NPC_SEARCH) and discovered.NPC_DETAIL and discovered.NPC_DISPLAYS) then
+        if not ((discovered.NPC_CATALOG_SCROLL or discovered.NPC_CATALOG or discovered.NPC_SEARCH)
+            and discovered.NPC_DETAIL and discovered.NPC_DISPLAYS) then
             editor.Log("The server has no NPC catalogue.")
             return
         end

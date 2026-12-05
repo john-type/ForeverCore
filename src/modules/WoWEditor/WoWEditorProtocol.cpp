@@ -10,7 +10,10 @@ constexpr std::string_view ProtocolVersion = "1";
 constexpr std::string_view ModuleVersion = "0.2.0";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
-constexpr std::array<std::string_view, 4> CatalogOperations = { "NPC_SEARCH", "NPC_CATALOG", "NPC_DETAIL", "NPC_DISPLAYS" };
+constexpr std::array<std::string_view, 5> CatalogOperations =
+{
+    "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS"
+};
 constexpr std::array<std::string_view, 6> PlacementOperations =
 {
     "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_CANCEL", "SPAWN_SAVE", "DELETE_STAGE", "DELETE_CONFIRM"
@@ -149,7 +152,8 @@ Reply GetReply(Request const& request, bool enabled, bool authorized)
     if (request.Operation == "GET_CAPABILITIES")
         return { true, "HELLO,PING,GET_CAPABILITIES" };
     if (request.Operation == "GET_EDITOR_CAPABILITIES")
-        return { true, "NPC_SEARCH,NPC_CATALOG,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM" };
+        return { true, "NPC_SEARCH,NPC_CATALOG,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,"
+            "SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM,NPC_CATALOG_SCROLL" };
 
     return { false, "UNKNOWN_OPERATION" };
 }

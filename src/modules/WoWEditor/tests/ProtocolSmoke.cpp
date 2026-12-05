@@ -27,7 +27,9 @@ int main()
     assert(Reply(std::string("Q|1|0123abcd|") + std::string(65, 'A')) == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
     assert(Reply("Q|1|0123abcD|PING").empty());
     assert(Reply("R|1|0123abcd|OK|0.2.0|PONG").empty());
-    assert(Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES").find("NPC_SEARCH,NPC_CATALOG,NPC_DETAIL") != std::string::npos);
+    std::string const capabilities = Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES");
+    assert(capabilities.find("NPC_SEARCH,NPC_CATALOG,NPC_DETAIL") != std::string::npos);
+    assert(capabilities.ends_with(",NPC_CATALOG_SCROLL"));
 
     auto const search = WoWEditor::ParseRequest("Q|1|0123abcd|NPC_SEARCH|0|Moon%7CBear");
     assert(search && search->Error.empty() && search->Arguments == "0|Moon%7CBear");
@@ -35,6 +37,10 @@ int main()
     auto const catalog = WoWEditor::ParseRequest("Q|1|0123abcd|NPC_CATALOG|0|");
     assert(catalog && catalog->Error.empty() && catalog->Arguments == "0|" && WoWEditor::GetRoute(catalog->Operation) == WoWEditor::Route::Catalog);
     assert(Reply("Q|1|0123abcd|NPC_CATALOG") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
+    auto const scroll = WoWEditor::ParseRequest("Q|1|0123abcd|NPC_CATALOG_SCROLL|189400|17|Moon%7CBear");
+    assert(scroll && scroll->Error.empty() && scroll->Arguments == "189400|17|Moon%7CBear");
+    assert(WoWEditor::GetRoute(scroll->Operation) == WoWEditor::Route::Catalog);
+    assert(Reply("Q|1|0123abcd|NPC_CATALOG_SCROLL") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
     assert(WoWEditor::GetRoute("DELETE_CONFIRM") == WoWEditor::Route::Placement);
     assert(Reply("Q|1|0123abcd|NPC_SEARCH") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
     assert(Reply("Q|1|0123abcd|DELETE_STAGE|1234") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
