@@ -1,0 +1,6 @@
+## Interface: 16001
+## Title: WoW Editor
+## Notes: Connection diagnostics for the ForeverCore world editor.
+## Version: 0.1.0
+
+WoWEditor.lua

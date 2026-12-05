@@ -1,0 +1,4 @@
+[woweditor]
+
+# Enable the WoW Editor addon transport for authorized GM accounts.
+WoWEditor.Enable = 0

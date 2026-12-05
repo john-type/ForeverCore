@@ -1,0 +1,19 @@
+option(BUILD_WOW_EDITOR "Build the WoW Editor module" OFF)
+if(NOT BUILD_WOW_EDITOR)
+  return()
+endif()
+
+add_library(wow-editor STATIC
+  WoWEditorProtocol.cpp
+  WoWEditorProtocol.h
+  WoWEditorScripts.cpp)
+
+target_link_libraries(wow-editor
+  PRIVATE
+    trinity-core-interface
+  PUBLIC
+    game-interface)
+
+trinity_add_module(wow-editor AddSC_wow_editor
+  CONFIGS
+    ${CMAKE_CURRENT_SOURCE_DIR}/conf/woweditor.conf.dist)

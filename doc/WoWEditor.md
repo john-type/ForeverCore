@@ -1,0 +1,77 @@
+# WoWEditor Phase 1
+
+WoWEditor is a client addon and an optional ForeverCore module for a local development realm. Phase 1 checks that the addon can reach the module, receive a versioned reply, and show the account's access status.
+
+## Source investigation
+
+The implementation targets the `forever` branch of `john-type/ForeverCore` at `25be61f58f48b6e7bc8eda1146af8e1c73c82470`. The workspace checkout came from that fork. Compare that commit with your own checkout before applying the changes.
+
+| Source | Finding |
+| --- | --- |
+| `src/modules/CMakeLists.txt` and `src/modules/README.md` | The build discovers optional static modules and generates their script loader. WoWEditor uses that system and supplies its own config. |
+| `src/server/game/Chat/Chat.cpp` | The built-in `TrinityCore` addon prefix has a ping and acknowledgment. Its server-to-addon packet is a precedent for the WoWEditor reply. |
+| `src/server/game/Handlers/ChatHandler.cpp` and `src/server/game/Scripting/ScriptMgr.h` | The server calls the `PlayerScript` addon-message hook after resolving the whisper recipient. WoWEditor handles its own prefix, character-to-self whispers, and request frames. The client ignores the echoed request. |
+| `src/server/game/Server/WorldSession.h` and `src/server/game/Accounts/RBAC.h` | The authenticated world session supplies account security and RBAC. WoWEditor requires the Game Master security level or higher and the existing NPC-add permission. |
+| `src/server/scripts/Commands/cs_wp.cpp` and `src/server/game/Movement/Waypoints/WaypointManager.cpp` | Waypoint commands visualize paths with temporary creature summons tracked by GUID. This is a precedent for a later preview implementation. |
+| `src/server/scripts/Commands/cs_npc.cpp` | The NPC add command uses the existing creature creation, world database, and live grid registration APIs. Phase 1 needs no character or world data changes. |
+
+The addon targets WoW Forever's 1.60.1 interface (`16001`). Its transport uses the Forever client APIs `C_ChatInfo.RegisterAddonMessagePrefix`, `C_ChatInfo.SendAddonMessage`, and `CHAT_MSG_ADDON`. The module checks the authenticated sender and receiver on the server. The addon checks its own sender name, distribution, pending request ID, and response shape before showing a result. [Forever client API definitions](https://github.com/Gethe/wow-ui-source/blob/forever/Interface/AddOns/Blizzard_APIDocumentationGenerated/ChatInfoDocumentation.lua)
+
+`WoWEditorScripts.cpp` owns the ForeverCore hook, configuration, permission check, and reply packet. The existing NPC-add permission lets the test use stock GM roles without an RBAC migration. `WoWEditorProtocol.cpp` parses requests and builds replies independently of the game session, which makes it possible to test both sides of the protocol without a running realm. `WoWEditor.lua` builds the native in-game panel and shows the server's result.
+
+## Protocol version 1
+
+`WoWEditor` is the addon-message prefix. Use the `WHISPER` distribution with the current character as the target. A request ID is eight lowercase hexadecimal characters. The addon keeps one connection test in flight at a time.
+
+```text
+Q|1|a17f0001|HELLO
+R|1|a17f0001|OK|0.1.0|HELLO
+R|1|a17f0001|ERR|0.1.0|FORBIDDEN
+```
+
+Response fields are the direction, server protocol version, request ID, result, server module version, and result value. `HELLO` returns `HELLO`, `PING` returns `PONG`, and `GET_CAPABILITIES` returns `HELLO,PING,GET_CAPABILITIES`. The Test Connection button uses `HELLO`.
+
+| Error code | Meaning |
+| --- | --- |
+| `DISABLED` | The module is present and its runtime switch is off. |
+| `FORBIDDEN` | The current server session lacks the required access. |
+| `BAD_REQUEST` | The server could identify the request but its format was invalid. |
+| `VERSION_MISMATCH` | The requested protocol version is unsupported. |
+| `UNKNOWN_OPERATION` | The request names an unsupported operation. |
+
+The core caps addon prefixes at 16 bytes and normal addon-message bodies at 255 bytes. The module bounds valid request frames to 64 bytes and uses the existing addon chat throttle. Requests that cannot be correlated to a valid ID are discarded. A future operation with a larger reply can page results first. If chunking is needed, reserve an explicit frame type with the original request ID, chunk index and count, enforce a total size limit, and expire incomplete replies. Phase 1 uses a single packet per reply.
+
+## Apply and build the module
+
+1. Open a terminal in your ForeverCore source folder. Run `git status --short --branch` and `git rev-parse HEAD` to see your local changes and revision. Create a development branch with `git switch -c woweditor-phase1` if you haven't already. The changes add `src/modules/WoWEditor/` and this guide. If applying a patch, run `git apply --check "path/to/WoWEditor-Phase1.patch"` first, then run the same command without `--check` when it passes.
+2. Reuse the CMake build folder and toolchain for your working local server. Replace `build` below if your build folder has a different name. Run the commands below from the source folder.
+
+   ```sh
+   cmake -S . -B build -DBUILD_WOW_EDITOR=ON
+   cmake --build build --config RelWithDebInfo --target worldserver --parallel 2
+   ```
+
+   Use your usual configuration in place of `RelWithDebInfo` if you build `Release` or another configuration. For a fresh build, install the dependencies in [ForeverSetup.md](ForeverSetup.md), configure with `-DSERVERS=ON -DSCRIPTS=static -DBUILD_WOW_EDITOR=ON`, and keep any compiler or dependency paths your OS setup needs. An existing working server already has the extracted game data. A repack alone contains a prebuilt executable, so use the source setup for the custom module.
+3. Look for `Modules: AddSC_wow_editor` in the CMake configure output. A standard Windows build puts `worldserver.exe` under `build/bin/<configuration>/`, and the standard Linux build layout is `build/bin/<configuration>/bin/worldserver`. Stop your **test** worldserver and deploy the new executable using your normal build/install layout. Keep the previous executable and your working config files so you can switch back. Keep using your existing test database and `DataDir` settings.
+4. In the config directory your worldserver actually loads, copy `src/modules/WoWEditor/conf/woweditor.conf.dist` to `worldserver.conf.d/woweditor.conf`. Set `WoWEditor.Enable = 1` in the copied file. Leave its `[woweditor]` header in place. Confirm `AddonChannel = 1` in your existing `worldserver.conf`.
+5. Start the test worldserver as usual. The startup console lists any additional config file it loads. If you need to pass the locations explicitly, run the binary from your usual server working directory with `--config "path/to/worldserver.conf" --config-dir "path/to/worldserver.conf.d"`. Set `WoWEditor.Enable = 0` and restart to disable the module. Rebuild with `-DBUILD_WOW_EDITOR=OFF` to omit it from the executable.
+
+For detailed server-side diagnostics, add `Logger.scripts.woweditor=2,Server` to your WoWEditor `.conf` file and restart the worldserver. With stock appender settings the entries appear in `Server.log`.
+
+## Install and test the addon
+
+1. Exit the WoW Forever client. Copy the entire `src/modules/WoWEditor/addon/WoWEditor` folder to `World of Warcraft/_forever_/Interface/AddOns/`, or extract `WoWEditor-addon.zip` into `AddOns` if you have the standalone ZIP. The installed `.toc` should be at `_forever_/Interface/AddOns/WoWEditor/WoWEditor.toc`.
+2. Start WoW Forever, open **AddOns** on the character screen, and enable **WoW Editor**. Log in to your local realm with a GM or admin account.
+3. Type `/woweditor`. Check that the window displays the addon version. Click **Test Connection**. Expect a sent request followed by a matching acknowledgment, server module and protocol versions, and an authorized status. Try `/we` to close and reopen the window.
+4. Log in with a regular account on the same test realm. Run the same test and expect a reply showing the module is available and access is denied.
+5. Disable `WoWEditor.Enable` and restart the worldserver. Run the test again and expect the disabled response. Re-enable it and restart when finished. Check ordinary chat and another addon, if available, on the same test realm.
+
+If the addon reports a timeout, record the exact client build from the login screen and the WoWEditor log. Check that the correct `worldserver` binary is running, `AddonChannel` is enabled, and the connection test was sent while out of combat. A timeout leaves the server and permission statuses unknown. Use the optional server debug logs to check whether the same request ID reached the module. A client send failure, a request rejected by chat handling, and a missing server module can all prevent a reply.
+
+## Verification status
+
+- CMake was checked with `BUILD_WOW_EDITOR` enabled and disabled. With the option enabled, the generated loader calls the module and the worldserver link rule includes its library. With the option disabled, the generated loader, link, and config install omit the module.
+- The full Linux `worldserver` build compiled and linked with GCC 14.2, static scripts, and `BUILD_WOW_EDITOR=ON`. The resulting executable ran `--version`. Its binary contains `AddSC_wow_editor`, and the build copied `woweditor.conf.dist` into `worldserver.conf.d`.
+- The C++ protocol checks covered supported operations, version mismatch, denied and disabled requests, invalid frames, and ignored echoes. AddressSanitizer and UndefinedBehaviorSanitizer checks passed with 60,000 generated inputs. A Lua 5.1.5 harness tested the addon against mocked client APIs and exercised success, forbidden, and disabled states using responses generated by the C++ code.
+- The server hook was also exercised with mocked sessions for a GM with NPC-add permission, a GM without it, an ordinary player, and a disabled module. The harness checked that other message prefixes and whispers between different characters do not generate editor replies.
+- The exact login, addon load, live acknowledgment, GM and regular account comparison, and ordinary gameplay checks require your Forever client connected to the test realm.
