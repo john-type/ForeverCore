@@ -370,13 +370,19 @@ local function HandleError(operation, value, localMessage, moduleVersion)
                 end
                 return
             end
-            if code == "NO_SAFE_POSITION" then
+            if code == "NO_SAFE_POSITION" or code == "BAD_REQUEST" then
+                -- This move was rejected. Keep newer input if the user moved a slider while it was pending.
                 preview.adjustment = nil
-                if preview.confirmed and SameOffsets(preview.desired, change.offsets) then
+                if SameOffsets(preview.desired, change.offsets) then
                     preview.desired = preview.confirmed
-                elseif not preview.confirmed and SameOffsets(preview.desired, change.offsets) then
-                    preview.adjustmentBlocked = true
+                    preview.adjustmentBlocked = not preview.confirmed
+                    if preview.confirmed then
+                        view.placementControls:Update(preview.confirmed, CanAdjustPlacement() or false, true)
+                    end
                 end
+            elseif code == "INVALID_CONTEXT" or code == "FORBIDDEN" then
+                -- The server removes previews when the player's placement context is lost.
+                preview = nil
             else
                 preview.adjustmentBlocked = true
             end
@@ -874,14 +880,14 @@ local function StartPreview()
         local origin = { 0, 0, 0, 0 }
         local acknowledged = revision == 1 or not Supported("PREVIEW_SET")
         preview = {
-            token = token, revision = revision, entry = entry, desired = origin,
+            token = token, revision = revision, entry = entry, desired = acknowledged and origin or nil,
             confirmed = acknowledged and origin or nil, adjustmentBlocked = not acknowledged,
         }
         previewStartUnconfirmed = false
         if not Supported("PREVIEW_SET") then
             Notice("Update the worldserver to use placement sliders.")
         elseif not acknowledged then
-            Notice("Preview recovered. Adjust a slider or use Reset Position to confirm offsets.")
+            Notice("Preview recovered. Use Reset Position to restore the slider offsets.")
         else
             Notice(position)
         end
@@ -891,7 +897,7 @@ end
 
 PumpPlacement = function()
     local current = preview
-    if busy or not CanAdjustPlacement() or current.adjustmentBlocked
+    if busy or not CanAdjustPlacement() or not current.desired or current.adjustmentBlocked
         or (not current.adjustment and SameOffsets(current.desired, current.confirmed)) then
         return
     end
@@ -919,6 +925,7 @@ PumpPlacement = function()
         if not token or current ~= preview then
             return
         end
+        -- The acknowledged world height can change with the terrain. Elevation here is ground clearance.
         current.revision, current.confirmed = revision, offsets
         current.adjustment, current.adjustmentBlocked = nil, nil
         Notice(position)
@@ -942,7 +949,7 @@ local function SetPlacementOffsets(offsets)
 end
 
 local function SetPlacementValue(index, value)
-    if not CanAdjustPlacement() then
+    if not CanAdjustPlacement() or not preview.desired then
         return
     end
     local offsets = { unpack(preview.desired) }
@@ -1157,7 +1164,7 @@ local function CreateWorkspace()
     view.delete = Button(right, 332, -302, 128, "Delete Spawn", StageDelete)
 
     view.placementControls = editor.CreatePlacementControls(right, SetPlacementValue, PlacementInteraction, ResetPlacement, Notice)
-    AddLabel(right, "GameFontNormalSmall", 156, -439, "Offsets use your starting position and facing.", true)
+    AddLabel(right, "GameFontNormalSmall", 155, -439, "Elevation above ground", true)
 
     local confirmation = CreateFrame("Frame", "WoWEditorDeleteConfirmation", frame, "ButtonFrameTemplate")
     confirmation:SetFrameStrata("FULLSCREEN_DIALOG")

@@ -585,6 +585,8 @@ local beforeRecovered = #messages
 Advance(0.5)
 assert(#messages == beforeRecovered and HasText("Preview recovered") and not Button("Save"):IsEnabled(),
     "Recovering an older preview must wait for an explicit reposition before saving.")
+assert(not saveRecoverySlider:IsEnabled() and NamedWidget("EditBox", "WoWEditorPlacementLateralValue"):GetText() == "",
+    "Unknown offsets must stay unavailable until a recovered preview is reset.")
 Click(Button("Reset Position"))
 Reply(ExpectNewRequest(beforeRecovered, "PREVIEW_SET|recovered|4|0|0|0|0"), "OK", "recovered|5|101|88|103.25|200.01|12.75|45.0")
 assert(Button("Save"):IsEnabled())
@@ -695,7 +697,7 @@ do
     local elevationValue = NamedWidget("EditBox", "WoWEditorPlacementElevationValue")
     local rotationValue = NamedWidget("EditBox", "WoWEditorPlacementRotationValue")
     local initialRanges = {
-        { lateral, -5, 5, 0.1 }, { forward, -5, 5, 0.1 }, { elevation, -3, 3, 0.1 }, { rotation, 0, 360, 1 },
+        { lateral, -5, 5, 0.1 }, { forward, -5, 5, 0.1 }, { elevation, 0, 3, 0.1 }, { rotation, 0, 360, 1 },
     }
     for _, axis in ipairs(initialRanges) do
         local slider, lower, upper, step = unpack(axis)
@@ -737,16 +739,18 @@ do
         "A throttle retry must also keep the original request ID and offsets.")
 
     local beforeLatest = #messages
-    Reply(interim, "OK", "slider_preview|2|101|77|104.24|199.02|12.75|45.0")
+    Reply(interim, "OK", "slider_preview|2|101|77|104.24|199.02|13.50|45.0")
+    assert(elevation:GetValue() == 2.4, "A change in world height must keep newer terrain-relative elevation input.")
     local latest = ExpectNewRequest(beforeLatest, "PREVIEW_SET|slider_preview|2|23|-125|24|270")
     assert(not Button("Save"):IsEnabled(), "An intermediate acknowledgment must not enable Save for newer slider intent.")
-    Reply(latest, "OK", "slider_preview|3|101|77|96.04|189.55|15.15|315.0")
-    assert(HasText("96.04") and HasText("315.0°") and Button("Save"):IsEnabled())
+    Reply(latest, "OK", "slider_preview|3|101|77|96.04|189.55|17.15|315.0")
+    assert(HasText("17.15") and HasText("315.0°") and Button("Save"):IsEnabled())
     local forwardMinimum = forward:GetMinMaxValues()
     assert(forwardMinimum <= -12.5 and forward:GetValue() == -12.5, "Exact values must expand the slider's useful range.")
 
     local beforeInvalid = #messages
     EnterExact(elevationValue, "10.1")
+    EnterExact(elevationValue, "-0.1")
     lateralValue:SetFocus()
     lateralValue:TypeText("-26")
     assert(not Button("Save"):IsEnabled(), "Save must wait while an exact placement value is being edited.")
@@ -755,16 +759,51 @@ do
     assert(#messages == beforeInvalid and tonumber(elevationValue:GetText()) == 2.4 and tonumber(lateralValue:GetText()) == 2.3,
         "Invalid or escaped field edits must keep the acknowledged value without sending a request.")
 
-    Click(Button("Reset Position"))
-    local rejected = ExpectNewRequest(beforeInvalid, "PREVIEW_SET|slider_preview|3|0|0|0|0")
+    leftMouseDown = true
+    Fire(forward, "OnMouseDown", "LeftButton")
+    forward:SetValue(-12.9)
+    local rejected = ExpectNewRequest(beforeInvalid, "PREVIEW_SET|slider_preview|3|23|-129|24|270")
     Reply(rejected, "ERR", "NO_SAFE_POSITION")
-    assert(HasText("No suitable position") and Button("Save"):IsEnabled())
+    assert(HasText("No suitable position") and not Button("Save"):IsEnabled())
     assert(lateral:GetValue() == 2.3 and forward:GetValue() == -12.5 and elevation:GetValue() == 2.4 and rotation:GetValue() == 270,
-        "A rejected position must restore the last acknowledged offsets.")
+        "A rejected position must restore the confirmed offsets even while the mouse still holds the slider.")
+    assert(tonumber(forwardValue:GetText()) == -12.5)
+    assert(forward.scripts.OnUpdate, "A definitive rejection must leave the active drag usable.")
+    leftMouseDown = false
+    Fire(forward, "OnMouseUp", "LeftButton")
+    assert(Button("Save"):IsEnabled(), "Releasing a rejected drag must allow saving its confirmed position.")
+    Advance(0.25)
+    assert(#messages == beforeInvalid + 1, "A definitively rejected position must not repeat automatically.")
+
+    local beforeUnsafeDrag = #messages
+    leftMouseDown = true
+    Fire(forward, "OnMouseDown", "LeftButton")
+    forward:SetValue(-13)
+    local unsafeDrag = ExpectNewRequest(beforeUnsafeDrag, "PREVIEW_SET|slider_preview|3|23|-130|24|270")
+    forward:SetValue(-3)
+    forward:SetValue(1.6)
+    local beforeOpposite = #messages
+    Reply(unsafeDrag, "ERR", "NO_SAFE_POSITION")
+    local opposite = ExpectNewRequest(beforeOpposite, "PREVIEW_SET|slider_preview|3|23|16|24|270")
+    assert(not Button("Save"):IsEnabled(), "An unsafe target must not unblock Save while its opposite move is pending.")
+    Reply(opposite, "OK", "slider_preview|4|101|77|106.01|199.52|12.65|315.0")
+    assert(not Button("Save"):IsEnabled(), "Save must wait for the final drag release even after acknowledgment.")
+    leftMouseDown = false
+    Fire(forward, "OnMouseUp", "LeftButton")
+    assert(HasText("12.65") and forward:GetValue() == 1.6 and elevation:GetValue() == 2.4 and Button("Save"):IsEnabled(),
+        "Reversing away from an unsafe target must preserve clearance above the lower ground at the accepted destination.")
+
+    local beforeBadRequest = #messages
+    EnterExact(lateralValue, "2.5")
+    local malformed = ExpectNewRequest(beforeBadRequest, "PREVIEW_SET|slider_preview|4|25|16|24|270")
+    Reply(malformed, "ERR", "BAD_REQUEST")
+    assert(lateral:GetValue() == 2.3 and Button("Save"):IsEnabled())
+    Advance(0.26)
+    assert(#messages == beforeBadRequest + 1, "BAD_REQUEST must discard the rejected offsets without retrying them.")
 
     local beforeTimeout = #messages
     EnterExact(lateralValue, "-2.1")
-    local timedOut = ExpectNewRequest(beforeTimeout, "PREVIEW_SET|slider_preview|3|-21|-125|24|270")
+    local timedOut = ExpectNewRequest(beforeTimeout, "PREVIEW_SET|slider_preview|4|-21|16|24|270")
     leftMouseDown = true
     Fire(lateral, "OnMouseDown", "LeftButton")
     lateral:SetValue(-2.3)
@@ -776,23 +815,82 @@ do
     local retried = ExpectNewRequest(beforeRetry, timedOut.command)
     assert(retried.id ~= timedOut.id and not Button("Save"):IsEnabled(),
         "After timeout, replay the same relative update before sending newer input or enabling Save.")
-    Reply(timedOut, "OK", "slider_preview|4|101|77|80.0|90.0|10.0|315.0")
+    Reply(timedOut, "OK", "slider_preview|5|101|77|80.0|90.0|10.0|315.0")
     assert(not HasText("80.00"), "A late reply from the first attempt must not override its retry.")
     local beforeAfterRetry = #messages
-    Reply(retried, "OK", "slider_preview|4|101|77|92.93|192.66|15.15|315.0")
-    local afterRetry = ExpectNewRequest(beforeAfterRetry, "PREVIEW_SET|slider_preview|4|-23|-125|24|270")
-    Reply(afterRetry, "OK", "slider_preview|5|101|77|92.78|192.81|15.15|315.0")
-    assert(Button("Save"):IsEnabled())
+    Reply(retried, "OK", "slider_preview|5|101|77|102.90|202.63|13.65|315.0")
+    local afterRetry = ExpectNewRequest(beforeAfterRetry, "PREVIEW_SET|slider_preview|5|-23|16|24|270")
+    Reply(afterRetry, "OK", "slider_preview|6|101|77|102.76|202.77|13.75|315.0")
+    assert(HasText("13.75") and elevation:GetValue() == 2.4 and Button("Save"):IsEnabled())
 
     local beforeReset = #messages
     Click(Button("Reset Position"))
-    local reset = ExpectNewRequest(beforeReset, "PREVIEW_SET|slider_preview|5|0|0|0|0")
-    Reply(reset, "OK", "slider_preview|6|101|77|103.25|200.01|12.75|45.0")
+    local reset = ExpectNewRequest(beforeReset, "PREVIEW_SET|slider_preview|6|0|0|0|0")
+    Reply(reset, "OK", "slider_preview|7|101|77|103.25|200.01|12.75|45.0")
     for _, axis in ipairs(initialRanges) do assert(axis[1]:GetValue() == 0) end
     assert(Button("Save"):IsEnabled() and HasText("103.25"))
+
+    local beforeNoMotion = #messages
+    EnterExact(rotationValue, "360")
+    local noMotion = ExpectNewRequest(beforeNoMotion, "PREVIEW_SET|slider_preview|7|0|0|0|360")
+    Reply(noMotion, "OK", "slider_preview|8|101|77|103.25|200.01|12.75|45.0")
+    assert(Button("Save"):IsEnabled() and HasText("103.25") and HasText("45.0°"),
+        "A full turn can leave the world position and facing unchanged and still acknowledge the latest revision.")
     Click(Button("Save"))
-    Reply(LastRequest("SPAWN_SAVE|slider_preview|6"), "OK", "18446744073709551613")
+    Reply(LastRequest("SPAWN_SAVE|slider_preview|8"), "OK", "18446744073709551613")
     assert(HasText("Saved spawn 18446744073709551613") and not Button("Save"):IsEnabled())
+
+    do
+        Click(Button("Preview NPC"))
+        Reply(LastRequest("PREVIEW_START|101|0"), "OK", "precision_preview|1|101|77|103.25|200.01|12.75|45.0")
+        local mode = NamedWidget("Button", "WoWEditorPlacementMode")
+        local beforeMode = #messages
+        assert(mode:GetText() == "Precision Buttons" and lateral:IsVisible())
+        Click(mode)
+        assert(#messages == beforeMode and mode:GetText() == "Sliders" and not lateral:IsVisible())
+        local right = NamedWidget("Button", "WoWEditorNudgeRight")
+        local lower = NamedWidget("Button", "WoWEditorNudgeLower")
+        assert(not lower:IsEnabled(), "Lower must be disabled at zero terrain-relative elevation.")
+        Click(right)
+        local nudgeRight = ExpectNewRequest(beforeMode, "PREVIEW_SET|precision_preview|1|1|0|0|0")
+        Reply(nudgeRight, "OK", "precision_preview|2|101|77|103.32|199.94|13.05|45.0")
+
+        Click(NamedWidget("Button", "WoWEditorPlacementMoveStep"))
+        local beforeLeft = #messages
+        Click(NamedWidget("Button", "WoWEditorNudgeLeft"))
+        local nudgeLeft = ExpectNewRequest(beforeLeft, "PREVIEW_SET|precision_preview|2|-4|0|0|0")
+        Click(NamedWidget("Button", "WoWEditorNudgeForward"))
+        Click(NamedWidget("Button", "WoWEditorNudgeRaise"))
+        local turnStep = NamedWidget("Button", "WoWEditorPlacementTurnStep")
+        Click(turnStep)
+        Click(turnStep)
+        Click(NamedWidget("Button", "WoWEditorNudgeClockwise"))
+        local beforePrecisionAck = #messages
+        Click(mode)
+        assert(#messages == beforePrecisionAck and lateral:IsVisible() and not Button("Save"):IsEnabled())
+        assert(lateral:GetValue() == -0.4 and forward:GetValue() == 0.5 and elevation:GetValue() == 0.5 and rotation:GetValue() == 345,
+            "Sliders must show the latest precision inputs even while another update is in flight.")
+        Reply(nudgeLeft, "OK", "precision_preview|3|101|77|102.97|200.29|12.65|45.0")
+        local combinedNudges = ExpectNewRequest(beforePrecisionAck, "PREVIEW_SET|precision_preview|3|-4|5|5|345")
+        Reply(combinedNudges, "OK", "precision_preview|4|101|77|103.32|200.65|13.60|30.0")
+        assert(Button("Save"):IsEnabled() and HasText("13.60") and HasText("30.0°"))
+
+        Click(mode)
+        local beforeLower = #messages
+        Click(lower)
+        local nudgeLower = ExpectNewRequest(beforeLower, "PREVIEW_SET|precision_preview|4|-4|5|0|345")
+        assert(not lower:IsEnabled())
+        Click(NamedWidget("Button", "WoWEditorNudgeBack"))
+        Click(NamedWidget("Button", "WoWEditorNudgeCounterclockwise"))
+        local beforeReverse = #messages
+        Reply(nudgeLower, "OK", "precision_preview|5|101|77|103.32|200.65|13.10|30.0")
+        local reversedNudges = ExpectNewRequest(beforeReverse, "PREVIEW_SET|precision_preview|5|-4|0|0|0")
+        Reply(reversedNudges, "OK", "precision_preview|6|101|77|102.97|200.29|12.65|45.0")
+        Click(mode)
+        assert(forward:GetValue() == 0 and elevation:GetValue() == 0 and rotation:GetValue() == 0 and Button("Save"):IsEnabled())
+        Click(Button("Cancel"))
+        Reply(LastRequest("PREVIEW_CANCEL|precision_preview"), "OK", "CANCELED")
+    end
 
     Click(Button("Preview NPC"))
     Reply(LastRequest("PREVIEW_START|101|0"), "OK", "uncertain_slider|1|101|77|103.25|200.01|12.75|45.0")
@@ -816,6 +914,7 @@ do
     Click(Button("Cancel"))
     Reply(LastRequest("PREVIEW_CANCEL|uncertain_slider"), "OK", "CANCELED")
     assert(HasText("Preview canceled.") and not Button("Save"):IsEnabled())
+
 end
 
 do
@@ -967,4 +1066,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, continuous catalog, model, placement sliders, pending save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, continuous catalog, model, terrain-relative placement, precision controls, pending save and staged deletion in the mocked client")

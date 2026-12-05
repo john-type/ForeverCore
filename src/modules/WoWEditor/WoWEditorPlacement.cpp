@@ -39,6 +39,7 @@ constexpr auto ReceiptLifetime = 2min;
 constexpr float PreviewDistance = 5.0f;
 constexpr float MaxEditorDistance = 30.0f;
 constexpr float MaxRaise = 10.0f;
+constexpr float MaxFloorChange = 6.0f;
 constexpr float Epsilon = 0.02f;
 constexpr float RadiansPerDegree = std::numbers::pi_v<float> / 180.0f;
 constexpr int32 MaxSideOrForwardTenths = 300;
@@ -114,7 +115,7 @@ struct Preview
     uint32 Display;
     uint32 RequestedDisplay;
     Location Current;
-    Position Origin;
+    Location Origin;
     Clock::time_point Expires;
     uint32 Revision = 1;
     std::optional<Adjustment> LastAdjustment;
@@ -237,19 +238,24 @@ bool IsValidLocation(Player const& player, Position const& pos)
         player.IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 1.0f);
 }
 
+std::optional<Location> AtFloor(Player const& player, Position point, float floor, float offset)
+{
+    point.Relocate(point.GetPositionX(), point.GetPositionY(), floor + offset, point.GetOrientation());
+    if (!IsValidLocation(player, point))
+        return std::nullopt;
+    return Location{ point, floor };
+}
+
 std::optional<Location> WithFloor(Player const& player, Position point, float offset = 0.0f)
 {
     if (!MapManager::IsValidMapCoord(player.GetMapId(), point))
         return std::nullopt;
 
-    float const floor = player.GetMapHeight(point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(), true, 6.0f);
-    if (!std::isfinite(floor) || floor <= INVALID_HEIGHT || std::abs(floor - point.GetPositionZ()) > 6.0f)
+    float const floor = player.GetMapHeight(point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(), true, MaxFloorChange);
+    if (!std::isfinite(floor) || floor <= INVALID_HEIGHT || std::abs(floor - point.GetPositionZ()) > MaxFloorChange)
         return std::nullopt;
 
-    point.Relocate(point.GetPositionX(), point.GetPositionY(), floor + offset, point.GetOrientation());
-    if (!IsValidLocation(player, point))
-        return std::nullopt;
-    return Location{ point, floor };
+    return AtFloor(player, point, floor, offset);
 }
 
 bool MatchesPosition(Position const& actual, Position const& expected)
@@ -386,7 +392,7 @@ CatalogReply Start(Player& player, Session& session, std::string_view arguments)
         return Error("PREVIEW_FAILED");
 
     session.ActivePreview = Preview{ MakeToken(), marker->GetGUID(), Context(player), entry,
-        model->CreatureDisplayID, display, *location, location->Point, Clock::now() + PreviewLifetime, 1, {} };
+        model->CreatureDisplayID, display, *location, *location, Clock::now() + PreviewLifetime, 1, {} };
     return PreviewReply(*session.ActivePreview);
 }
 
@@ -426,7 +432,7 @@ std::optional<Location> ApplyAdjustment(Player const& player, Preview const& pre
 
     constexpr std::array AngleOffsets{ 0.0f, std::numbers::pi_v<float>,
         std::numbers::pi_v<float> / 2.0f, -std::numbers::pi_v<float> / 2.0f };
-    float const angle = preview.Origin.GetOrientation() + AngleOffsets[static_cast<std::size_t>(direction)];
+    float const angle = preview.Origin.Point.GetOrientation() + AngleOffsets[static_cast<std::size_t>(direction)];
     return WithFloor(player, Position(point.GetPositionX() + amount * std::cos(angle),
         point.GetPositionY() + amount * std::sin(angle), destination.Floor, point.GetOrientation()),
         point.GetPositionZ() - destination.Floor);
@@ -439,7 +445,7 @@ std::optional<AbsoluteAdjustment> ReadAbsoluteAdjustment(std::array<std::string_
         !ReadNumber(fields[4], adjustment.ElevationTenths) || !ReadNumber(fields[5], adjustment.Degrees) ||
         adjustment.SideTenths < -MaxSideOrForwardTenths || adjustment.SideTenths > MaxSideOrForwardTenths ||
         adjustment.ForwardTenths < -MaxSideOrForwardTenths || adjustment.ForwardTenths > MaxSideOrForwardTenths ||
-        adjustment.ElevationTenths < -MaxElevationTenths || adjustment.ElevationTenths > MaxElevationTenths ||
+        adjustment.ElevationTenths < 0 || adjustment.ElevationTenths > MaxElevationTenths ||
         adjustment.Degrees > 360)
         return std::nullopt;
 
@@ -447,32 +453,62 @@ std::optional<AbsoluteAdjustment> ReadAbsoluteAdjustment(std::array<std::string_
     return adjustment;
 }
 
-Position AbsoluteTarget(Position const& origin, AbsoluteAdjustment const& adjustment)
+struct AbsoluteTarget
 {
-    Position target = origin;
+    Position Point;
+    std::optional<float> KnownFloor;
+};
+
+AbsoluteTarget GetAbsoluteTarget(Location const& origin, Location const& current, AbsoluteAdjustment const& adjustment)
+{
+    Position target = origin.Point;
     // Position offsets are forward and left relative to the origin's facing.
     target.RelocateOffset(Position(adjustment.ForwardTenths / 10.0f, -adjustment.SideTenths / 10.0f,
-        adjustment.ElevationTenths / 10.0f, adjustment.Degrees * RadiansPerDegree));
-    return target;
+        0.0f, adjustment.Degrees * RadiansPerDegree));
+    if (!adjustment.SideTenths && !adjustment.ForwardTenths)
+        return { target, origin.Floor };
+
+    if (target.GetExactDist2dSq(current.Point) <= Epsilon * Epsilon)
+    {
+        // The marker can differ slightly from a requested XY after relocation.
+        // Turning or changing clearance should keep that confirmed XY.
+        target.Relocate(current.Point.GetPositionX(), current.Point.GetPositionY());
+        return { target, current.Floor };
+    }
+
+    target.Relocate(target.GetPositionX(), target.GetPositionY(), current.Floor);
+    return { target, std::nullopt };
 }
 
 std::optional<Location> ApplyAdjustment(Player const& player, Preview const& preview, AbsoluteAdjustment const& adjustment)
 {
-    Position const target = AbsoluteTarget(preview.Origin, adjustment);
-    if (!IsValidLocation(player, target))
-        return std::nullopt;
+    AbsoluteTarget target = GetAbsoluteTarget(preview.Origin, preview.Current, adjustment);
+    float const clearance = adjustment.ElevationTenths / 10.0f;
+    if (target.KnownFloor)
+        return AtFloor(player, target.Point, *target.KnownFloor, clearance);
 
-    float const z = target.GetPositionZ();
-    float const floor = player.GetMapHeight(target.GetPositionX(), target.GetPositionY(), z, true, MaxRaise + Z_OFFSET_FIND_HEIGHT);
-    if (!std::isfinite(floor) || floor <= INVALID_HEIGHT || z < floor || z - floor > MaxRaise)
+    // A coalesced slider move can rise above the downward height probe used by a short step.
+    // Seed it from uphill terrain only when the confirmed floor is already on the terrain surface.
+    Map* map = player.GetMap();
+    if (!MapManager::IsValidMapCoord(player.GetMapId(), target.Point) || !map->IsGridLoaded(target.Point))
         return std::nullopt;
+    PhaseShift const& phase = player.GetPhaseShift();
+    Position const& current = preview.Current.Point;
+    float const terrain = map->GetGridHeight(phase, target.Point.GetPositionX(), target.Point.GetPositionY());
+    float const rise = terrain - preview.Current.Floor;
+    if (rise > Z_OFFSET_FIND_HEIGHT && rise <= MaxFloorChange &&
+        std::abs(map->GetGridHeight(phase, current.GetPositionX(), current.GetPositionY()) - preview.Current.Floor) <= Epsilon)
+        target.Point.Relocate(target.Point.GetPositionX(), target.Point.GetPositionY(), terrain);
 
-    return Location{ target, floor };
+    auto location = WithFloor(player, target.Point, clearance);
+    if (location && std::abs(location->Floor - preview.Current.Floor) > MaxFloorChange)
+        return std::nullopt;
+    return location;
 }
 
 void AcknowledgeAdjustment(TempSummon& marker, Preview& preview, Adjustment& adjustment)
 {
-    preview.Current = adjustment.Destination;
+    preview.Current = { marker.GetPosition(), adjustment.Destination.Floor };
     ++preview.Revision;
     marker.SetHomePosition(preview.Current.Point);
     adjustment.Reply = PreviewReply(preview);
@@ -751,10 +787,9 @@ void VerifyAdjustment(Player const& player, Session& session)
         return;
 
     Adjustment& adjustment = *preview.LastAdjustment;
-    auto const matches = std::holds_alternative<AbsoluteAdjustment>(adjustment.Request) ? MatchesExactPosition : MatchesPosition;
-    if (!matches(*marker, adjustment.Destination.Point))
+    if (!MatchesPosition(*marker, adjustment.Destination.Point))
     {
-        if (matches(*marker, preview.Current.Point))
+        if (MatchesPosition(*marker, preview.Current.Point))
             adjustment.Reply = Error("NO_SAFE_POSITION");
         else
             DestroyPreview(session, player.GetGUID());
