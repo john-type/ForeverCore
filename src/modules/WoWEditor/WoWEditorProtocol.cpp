@@ -14,9 +14,9 @@ constexpr std::array<std::string_view, 5> CatalogOperations =
 {
     "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS"
 };
-constexpr std::array<std::string_view, 6> PlacementOperations =
+constexpr std::array<std::string_view, 7> PlacementOperations =
 {
-    "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_CANCEL", "SPAWN_SAVE", "DELETE_STAGE", "DELETE_CONFIRM"
+    "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_SET", "PREVIEW_CANCEL", "SPAWN_SAVE", "DELETE_STAGE", "DELETE_CONFIRM"
 };
 
 bool IsRequestId(std::string_view id)
@@ -153,7 +153,7 @@ Reply GetReply(Request const& request, bool enabled, bool authorized)
         return { true, "HELLO,PING,GET_CAPABILITIES" };
     if (request.Operation == "GET_EDITOR_CAPABILITIES")
         return { true, "NPC_SEARCH,NPC_CATALOG,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,"
-            "SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM,NPC_CATALOG_SCROLL" };
+            "SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM,NPC_CATALOG_SCROLL,PREVIEW_SET" };
 
     return { false, "UNKNOWN_OPERATION" };
 }

@@ -257,18 +257,21 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
     if version ~= protocolVersion or id ~= request.id then
         return
     end
-    if request.retryScheduled and result == "ERR" and detail == "PENDING" then
+    local placementUpdate = request.operation == "PREVIEW_SET"
+    local retryable = result == "ERR" and (detail == "PENDING" or (placementUpdate and detail == "RATE_LIMITED"))
+    if request.retryScheduled and retryable then
         return
     end
     if request.operation == "HELLO" then
         if (result == "OK" and detail == "HELLO") or (result == "ERR" and responseErrors[detail]) then
             FinishRequest(request, result, detail, moduleVersion)
         end
-    elseif result == "ERR" and detail == "PENDING" and request.retries < pendingRetries then
+    elseif retryable and request.retries < pendingRetries then
         request.retries = request.retries + 1
         request.attempt = request.attempt + 1
         request.retryScheduled = true
-        C_Timer.After(0.5, function()
+        local delay = placementUpdate and (detail == "RATE_LIMITED" and 0.16 or 0.12) or 0.5
+        C_Timer.After(delay, function()
             if activeRequest == request then
                 request.retryScheduled = nil
                 SendActiveRequest(request)
@@ -312,6 +315,13 @@ end
 
 if editor then
     editor.Request = StartRequest
+    editor.AbandonCatalogRequest = function()
+        local request = activeRequest
+        if request and (request.operation == "NPC_SEARCH" or request.operation == "NPC_CATALOG"
+            or request.operation == "NPC_CATALOG_SCROLL") then
+            FinishRequest(request, "LOCAL", "CANCELED")
+        end
+    end
     editor.Log = Log
     editor.ShowConnection = function(shown) frame:SetShown(shown) end
     editor.IsConnectionShown = function() return frame:IsShown() end

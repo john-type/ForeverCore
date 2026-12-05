@@ -24,6 +24,7 @@
 #include <numbers>
 #include <optional>
 #include <unordered_map>
+#include <variant>
 
 namespace WoWEditor::Placement
 {
@@ -40,6 +41,8 @@ constexpr float MaxEditorDistance = 30.0f;
 constexpr float MaxRaise = 10.0f;
 constexpr float Epsilon = 0.02f;
 constexpr float RadiansPerDegree = std::numbers::pi_v<float> / 180.0f;
+constexpr int32 MaxSideOrForwardTenths = 300;
+constexpr int32 MaxElevationTenths = 100;
 constexpr std::array MoveSteps{ 0.1f, 0.5f, 1.0f, 5.0f };
 constexpr std::array RotateSteps{ 5.0f, 15.0f, 45.0f };
 
@@ -75,11 +78,28 @@ struct Context
     PhaseShift Phase;
 };
 
+struct StepAdjustment
+{
+    Direction Move;
+    uint32 Step;
+    bool operator==(StepAdjustment const&) const = default;
+};
+
+struct AbsoluteAdjustment
+{
+    int32 SideTenths;
+    int32 ForwardTenths;
+    int32 ElevationTenths;
+    uint32 Degrees;
+    bool operator==(AbsoluteAdjustment const&) const = default;
+};
+
+using AdjustmentRequest = std::variant<StepAdjustment, AbsoluteAdjustment>;
+
 struct Adjustment
 {
     uint32 PreviousRevision;
-    Direction Move;
-    uint32 Step;
+    AdjustmentRequest Request;
     Location Destination;
     uint64 SubmittedOnTick;
     std::optional<CatalogReply> Reply;
@@ -94,7 +114,7 @@ struct Preview
     uint32 Display;
     uint32 RequestedDisplay;
     Location Current;
-    float ReferenceFacing;
+    Position Origin;
     Clock::time_point Expires;
     uint32 Revision = 1;
     std::optional<Adjustment> LastAdjustment;
@@ -149,7 +169,8 @@ std::string MakeToken()
     return token;
 }
 
-bool ReadNumber(std::string_view text, uint32& value)
+template <typename Integer>
+bool ReadNumber(std::string_view text, Integer& value)
 {
     if (text.empty())
         return false;
@@ -235,6 +256,12 @@ bool MatchesPosition(Position const& actual, Position const& expected)
 {
     return actual.GetExactDistSq(expected) <= Epsilon * Epsilon &&
         std::abs(std::remainder(actual.GetOrientation() - expected.GetOrientation(), 2.0f * std::numbers::pi_v<float>)) <= 0.005f;
+}
+
+bool MatchesExactPosition(Position const& actual, Position const& expected)
+{
+    return actual.GetPositionX() == expected.GetPositionX() && actual.GetPositionY() == expected.GetPositionY() &&
+        actual.GetPositionZ() == expected.GetPositionZ() && actual.GetOrientation() == expected.GetOrientation();
 }
 
 TempSummon* FindPreview(Preview const& preview, ObjectGuid const& owner)
@@ -359,7 +386,7 @@ CatalogReply Start(Player& player, Session& session, std::string_view arguments)
         return Error("PREVIEW_FAILED");
 
     session.ActivePreview = Preview{ MakeToken(), marker->GetGUID(), Context(player), entry,
-        model->CreatureDisplayID, display, *location, player.GetOrientation(), Clock::now() + PreviewLifetime, 1, {} };
+        model->CreatureDisplayID, display, *location, location->Point, Clock::now() + PreviewLifetime, 1, {} };
     return PreviewReply(*session.ActivePreview);
 }
 
@@ -374,8 +401,10 @@ std::optional<Direction> ReadDirection(std::string_view value)
 
 bool IsRotation(Direction direction) { return direction == Direction::Clockwise || direction == Direction::Counterclockwise; }
 
-std::optional<Location> ApplyAdjustment(Player const& player, Preview const& preview, Direction direction, uint32 step)
+std::optional<Location> ApplyAdjustment(Player const& player, Preview const& preview, StepAdjustment const& adjustment)
 {
+    Direction const direction = adjustment.Move;
+    uint32 const step = adjustment.Step;
     Location destination = preview.Current;
     Position& point = destination.Point;
     if (IsRotation(direction))
@@ -397,10 +426,91 @@ std::optional<Location> ApplyAdjustment(Player const& player, Preview const& pre
 
     constexpr std::array AngleOffsets{ 0.0f, std::numbers::pi_v<float>,
         std::numbers::pi_v<float> / 2.0f, -std::numbers::pi_v<float> / 2.0f };
-    float const angle = preview.ReferenceFacing + AngleOffsets[static_cast<std::size_t>(direction)];
+    float const angle = preview.Origin.GetOrientation() + AngleOffsets[static_cast<std::size_t>(direction)];
     return WithFloor(player, Position(point.GetPositionX() + amount * std::cos(angle),
         point.GetPositionY() + amount * std::sin(angle), destination.Floor, point.GetOrientation()),
         point.GetPositionZ() - destination.Floor);
+}
+
+std::optional<AbsoluteAdjustment> ReadAbsoluteAdjustment(std::array<std::string_view, 6> const& fields)
+{
+    AbsoluteAdjustment adjustment{};
+    if (!ReadNumber(fields[2], adjustment.SideTenths) || !ReadNumber(fields[3], adjustment.ForwardTenths) ||
+        !ReadNumber(fields[4], adjustment.ElevationTenths) || !ReadNumber(fields[5], adjustment.Degrees) ||
+        adjustment.SideTenths < -MaxSideOrForwardTenths || adjustment.SideTenths > MaxSideOrForwardTenths ||
+        adjustment.ForwardTenths < -MaxSideOrForwardTenths || adjustment.ForwardTenths > MaxSideOrForwardTenths ||
+        adjustment.ElevationTenths < -MaxElevationTenths || adjustment.ElevationTenths > MaxElevationTenths ||
+        adjustment.Degrees > 360)
+        return std::nullopt;
+
+    adjustment.Degrees %= 360;
+    return adjustment;
+}
+
+Position AbsoluteTarget(Position const& origin, AbsoluteAdjustment const& adjustment)
+{
+    Position target = origin;
+    // Position offsets are forward and left relative to the origin's facing.
+    target.RelocateOffset(Position(adjustment.ForwardTenths / 10.0f, -adjustment.SideTenths / 10.0f,
+        adjustment.ElevationTenths / 10.0f, adjustment.Degrees * RadiansPerDegree));
+    return target;
+}
+
+std::optional<Location> ApplyAdjustment(Player const& player, Preview const& preview, AbsoluteAdjustment const& adjustment)
+{
+    Position const target = AbsoluteTarget(preview.Origin, adjustment);
+    if (!IsValidLocation(player, target))
+        return std::nullopt;
+
+    float const z = target.GetPositionZ();
+    float const floor = player.GetMapHeight(target.GetPositionX(), target.GetPositionY(), z, true, MaxRaise + Z_OFFSET_FIND_HEIGHT);
+    if (!std::isfinite(floor) || floor <= INVALID_HEIGHT || z < floor || z - floor > MaxRaise)
+        return std::nullopt;
+
+    return Location{ target, floor };
+}
+
+void AcknowledgeAdjustment(TempSummon& marker, Preview& preview, Adjustment& adjustment)
+{
+    preview.Current = adjustment.Destination;
+    ++preview.Revision;
+    marker.SetHomePosition(preview.Current.Point);
+    adjustment.Reply = PreviewReply(preview);
+}
+
+CatalogReply BeginAdjustment(Player& player, Session& session, std::string_view token, uint32 revision, AdjustmentRequest const& request)
+{
+    if (!session.ActivePreview || session.ActivePreview->Token != token)
+        return Error("STALE_PREVIEW");
+    Preview& preview = *session.ActivePreview;
+    if (preview.LastAdjustment)
+    {
+        Adjustment const& last = *preview.LastAdjustment;
+        if (last.PreviousRevision == revision && last.Request == request)
+            return last.Reply.value_or(Error("PENDING"));
+        if (!last.Reply)
+            return Error("BUSY");
+    }
+    if (revision != preview.Revision)
+        return Error("STALE_REVISION");
+
+    TempSummon* marker = FindPreview(preview, player.GetGUID());
+    if (!marker)
+        return Error("PREVIEW_LOST");
+    auto const destination = std::visit([&](auto const& value) { return ApplyAdjustment(player, preview, value); }, request);
+    if (!destination || !marker->IsWithinLOS(destination->Point.GetPositionX(), destination->Point.GetPositionY(),
+        destination->Point.GetPositionZ() + 1.0f))
+        return Error("NO_SAFE_POSITION");
+
+    preview.LastAdjustment = Adjustment{ revision, request, *destination, UpdateTick, {} };
+    if (std::holds_alternative<AbsoluteAdjustment>(request) && MatchesExactPosition(*marker, destination->Point))
+    {
+        AcknowledgeAdjustment(*marker, preview, *preview.LastAdjustment);
+        return *preview.LastAdjustment->Reply;
+    }
+
+    marker->NearTeleportTo(destination->Point);
+    return Error("PENDING");
 }
 
 CatalogReply Adjust(Player& player, Session& session, std::string_view arguments)
@@ -413,31 +523,20 @@ CatalogReply Adjust(Player& player, Session& session, std::string_view arguments
     if (!direction || !step || step > (IsRotation(*direction) ? RotateSteps.size() : MoveSteps.size()))
         return Error("BAD_REQUEST");
 
-    if (!session.ActivePreview || session.ActivePreview->Token != (*fields)[0])
-        return Error("STALE_PREVIEW");
-    Preview& preview = *session.ActivePreview;
-    if (preview.LastAdjustment)
-    {
-        Adjustment const& last = *preview.LastAdjustment;
-        if (last.PreviousRevision == revision && last.Move == *direction && last.Step == step)
-            return last.Reply.value_or(Error("PENDING"));
-        if (!last.Reply)
-            return Error("BUSY");
-    }
-    if (revision != preview.Revision)
-        return Error("STALE_REVISION");
+    return BeginAdjustment(player, session, (*fields)[0], revision, StepAdjustment{ *direction, step });
+}
 
-    TempSummon* marker = FindPreview(preview, player.GetGUID());
-    if (!marker)
-        return Error("PREVIEW_LOST");
-    auto const destination = ApplyAdjustment(player, preview, *direction, step);
-    if (!destination || !marker->IsWithinLOS(destination->Point.GetPositionX(), destination->Point.GetPositionY(),
-        destination->Point.GetPositionZ() + 1.0f))
-        return Error("NO_SAFE_POSITION");
+CatalogReply Set(Player& player, Session& session, std::string_view arguments)
+{
+    auto const fields = Split<6>(arguments);
+    uint32 revision;
+    if (!fields || !ReadNumber((*fields)[1], revision))
+        return Error("BAD_REQUEST");
+    auto const adjustment = ReadAbsoluteAdjustment(*fields);
+    if (!adjustment)
+        return Error("BAD_REQUEST");
 
-    preview.LastAdjustment = Adjustment{ revision, *direction, step, *destination, UpdateTick, {} };
-    marker->NearTeleportTo(destination->Point);
-    return Error("PENDING");
+    return BeginAdjustment(player, session, (*fields)[0], revision, *adjustment);
 }
 
 CatalogReply Cancel(Player& player, Session& session, std::string_view arguments)
@@ -652,19 +751,17 @@ void VerifyAdjustment(Player const& player, Session& session)
         return;
 
     Adjustment& adjustment = *preview.LastAdjustment;
-    if (!MatchesPosition(*marker, adjustment.Destination.Point))
+    auto const matches = std::holds_alternative<AbsoluteAdjustment>(adjustment.Request) ? MatchesExactPosition : MatchesPosition;
+    if (!matches(*marker, adjustment.Destination.Point))
     {
-        if (MatchesPosition(*marker, preview.Current.Point))
+        if (matches(*marker, preview.Current.Point))
             adjustment.Reply = Error("NO_SAFE_POSITION");
         else
             DestroyPreview(session, player.GetGUID());
         return;
     }
 
-    preview.Current = adjustment.Destination;
-    ++preview.Revision;
-    marker->SetHomePosition(preview.Current.Point);
-    adjustment.Reply = PreviewReply(preview);
+    AcknowledgeAdjustment(*marker, preview, adjustment);
 }
 }
 
@@ -701,6 +798,8 @@ CatalogReply Handle(Player& player, std::string_view operation, std::string_view
         return Start(player, session, arguments);
     if (operation == "PREVIEW_ADJUST")
         return Adjust(player, session, arguments);
+    if (operation == "PREVIEW_SET")
+        return Set(player, session, arguments);
     return Error("UNKNOWN_OPERATION");
 }
 

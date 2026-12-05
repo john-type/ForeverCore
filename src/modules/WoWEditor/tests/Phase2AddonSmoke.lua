@@ -30,7 +30,7 @@ local function NewRegion(kind, name, owner)
         "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetHighlightTexture", "SetVerticalScroll",
         "SetTextColor", "SetAutoFocus", "SetMaxLetters", "SetAlpha", "SetSize", "SetWidth", "SetHeight",
         "SetTitle", "SetWordWrap", "SetSpacing", "SetObeyStepOnDrag", "SetStepsPerPage",
-        "ClearAllPoints",
+        "ClearAllPoints", "SetTextInsets", "HighlightText",
     }) do
         widget[method] = Noop
     end
@@ -81,7 +81,19 @@ local function NewRegion(kind, name, owner)
     end
     function widget:Show() self:SetShown(true) end
     function widget:Hide() self:SetShown(false) end
-    function widget:ClearFocus() Noop() end
+    function widget:HasFocus() return self.focused end
+    function widget:SetFocus()
+        if not self.focused then
+            self.focused = true
+            if self.scripts.OnEditFocusGained then self.scripts.OnEditFocusGained(self) end
+        end
+    end
+    function widget:ClearFocus()
+        if self.focused then
+            self.focused = false
+            if self.scripts.OnEditFocusLost then self.scripts.OnEditFocusLost(self) end
+        end
+    end
     function widget:SetAtlas(atlas) self.atlas = atlas end
     function widget:SetScript(event, handler) self.scripts[event] = handler end
     function widget:HookScript(event, handler)
@@ -268,6 +280,27 @@ local function Click(frame)
     assert(frame.scripts.OnClick, "Missing OnClick for " .. frame.text)(frame, "LeftButton")
 end
 
+local function Fire(frame, event, ...)
+    assert(frame.scripts[event], "Missing " .. event .. " for " .. frame:GetName())(frame, ...)
+end
+
+local function NamedWidget(kind, name)
+    return assert(FindWidget(kind, function(frame) return frame:GetName() == name end), "Could not find " .. name)
+end
+
+local function EnterExact(field, value)
+    assert(field:IsEnabled())
+    field:SetFocus()
+    field:TypeText(value)
+    Fire(field, "OnEnterPressed")
+end
+
+local function ExpectNewRequest(after, command, wait)
+    if #messages == after then Advance(wait or 0.26) end
+    assert(#messages == after + 1, "Expected one newly sent " .. command)
+    return LastRequest(command)
+end
+
 local function HasText(fragment)
     for _, region in ipairs(regions) do
         if region:IsVisible() and type(region.text) == "string" and region.text:find(fragment, 1, true) then
@@ -300,6 +333,7 @@ end
 local legacyCapabilities = "NPC_SEARCH,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM"
 local capabilities = "NPC_CATALOG," .. legacyCapabilities
 local scrollingCapabilities = "NPC_CATALOG_SCROLL," .. capabilities
+local sliderCapabilities = "PREVIEW_SET," .. scrollingCapabilities
 
 local function CatalogName(offset)
     return ("Harbor creature %05d"):format(offset + 1)
@@ -452,7 +486,7 @@ assert(HasText("Invalid catalog reply") and not HasText("Bad cursor row"))
 
 LoadAddon(true)
 Reply(LastRequest("HELLO"), "OK", "HELLO")
-Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", scrollingCapabilities)
+Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
 Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|2|37|101,Raven%2C wild%7Cclaw%25|202,Second page beast")
 input = assert(FindWidget("EditBox", function(frame) return frame.template == "SearchBoxTemplate" end))
 input:SetText("101")
@@ -502,30 +536,6 @@ assert(retriedStart.id ~= lostStart.id)
 Reply(lostStart, "OK", "old_preview|1|101|88|1|1|1|0")
 Reply(retriedStart, "OK", "preview_1|1|101|88|103.25|200.01|12.75|45.0")
 assert(HasText("103.25") and Button("Save"):IsEnabled() and not Button("Delete Spawn"):IsEnabled())
-Click(Button("Step  1 yd"))
-Click(Button("Raise"))
-local move = LastRequest("PREVIEW_ADJUST|preview_1|1|UP|4")
-Reply(move, "ERR", "PENDING")
-assert(not Button("Save"):IsEnabled(), "Save must remain disabled during a pending move.")
-Advance(0.6)
-assert(LastRequest(move.command).payload == move.payload, "PENDING must repeat the same correlated request.")
-Reply(move, "OK", "preview_1|2|101|88|103.25|200.01|17.75|45.0")
-assert(HasText("17.75"))
-Click(Button("Turn  15°"))
-Click(Button("Turn CW"))
-Reply(LastRequest("PREVIEW_ADJUST|preview_1|2|CW|3"), "OK", "preview_1|3|101|88|103.25|200.01|17.75|90.0")
-assert(HasText("90.0°"))
-Click(Button("Forward"))
-local lostMove = LastRequest("PREVIEW_ADJUST|preview_1|3|FWD|4")
-local moveCount = #messages
-Advance(5.1)
-assert(#messages == moveCount and Button("Forward"):IsEnabled())
-assert(not Button("Back"):IsEnabled() and not Button("Save"):IsEnabled())
-Click(Button("Forward"))
-local retriedMove = LastRequest(lostMove.command)
-assert(retriedMove.id ~= lostMove.id)
-Reply(retriedMove, "OK", "preview_1|4|101|88|103.25|205.01|17.75|90.0")
-assert(HasText("205.01"))
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|preview_1"), "OK", "CANCELED")
 assert(HasText("Preview canceled.") and not Button("Save"):IsEnabled())
@@ -534,9 +544,11 @@ Click(Button("Preview NPC"))
 Reply(LastRequest("PREVIEW_START|101|88"), "OK", "preview_2|1|101|88|103.25|200.01|12.75|45.0")
 Click(Button("Save"))
 Reply(LastRequest("SPAWN_SAVE|preview_2|1"), "ERR", "DATABASE_ERROR")
-assert(HasText("No spawn was saved.") and Button("Right"):IsEnabled() and Button("Cancel"):IsEnabled())
-Click(Button("Right"))
-Reply(LastRequest("PREVIEW_ADJUST|preview_2|1|RIGHT|4"), "OK", "preview_2|2|101|88|103.25|195.01|12.75|45.0")
+local saveRecoverySlider = NamedWidget("Slider", "WoWEditorPlacementLateral")
+assert(HasText("No spawn was saved.") and saveRecoverySlider:IsEnabled() and Button("Cancel"):IsEnabled())
+local beforeSaveRecovery = #messages
+saveRecoverySlider:SetValue(5)
+Reply(ExpectNewRequest(beforeSaveRecovery, "PREVIEW_SET|preview_2|1|50|0|0|0"), "OK", "preview_2|2|101|88|103.25|195.01|12.75|45.0")
 Click(Button("Save"))
 local save = LastRequest("SPAWN_SAVE|preview_2|2")
 assert(not input.clearButton:IsEnabled(), "The native clear button must be disabled throughout Save.")
@@ -559,13 +571,25 @@ local lostSave = LastRequest("SPAWN_SAVE|preview_3|1")
 local lostCount = #messages
 Advance(5.1)
 assert(#messages == lostCount and HasText("No server reply"), "A silent server must not trigger an automatic write retry.")
-assert(not Button("Forward"):IsEnabled() and Button("Save"):IsEnabled())
+assert(not saveRecoverySlider:IsEnabled() and Button("Save"):IsEnabled())
 Click(Button("Save"))
 local repeatedSave = LastRequest(lostSave.command)
 assert(repeatedSave.id ~= lostSave.id and repeatedSave.command == lostSave.command)
 Reply(repeatedSave, "ERR", "SAVED_WITHOUT_LIVE_SPAWN|" .. spawnID)
 assert(HasText(spawnID) and HasText("could not be loaded") and not Button("Save"):IsEnabled(),
     "A durable save with failed live registration must report its ID and release the preview.")
+
+Click(Button("Preview NPC"))
+Reply(LastRequest("PREVIEW_START|101|88"), "OK", "recovered|4|101|88|105.25|201.01|13.75|75.0")
+local beforeRecovered = #messages
+Advance(0.5)
+assert(#messages == beforeRecovered and HasText("Preview recovered") and not Button("Save"):IsEnabled(),
+    "Recovering an older preview must wait for an explicit reposition before saving.")
+Click(Button("Reset Position"))
+Reply(ExpectNewRequest(beforeRecovered, "PREVIEW_SET|recovered|4|0|0|0|0"), "OK", "recovered|5|101|88|103.25|200.01|12.75|45.0")
+assert(Button("Save"):IsEnabled())
+Click(Button("Cancel"))
+Reply(LastRequest("PREVIEW_CANCEL|recovered"), "OK", "CANCELED")
 
 local deleteRejections = {
     { "SELECT_PERSISTENT_CREATURE", "Target a permanent creature" },
@@ -637,6 +661,162 @@ assert(not FindWidget("Button", function(frame) return frame.text == "Confirm De
 Click(Button("Search"))
 Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|101"), "ERR", "DISABLED")
 assert(not WoWEditorWorkspace:IsVisible() and HasText("Disabled"), "Disabling the module should return to diagnostics.")
+
+do
+    LoadAddon(true)
+    Reply(LastRequest("HELLO"), "OK", "HELLO")
+    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
+    local loading = LastRequest("NPC_CATALOG_SCROLL|0|0|")
+    local beforeConnection = #messages
+    Click(Button("Connection"))
+    assert(WoWEditorFrame:IsVisible() and not WoWEditorWorkspace:IsVisible(), "Diagnostics must open during a catalog fetch.")
+    Click(Button("Test Connection"))
+    local hello = ExpectNewRequest(beforeConnection, "HELLO")
+    Reply(loading, "OK", "0|1|37|599,Abandoned catalog result")
+    Reply(hello, "OK", "HELLO")
+    local diagnosticsCount = #messages
+    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
+    local newCatalog = ExpectNewRequest(diagnosticsCount, "NPC_CATALOG_SCROLL|0|0|")
+    Reply(newCatalog, "OK", "0|1|37|101,Raven")
+    assert(newCatalog.id ~= loading.id and not FindRow("Abandoned catalog result"))
+
+    Click(Row("Raven"))
+    Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
+    Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|101|0"), "OK", "slider_preview|1|101|77|103.25|200.01|12.75|45.0")
+
+    local lateral = NamedWidget("Slider", "WoWEditorPlacementLateral")
+    local forward = NamedWidget("Slider", "WoWEditorPlacementForward")
+    local elevation = NamedWidget("Slider", "WoWEditorPlacementElevation")
+    local rotation = NamedWidget("Slider", "WoWEditorPlacementRotation")
+    local lateralValue = NamedWidget("EditBox", "WoWEditorPlacementLateralValue")
+    local forwardValue = NamedWidget("EditBox", "WoWEditorPlacementForwardValue")
+    local elevationValue = NamedWidget("EditBox", "WoWEditorPlacementElevationValue")
+    local rotationValue = NamedWidget("EditBox", "WoWEditorPlacementRotationValue")
+    local initialRanges = {
+        { lateral, -5, 5, 0.1 }, { forward, -5, 5, 0.1 }, { elevation, -3, 3, 0.1 }, { rotation, 0, 360, 1 },
+    }
+    for _, axis in ipairs(initialRanges) do
+        local slider, lower, upper, step = unpack(axis)
+        local minimum, maximum = slider:GetMinMaxValues()
+        assert(slider.orientation == "HORIZONTAL" and slider:IsEnabled())
+        assert(minimum == lower and maximum == upper and slider.valueStep == step)
+        assert(slider:GetValue() == 0, "A new preview's sliders must start at zero relative to its placement origin.")
+    end
+
+    local beforeDrag = #messages
+    leftMouseDown = true
+    Fire(lateral, "OnMouseDown", "LeftButton")
+    lateral:SetValue(1.4)
+    assert(not Button("Save"):IsEnabled(), "Save must block as soon as the slider departs from its acknowledged position.")
+    local interim = ExpectNewRequest(beforeDrag, "PREVIEW_SET|slider_preview|1|14|0|0|0")
+    lateral:SetValue(2.0)
+    lateral:SetValue(2.3)
+    leftMouseDown = false
+    Fire(lateral, "OnMouseUp", "LeftButton")
+    forwardValue:SetFocus()
+    forwardValue:TypeText("-12.5")
+    forwardValue:ClearFocus()
+    EnterExact(elevationValue, "2.4")
+    EnterExact(rotationValue, "270")
+    local beforePending = #messages
+    Advance(0.25)
+    assert(#messages == beforePending, "Drag release and exact edits must collect behind the outstanding update.")
+    Reply(interim, "ERR", "PENDING")
+    Advance(0.2)
+    assert(#messages == beforePending + 1 and LastRequest(interim.command).payload == interim.payload,
+        "A pending placement update must retain the request ID and the original offsets.")
+    assert(not Button("Save"):IsEnabled())
+    local beforeThrottled = #messages
+    Reply(interim, "ERR", "RATE_LIMITED")
+    Advance(0.14)
+    assert(#messages == beforeThrottled, "A throttled placement update must wait before retrying.")
+    Advance(0.03)
+    assert(#messages == beforeThrottled + 1 and LastRequest(interim.command).payload == interim.payload,
+        "A throttle retry must also keep the original request ID and offsets.")
+
+    local beforeLatest = #messages
+    Reply(interim, "OK", "slider_preview|2|101|77|104.24|199.02|12.75|45.0")
+    local latest = ExpectNewRequest(beforeLatest, "PREVIEW_SET|slider_preview|2|23|-125|24|270")
+    assert(not Button("Save"):IsEnabled(), "An intermediate acknowledgment must not enable Save for newer slider intent.")
+    Reply(latest, "OK", "slider_preview|3|101|77|96.04|189.55|15.15|315.0")
+    assert(HasText("96.04") and HasText("315.0°") and Button("Save"):IsEnabled())
+    local forwardMinimum = forward:GetMinMaxValues()
+    assert(forwardMinimum <= -12.5 and forward:GetValue() == -12.5, "Exact values must expand the slider's useful range.")
+
+    local beforeInvalid = #messages
+    EnterExact(elevationValue, "10.1")
+    lateralValue:SetFocus()
+    lateralValue:TypeText("-26")
+    assert(not Button("Save"):IsEnabled(), "Save must wait while an exact placement value is being edited.")
+    Fire(lateralValue, "OnEscapePressed")
+    Advance(0.25)
+    assert(#messages == beforeInvalid and tonumber(elevationValue:GetText()) == 2.4 and tonumber(lateralValue:GetText()) == 2.3,
+        "Invalid or escaped field edits must keep the acknowledged value without sending a request.")
+
+    Click(Button("Reset Position"))
+    local rejected = ExpectNewRequest(beforeInvalid, "PREVIEW_SET|slider_preview|3|0|0|0|0")
+    Reply(rejected, "ERR", "NO_SAFE_POSITION")
+    assert(HasText("No suitable position") and Button("Save"):IsEnabled())
+    assert(lateral:GetValue() == 2.3 and forward:GetValue() == -12.5 and elevation:GetValue() == 2.4 and rotation:GetValue() == 270,
+        "A rejected position must restore the last acknowledged offsets.")
+
+    local beforeTimeout = #messages
+    EnterExact(lateralValue, "-2.1")
+    local timedOut = ExpectNewRequest(beforeTimeout, "PREVIEW_SET|slider_preview|3|-21|-125|24|270")
+    leftMouseDown = true
+    Fire(lateral, "OnMouseDown", "LeftButton")
+    lateral:SetValue(-2.3)
+    leftMouseDown = false
+    Fire(lateral, "OnUpdate", 0.01)
+    assert(not lateral.scripts.OnUpdate, "Releasing off the slider must finish the drag even without OnMouseUp.")
+    local beforeRetry = #messages
+    Advance(5.7)
+    local retried = ExpectNewRequest(beforeRetry, timedOut.command)
+    assert(retried.id ~= timedOut.id and not Button("Save"):IsEnabled(),
+        "After timeout, replay the same relative update before sending newer input or enabling Save.")
+    Reply(timedOut, "OK", "slider_preview|4|101|77|80.0|90.0|10.0|315.0")
+    assert(not HasText("80.00"), "A late reply from the first attempt must not override its retry.")
+    local beforeAfterRetry = #messages
+    Reply(retried, "OK", "slider_preview|4|101|77|92.93|192.66|15.15|315.0")
+    local afterRetry = ExpectNewRequest(beforeAfterRetry, "PREVIEW_SET|slider_preview|4|-23|-125|24|270")
+    Reply(afterRetry, "OK", "slider_preview|5|101|77|92.78|192.81|15.15|315.0")
+    assert(Button("Save"):IsEnabled())
+
+    local beforeReset = #messages
+    Click(Button("Reset Position"))
+    local reset = ExpectNewRequest(beforeReset, "PREVIEW_SET|slider_preview|5|0|0|0|0")
+    Reply(reset, "OK", "slider_preview|6|101|77|103.25|200.01|12.75|45.0")
+    for _, axis in ipairs(initialRanges) do assert(axis[1]:GetValue() == 0) end
+    assert(Button("Save"):IsEnabled() and HasText("103.25"))
+    Click(Button("Save"))
+    Reply(LastRequest("SPAWN_SAVE|slider_preview|6"), "OK", "18446744073709551613")
+    assert(HasText("Saved spawn 18446744073709551613") and not Button("Save"):IsEnabled())
+
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|101|0"), "OK", "uncertain_slider|1|101|77|103.25|200.01|12.75|45.0")
+    local beforeUncertain = #messages
+    EnterExact(elevationValue, "0.1")
+    local uncertain = ExpectNewRequest(beforeUncertain, "PREVIEW_SET|uncertain_slider|1|0|0|1|0")
+    local beforeRecovery = #messages
+    Advance(11.5)
+    assert(#messages == beforeRecovery + 1 and LastRequest(uncertain.command).id ~= uncertain.id,
+        "An unanswered update must stop automatic attempts after its first recovery request.")
+    assert(not Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled())
+    local beforeManualRecovery = #messages
+    Click(Button("Reset Position"))
+    local manualRecovery = ExpectNewRequest(beforeManualRecovery, uncertain.command)
+    assert(manualRecovery.id ~= uncertain.id and not Button("Save"):IsEnabled())
+    local beforeManualReset = #messages
+    Reply(manualRecovery, "OK", "uncertain_slider|2|101|77|103.25|200.01|12.85|45.0")
+    local manualReset = ExpectNewRequest(beforeManualReset, "PREVIEW_SET|uncertain_slider|2|0|0|0|0")
+    Reply(manualReset, "OK", "uncertain_slider|3|101|77|103.25|200.01|12.75|45.0")
+    assert(Button("Save"):IsEnabled(), "Reset must recover the original in-flight snapshot before applying its own offsets.")
+    Click(Button("Cancel"))
+    Reply(LastRequest("PREVIEW_CANCEL|uncertain_slider"), "OK", "CANCELED")
+    assert(HasText("Preview canceled.") and not Button("Save"):IsEnabled())
+end
 
 do
     LoadAddon(true)
@@ -781,5 +961,10 @@ Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
 assert(WoWEditorWorkspace:IsVisible() and HasText("Model preview unavailable") and HasText("Entry  101"))
 assert(Button("Preview NPC"):IsEnabled() and not HasAtlas("spellbook-Page-Left-C60"))
+Click(Button("Preview NPC"))
+Reply(LastRequest("PREVIEW_START|101|0"), "OK", "legacy_preview|1|101|77|103.25|200.01|12.75|45.0")
+assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older server must still allow saving or canceling the initial preview.")
+Click(Button("Cancel"))
+Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, continuous catalog, model, placement, pending save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, continuous catalog, model, placement sliders, pending save and staged deletion in the mocked client")

@@ -4,4 +4,5 @@
 ## Version: 0.2.0
 
 WoWEditor.lua
+WoWEditorPlacementControls.lua
 WoWEditorWorkspace.lua

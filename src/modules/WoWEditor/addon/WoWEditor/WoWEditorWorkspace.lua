@@ -1,25 +1,24 @@
 local _, editor = ...
 
-local movementSteps = { "0.1", "0.5", "1", "5" }
-local rotationSteps = { "5", "15", "45" }
 local creatureTypes = {
     "Beast", "Dragonkin", "Demon", "Elemental", "Giant", "Undead", "Humanoid", "Critter",
     "Mechanical", "Unspecified", "Totem", "Non-combat Pet", "Gas Cloud", "Wild Pet", "Aberration",
 }
 local classifications = { [0] = "Normal", "Elite", "Rare Elite", "Obsolete", "Rare", "Trivial", "Minor" }
-local movementStep, rotationStep = 3, 2
 local maxSearchRows = 12
 local rowHeight = 31
 local visibleRows, prefetchRows = 11, 12
 local cachedRowsBehind, cachedRowsAhead = 120, 125
 local workspaceWidth, workspaceHeight = 812, 580
 local searchInterval = 0.25
+local placementInterval = 0.15
 local capabilities
 local view
 local busy = false
 local nextSearchAt = 0
 local catalog, catalogInFlight, catalogTimer, pendingAction
-local PumpCatalog
+local placementTimer, nextPlacementAt = nil, 0
+local PumpCatalog, PumpPlacement
 local selected, detail, preview, deleteStage
 local previewStartUnconfirmed = false
 local displays, nextDisplay, displayIndex = {}, 0, 0
@@ -279,17 +278,29 @@ local function AddModel(parent)
     end
 end
 
+local function SameOffsets(left, right)
+    return left and right and left[1] == right[1] and left[2] == right[2] and left[3] == right[3] and left[4] == right[4]
+end
+
+local function CanAdjustPlacement()
+    return (not busy or busy == "PREVIEW_SET") and preview and not preview.stale and not preview.saveUnconfirmed
+        and not preview.cancelUnconfirmed and not deleteStage and Supported("PREVIEW_SET")
+end
+
+local function CanSavePlacement()
+    return not busy and preview and not preview.stale and not preview.adjustment and not preview.cancelUnconfirmed
+        and SameOffsets(preview.desired, preview.confirmed) and not view.placementControls:IsEditing() and Supported("SPAWN_SAVE")
+end
+
 local function UpdateControls()
     local canPlace = not busy and not preview and not deleteStage
     local canBrowse = CanBrowse()
-    local canAdjust = not busy and preview and not preview.stale and not preview.saveUnconfirmed
-        and not preview.cancelUnconfirmed and not deleteStage
     view.search:SetEnabled(canBrowse)
     view.query:SetEnabled(canBrowse)
     if view.query.clearButton then
         view.query.clearButton:SetEnabled(canBrowse)
     end
-    view.connection:SetEnabled(not busy and not catalogInFlight and not deleteStage)
+    view.connection:SetEnabled(not busy and not deleteStage)
     for _, button in ipairs(view.rows) do
         button:SetEnabled(canBrowse)
     end
@@ -297,18 +308,12 @@ local function UpdateControls()
     view.displayNext:SetEnabled(canBrowse and detail and displayIndex < detail.displayCount
         and (displayIndex < #displays or nextDisplay ~= 0) or false)
     view.place:SetEnabled(canPlace and detail and Supported("PREVIEW_START") or false)
-    view.save:SetEnabled(not busy and preview and not preview.stale and not preview.adjustment
-        and not preview.cancelUnconfirmed and Supported("SPAWN_SAVE") or false)
+    view.save:SetEnabled(CanSavePlacement() or false)
     view.cancel:SetEnabled(not busy and preview and Supported("PREVIEW_CANCEL") or false)
     view.delete:SetEnabled(canBrowse and Supported("DELETE_STAGE") and Supported("DELETE_CONFIRM") or false)
     view.confirmDelete:SetEnabled(not busy and deleteStage ~= nil)
     view.closeDelete:SetEnabled(not busy)
-    view.moveStep:SetEnabled(canAdjust and not preview.adjustment and Supported("PREVIEW_ADJUST") or false)
-    view.turnStep:SetEnabled(canAdjust and not preview.adjustment and Supported("PREVIEW_ADJUST") or false)
-    for _, button in ipairs(view.arrows) do
-        button:SetEnabled(canAdjust and (not preview.adjustment or preview.adjustment == button.direction)
-            and Supported("PREVIEW_ADJUST") or false)
-    end
+    view.placementControls:Update(preview and preview.desired, CanAdjustPlacement() or false)
 end
 
 local function ClearDelete()
@@ -352,13 +357,28 @@ local function HandleError(operation, value, localMessage, moduleVersion)
                 Notice("Preview unconfirmed. Click Preview NPC again to recover the same request.")
                 return
             end
-        elseif operation == "PREVIEW_ADJUST" and preview then
-            if unconfirmed then
-                Notice("Adjustment unconfirmed. Use the same direction again to recover it.")
+        elseif operation == "PREVIEW_SET" and preview and preview.adjustment then
+            local change = preview.adjustment
+            if unconfirmed or code == "SEND_FAILED" or code == "RATE_LIMITED" or code == "BUSY" then
+                if change.retries == 0 then
+                    change.retries = 1
+                    nextPlacementAt = math.max(nextPlacementAt, GetTime() + 0.2)
+                    Notice("Waiting for placement confirmation...")
+                else
+                    preview.adjustmentBlocked = true
+                    Notice("Placement unconfirmed. Adjust a slider or use Reset Position to retry.")
+                end
                 return
             end
-            if code ~= "BUSY" and code ~= "RATE_LIMITED" then
+            if code == "NO_SAFE_POSITION" then
                 preview.adjustment = nil
+                if preview.confirmed and SameOffsets(preview.desired, change.offsets) then
+                    preview.desired = preview.confirmed
+                elseif not preview.confirmed and SameOffsets(preview.desired, change.offsets) then
+                    preview.adjustmentBlocked = true
+                end
+            else
+                preview.adjustmentBlocked = true
             end
         elseif operation == "SPAWN_SAVE" and preview and (unconfirmed or code == "DATABASE_ERROR") then
             preview.saveUnconfirmed = unconfirmed
@@ -402,7 +422,7 @@ local function Request(operation, args, progress, onSuccess)
             busy = false
             if result == "OK" then
                 if not onSuccess(value) then
-                    if operation == "PREVIEW_START" or operation == "PREVIEW_ADJUST" or operation == "SPAWN_SAVE"
+                    if operation == "PREVIEW_START" or operation == "PREVIEW_SET" or operation == "SPAWN_SAVE"
                         or operation == "DELETE_CONFIRM" then
                         HandleError(operation, "TIMEOUT", "The reply was invalid. Check the server before starting a new operation.")
                     else
@@ -412,11 +432,20 @@ local function Request(operation, args, progress, onSuccess)
             else
                 HandleError(operation, value, message, moduleVersion)
             end
+            if operation == "PREVIEW_SET" then
+                nextPlacementAt = math.max(nextPlacementAt, GetTime() + 0.075)
+            end
             UpdateControls()
+            PumpPlacement()
             PumpCatalog()
         end) then
             busy = false
-            Notice("Another editor request is still running.")
+            if operation == "PREVIEW_SET" then
+                HandleError(operation, "BUSY")
+                PumpPlacement()
+            else
+                Notice("Another editor request is still running.")
+            end
             UpdateControls()
         end
     end
@@ -677,7 +706,7 @@ PumpCatalog = function()
             elseif value == "RATE_LIMITED" and state.throttledOffset ~= offset then
                 state.throttledOffset = offset
                 nextSearchAt = math.max(nextSearchAt, GetTime() + 0.3)
-            else
+            elseif value ~= "CANCELED" then
                 state.error = "Unable to load creatures. Scroll or search to retry."
             end
             UpdateRows()
@@ -816,7 +845,7 @@ local function PickDisplay(index)
     end
 end
 
-local function ApplyPreview(value, expectedEntry, expectedToken, previousRevision)
+local function ReadPreview(value, expectedEntry, expectedToken, previousRevision)
     local fields = Fields(value, "|")
     if #fields ~= 8 then
         return
@@ -829,10 +858,7 @@ local function ApplyPreview(value, expectedEntry, expectedToken, previousRevisio
         or entry ~= expectedEntry or not display or not x or not y or not z or not degrees then
         return
     end
-    preview = { token = token, revision = revision, entry = entry }
-    previewStartUnconfirmed = false
-    Notice(("Preview  %0.2f, %0.2f, %0.2f   Facing  %0.1f°"):format(x, y, z, degrees))
-    return true
+    return token, revision, ("Preview  %0.2f, %0.2f, %0.2f   Facing  %0.1f°"):format(x, y, z, degrees)
 end
 
 local function StartPreview()
@@ -841,21 +867,96 @@ local function StartPreview()
     end
     local entry = selected
     Request("PREVIEW_START", { entry, displays[displayIndex] or 0 }, "Placing a preview in front of you...", function(value)
-        return ApplyPreview(value, entry)
+        local token, revision, position = ReadPreview(value, entry)
+        if not token then
+            return
+        end
+        local origin = { 0, 0, 0, 0 }
+        local acknowledged = revision == 1 or not Supported("PREVIEW_SET")
+        preview = {
+            token = token, revision = revision, entry = entry, desired = origin,
+            confirmed = acknowledged and origin or nil, adjustmentBlocked = not acknowledged,
+        }
+        previewStartUnconfirmed = false
+        if not Supported("PREVIEW_SET") then
+            Notice("Update the worldserver to use placement sliders.")
+        elseif not acknowledged then
+            Notice("Preview recovered. Adjust a slider or use Reset Position to confirm offsets.")
+        else
+            Notice(position)
+        end
+        return true
     end)
 end
 
-local function Adjust(direction)
+PumpPlacement = function()
     local current = preview
-    if not current or current.stale or current.saveUnconfirmed or current.cancelUnconfirmed
-        or (current.adjustment and current.adjustment ~= direction) then
+    if busy or not CanAdjustPlacement() or current.adjustmentBlocked
+        or (not current.adjustment and SameOffsets(current.desired, current.confirmed)) then
         return
     end
-    local step = (direction == "CW" or direction == "CCW") and rotationStep or movementStep
-    current.adjustment = direction
-    Request("PREVIEW_ADJUST", { current.token, current.revision, direction, step }, "Adjusting the preview...", function(value)
-        return ApplyPreview(value, current.entry, current.token, current.revision)
+
+    local now = GetTime()
+    if now < nextPlacementAt then
+        if not placementTimer then
+            placementTimer = true
+            C_Timer.After(nextPlacementAt - now, function()
+                placementTimer = nil
+                PumpPlacement()
+            end)
+        end
+        return
+    end
+
+    -- A retry must recover the original revision and offsets before newer input can be sent.
+    local change = current.adjustment or { revision = current.revision, offsets = current.desired, retries = 0 }
+    current.adjustment = change
+    local offsets = change.offsets
+    nextPlacementAt = now + placementInterval
+    Request("PREVIEW_SET", { current.token, change.revision, offsets[1], offsets[2], offsets[3], offsets[4] },
+        "Applying placement...", function(value)
+        local token, revision, position = ReadPreview(value, current.entry, current.token, change.revision)
+        if not token or current ~= preview then
+            return
+        end
+        current.revision, current.confirmed = revision, offsets
+        current.adjustment, current.adjustmentBlocked = nil, nil
+        Notice(position)
+        return true
     end)
+end
+
+local function SetPlacementOffsets(offsets)
+    if not CanAdjustPlacement() then
+        return
+    end
+    preview.desired = offsets
+    if preview.adjustmentBlocked then
+        preview.adjustmentBlocked = nil
+        if preview.adjustment then
+            preview.adjustment.retries = 0
+        end
+    end
+    UpdateControls()
+    PumpPlacement()
+end
+
+local function SetPlacementValue(index, value)
+    if not CanAdjustPlacement() then
+        return
+    end
+    local offsets = { unpack(preview.desired) }
+    offsets[index] = value
+    SetPlacementOffsets(offsets)
+end
+
+local function PlacementInteraction()
+    UpdateControls()
+    PumpPlacement()
+end
+
+local function ResetPlacement()
+    SetPlacementOffsets({ 0, 0, 0, 0 })
 end
 
 local function CancelPreview()
@@ -873,7 +974,7 @@ local function CancelPreview()
 end
 
 local function SaveSpawn()
-    if not preview or preview.stale or preview.adjustment or preview.cancelUnconfirmed then
+    if not CanSavePlacement() then
         return
     end
     Request("SPAWN_SAVE", { preview.token, preview.revision }, "Saving the spawn...", function(value)
@@ -954,9 +1055,10 @@ local function CreateWorkspace()
     right:SetSize(477, 465)
     Texture(right, "BACKGROUND", "QuestBG-Parchment", 0.79, 0.66, 0.47, 1)
 
-    view = { frame = frame, arrows = {}, rows = {} }
+    view = { frame = frame, rows = {} }
     view.connection = Button(frame, 684, -27, 108, "Connection", function()
         frame:Hide()
+        editor.AbandonCatalogRequest()
         editor.ShowConnection(true)
     end)
     view.notice = AddLabel(frame, "GameFontHighlight", 19, -534, "")
@@ -1054,27 +1156,8 @@ local function CreateWorkspace()
     view.cancel = Button(right, 236, -302, 83, "Cancel", CancelPreview)
     view.delete = Button(right, 332, -302, 128, "Delete Spawn", StageDelete)
 
-    AddLabel(right, "GameFontNormalSmall", 17, -342, "Movement is relative to your starting facing.", true)
-    view.moveStep = Button(right, 17, -363, 129, "Step  1 yd", function()
-        movementStep = movementStep % #movementSteps + 1
-        view.moveStep:SetText("Step  " .. movementSteps[movementStep] .. " yd")
-    end)
-    view.turnStep = Button(right, 17, -397, 129, "Turn  15°", function()
-        rotationStep = rotationStep % #rotationSteps + 1
-        view.turnStep:SetText("Turn  " .. rotationSteps[rotationStep] .. "°")
-    end)
-
-    local directions = {
-        { "Left", "LEFT" }, { "Forward", "FWD" }, { "Right", "RIGHT" }, { "Raise", "UP" },
-        { "Turn CCW", "CCW" }, { "Back", "BACK" }, { "Turn CW", "CW" }, { "Lower", "DOWN" },
-    }
-    for index, direction in ipairs(directions) do
-        local x = 153 + (index - 1) % 4 * 77
-        local y = index <= 4 and -363 or -397
-        view.arrows[index] = Button(right, x, y, 75, direction[1], function() Adjust(direction[2]) end)
-        view.arrows[index].direction = direction[2]
-    end
-    AddLabel(right, "GameFontNormalSmall", 17, -435, "The model above is separate from the preview in the world.", true)
+    view.placementControls = editor.CreatePlacementControls(right, SetPlacementValue, PlacementInteraction, ResetPlacement, Notice)
+    AddLabel(right, "GameFontNormalSmall", 156, -439, "Offsets use your starting position and facing.", true)
 
     local confirmation = CreateFrame("Frame", "WoWEditorDeleteConfirmation", frame, "ButtonFrameTemplate")
     confirmation:SetFrameStrata("FULLSCREEN_DIALOG")

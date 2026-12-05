@@ -38,8 +38,13 @@ void Update() { ++WorldCalls; }
 void Cleanup(Player&) { ++CleanupCalls; }
 CatalogReply Handle(Player&, std::string_view operation, std::string_view arguments)
 {
-    assert(operation == "PREVIEW_CANCEL" && arguments == "valid-token");
     ++PlacementCalls;
+    if (operation == "PREVIEW_SET")
+    {
+        assert(arguments == "valid-token|1|3|9|-1|25");
+        return { false, "PENDING" };
+    }
+    assert(operation == "PREVIEW_CANCEL" && arguments == "valid-token");
     return { true, "CANCELED" };
 }
 }
@@ -115,6 +120,9 @@ int main()
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|PREVIEW_CANCEL|valid-token", &sender);
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
+    std::string const placement = "Q|1|abcd1234|PREVIEW_SET|valid-token|1|3|9|-1|25";
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", placement, &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
 
     session.Security = SEC_GAMEMASTER;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
@@ -138,6 +146,8 @@ int main()
     PlayerScript::Script->OnLogout(&sender);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
     assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1|1,Wolf" && CatalogCalls == 3);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", placement, &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|PENDING" && PlacementCalls == 2);
     delete PlayerScript::Script;
     delete WorldScript::Script;
 }
