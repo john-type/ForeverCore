@@ -298,7 +298,12 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         void SaveToDB();
                                                             // overriden in Pet
         virtual void SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDifficulties);
+        // Prepares a new spawn without publishing it in ObjectMgr or submitting the transaction.
+        static constexpr std::string_view FixedDisplaySpawnStringId = "woweditor_fixed_display";
+        bool AppendNewSpawnToDB(CreatureData& data, uint32 displayId, WorldDatabaseTransaction const& transaction) const;
         static bool DeleteFromDB(ObjectGuid::LowType spawnId);
+        static void AppendSpawnDeletion(WorldDatabaseTransaction const& transaction, ObjectGuid::LowType spawnId);
+        static void RemoveSpawnFromWorld(uint32 mapId, ObjectGuid::LowType spawnId, CharacterDatabaseTransaction const& transaction, bool alwaysDeleteRespawn = false);
 
         bool CanHaveLoot() const { return !_staticFlags.HasFlag(CREATURE_STATIC_FLAG_NO_LOOT); }
         void SetCanHaveLoot(bool canHaveLoot) { _staticFlags.ApplyFlag(CREATURE_STATIC_FLAG_NO_LOOT, !canHaveLoot); }
@@ -582,6 +587,9 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         bool CanAlwaysSee(WorldObject const* obj) const override;
 
     private:
+        void PrepareSpawnData(CreatureData& data, uint32 mapId, std::vector<Difficulty> const& difficulties, uint32 displayId) const;
+        void AppendSpawnInsert(WorldDatabaseTransaction const& transaction, CreatureData const& data, uint32 mapId, std::string_view stringId) const;
+
         void ForcedDespawn(uint32 timeMSToDespawn = 0, Seconds forceRespawnTimer = 0s);
         bool CheckNoGrayAggroConfig(uint32 playerLevel, uint32 creatureLevel) const; // No aggro from gray creatures
 

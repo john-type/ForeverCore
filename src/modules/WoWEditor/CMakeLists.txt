@@ -4,6 +4,12 @@ if(NOT BUILD_WOW_EDITOR)
 endif()
 
 add_library(wow-editor STATIC
+  WoWEditorCatalog.cpp
+  WoWEditorCatalog.h
+  WoWEditorPersistence.cpp
+  WoWEditorPersistence.h
+  WoWEditorPlacement.cpp
+  WoWEditorPlacement.h
   WoWEditorProtocol.cpp
   WoWEditorProtocol.h
   WoWEditorScripts.cpp)

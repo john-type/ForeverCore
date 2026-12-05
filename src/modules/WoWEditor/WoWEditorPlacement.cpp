@@ -1,0 +1,735 @@
+#include "WoWEditorPlacement.h"
+#include "WoWEditorPersistence.h"
+#include "Config.h"
+#include "Creature.h"
+#include "CryptoRandom.h"
+#include "DB2Stores.h"
+#include "Map.h"
+#include "MapManager.h"
+#include "ObjectAccessor.h"
+#include "ObjectMgr.h"
+#include "PhasingHandler.h"
+#include "Player.h"
+#include "RBAC.h"
+#include "StringFormat.h"
+#include "TemporarySummon.h"
+#include "WorldSession.h"
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <chrono>
+#include <cmath>
+#include <deque>
+#include <memory>
+#include <numbers>
+#include <optional>
+#include <unordered_map>
+
+namespace WoWEditor::Placement
+{
+namespace
+{
+using Clock = std::chrono::steady_clock;
+using namespace std::chrono_literals;
+
+constexpr auto PreviewLifetime = 5min;
+constexpr auto DeleteLifetime = 30s;
+constexpr auto ReceiptLifetime = 2min;
+constexpr float PreviewDistance = 5.0f;
+constexpr float MaxEditorDistance = 30.0f;
+constexpr float MaxRaise = 10.0f;
+constexpr float Epsilon = 0.02f;
+constexpr float RadiansPerDegree = std::numbers::pi_v<float> / 180.0f;
+constexpr std::array MoveSteps{ 0.1f, 0.5f, 1.0f, 5.0f };
+constexpr std::array RotateSteps{ 5.0f, 15.0f, 45.0f };
+
+enum class Direction { Forward, Back, Left, Right, Up, Down, Clockwise, Counterclockwise };
+enum class MutationKind { Save, Delete };
+
+struct Location
+{
+    Position Point;
+    float Floor;
+};
+
+struct Context
+{
+    explicit Context(Player const& player) : MapId(player.GetMapId()), InstanceId(player.GetInstanceId()), Phase(player.GetPhaseShift()) { }
+
+    bool Matches(Player const& player) const
+    {
+        if (player.GetMapId() != MapId || player.GetInstanceId() != InstanceId)
+            return false;
+
+        PhaseShift const& current = player.GetPhaseShift();
+        return current.GetPersonalGuid() == Phase.GetPersonalGuid() &&
+            std::ranges::equal(current.GetPhases(), Phase.GetPhases(), [](auto const& left, auto const& right)
+            {
+                return left.Id == right.Id && left.Flags == right.Flags;
+            }) && std::ranges::equal(current.GetVisibleMapIds(), Phase.GetVisibleMapIds(), {},
+                [](auto const& ref) { return ref.first; }, [](auto const& ref) { return ref.first; });
+    }
+
+    uint32 MapId;
+    uint32 InstanceId;
+    PhaseShift Phase;
+};
+
+struct Adjustment
+{
+    uint32 PreviousRevision;
+    Direction Move;
+    uint32 Step;
+    Location Destination;
+    uint64 SubmittedOnTick;
+    std::optional<CatalogReply> Reply;
+};
+
+struct Preview
+{
+    std::string Token;
+    ObjectGuid Guid;
+    Context World;
+    uint32 Entry;
+    uint32 Display;
+    uint32 RequestedDisplay;
+    Location Current;
+    float ReferenceFacing;
+    Clock::time_point Expires;
+    uint32 Revision = 1;
+    std::optional<Adjustment> LastAdjustment;
+};
+
+struct DeleteTarget
+{
+    std::string Token;
+    ObjectGuid Guid;
+    Context World;
+    uint64 SpawnId;
+    uint32 Entry;
+    Position SpawnPoint;
+    std::string Label;
+    Clock::time_point Expires;
+};
+
+struct Receipt
+{
+    MutationKind Kind;
+    std::string Token;
+    uint32 Revision;
+    std::optional<CatalogReply> Reply;
+    Clock::time_point Expires;
+};
+
+struct Session
+{
+    std::optional<Preview> ActivePreview;
+    std::optional<DeleteTarget> PendingDelete;
+    std::deque<Receipt> Receipts;
+    std::string CanceledToken;
+    Clock::time_point CancelReceiptExpires;
+};
+
+// Addon chat dispatch and this service's update run on the world thread.
+std::unordered_map<ObjectGuid, Session> Sessions;
+uint64 UpdateTick = 0;
+
+CatalogReply Error(std::string_view code) { return { false, std::string(code) }; }
+
+std::string MakeToken()
+{
+    constexpr std::string_view Hex = "0123456789abcdef";
+    std::string token;
+    token.reserve(24);
+    for (uint8 byte : Trinity::Crypto::GetRandomBytes<12>())
+    {
+        token.push_back(Hex[byte >> 4]);
+        token.push_back(Hex[byte & 0x0F]);
+    }
+    return token;
+}
+
+bool ReadNumber(std::string_view text, uint32& value)
+{
+    if (text.empty())
+        return false;
+    auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    return error == std::errc{} && end == text.data() + text.size();
+}
+
+template <std::size_t Count>
+std::optional<std::array<std::string_view, Count>> Split(std::string_view text)
+{
+    std::array<std::string_view, Count> fields;
+    for (std::size_t index = 0; index < Count; ++index)
+    {
+        std::size_t const delimiter = text.find('|');
+        if ((delimiter == std::string_view::npos) != (index == Count - 1))
+            return std::nullopt;
+        fields[index] = text.substr(0, delimiter);
+        if (fields[index].empty())
+            return std::nullopt;
+        if (delimiter != std::string_view::npos)
+            text.remove_prefix(delimiter + 1);
+    }
+    return fields;
+}
+
+bool CanUseEditor(Player const& player)
+{
+    WorldSession* session = player.GetSession();
+    return session && session->GetSecurity() >= SEC_GAMEMASTER && session->HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD);
+}
+
+bool HasPermission(Player const& player, uint32 permission)
+{
+    WorldSession* session = player.GetSession();
+    return session && session->HasPermission(permission);
+}
+
+bool HasWorldContext(Player const& player)
+{
+    return player.IsInWorld() && player.IsAlive() && !player.IsBeingTeleported() && !player.IsInCombat() &&
+        !player.IsInFlight() && !player.GetTransport() && !player.GetVehicle() && Persistence::IsSupportedMap(*player.GetMap());
+}
+
+bool CanPreview(Player const& player)
+{
+    // The core's private owner visibility also admits other members of the owner's group.
+    return HasWorldContext(player) && !player.GetGroup() && HasPermission(player, rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
+}
+
+bool HasPersistablePhase(Player const& player)
+{
+    PhaseShift const& phase = player.GetPhaseShift();
+    return phase.GetPersonalGuid().IsEmpty() && phase.GetVisibleMapIds().empty() &&
+        std::ranges::all_of(phase.GetPhases(), [](PhaseShift::PhaseRef const& ref)
+        {
+            return ref.Id == DEFAULT_PHASE && !ref.IsPersonal();
+        });
+}
+
+bool IsValidLocation(Player const& player, Position const& pos)
+{
+    return MapManager::IsValidMapCoord(player.GetMapId(), pos) &&
+        player.GetExactDist(pos) <= MaxEditorDistance && player.GetMap()->IsGridLoaded(pos) &&
+        player.IsWithinLOS(pos.GetPositionX(), pos.GetPositionY(), pos.GetPositionZ() + 1.0f);
+}
+
+std::optional<Location> WithFloor(Player const& player, Position point, float offset = 0.0f)
+{
+    if (!MapManager::IsValidMapCoord(player.GetMapId(), point))
+        return std::nullopt;
+
+    float const floor = player.GetMapHeight(point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(), true, 6.0f);
+    if (!std::isfinite(floor) || floor <= INVALID_HEIGHT || std::abs(floor - point.GetPositionZ()) > 6.0f)
+        return std::nullopt;
+
+    point.Relocate(point.GetPositionX(), point.GetPositionY(), floor + offset, point.GetOrientation());
+    if (!IsValidLocation(player, point))
+        return std::nullopt;
+    return Location{ point, floor };
+}
+
+bool MatchesPosition(Position const& actual, Position const& expected)
+{
+    return actual.GetExactDistSq(expected) <= Epsilon * Epsilon &&
+        std::abs(std::remainder(actual.GetOrientation() - expected.GetOrientation(), 2.0f * std::numbers::pi_v<float>)) <= 0.005f;
+}
+
+TempSummon* FindPreview(Preview const& preview, ObjectGuid const& owner)
+{
+    Map* map = sMapMgr->FindMap(preview.World.MapId, preview.World.InstanceId);
+    Creature* creature = map ? map->GetCreature(preview.Guid) : nullptr;
+    return creature && creature->IsInWorld() && creature->GetPrivateObjectOwner() == owner ? creature->ToTempSummon() : nullptr;
+}
+
+void DestroyPreview(Session& session, ObjectGuid const& owner)
+{
+    if (!session.ActivePreview)
+        return;
+    if (TempSummon* summon = FindPreview(*session.ActivePreview, owner))
+        summon->UnSummon();
+    session.ActivePreview.reset();
+}
+
+CatalogReply PreviewReply(Preview const& preview)
+{
+    Position const& point = preview.Current.Point;
+    return { true, Trinity::StringFormat("{}|{}|{}|{}|{:.3f}|{:.3f}|{:.3f}|{:.2f}", preview.Token,
+        preview.Revision, preview.Entry, preview.Display, point.GetPositionX(), point.GetPositionY(), point.GetPositionZ(),
+        point.GetOrientation() / RadiansPerDegree) };
+}
+
+bool UsableModel(CreatureModel const& model)
+{
+    CreatureModelInfo const* info = sObjectMgr->GetCreatureModelInfo(model.CreatureDisplayID);
+    return model.CreatureDisplayID && info && !info->is_trigger && sCreatureDisplayInfoStore.LookupEntry(model.CreatureDisplayID);
+}
+
+TempSummon* CreateMarker(Player& player, Position const& pos, CreatureTemplate const& appearance, CreatureModel const& model)
+{
+    CreatureTemplate const* marker = sObjectMgr->GetCreatureTemplate(VISUAL_WAYPOINT);
+    if (!marker || !(marker->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER) || marker->ScriptID || marker->VehicleId || marker->npcflag ||
+        !marker->GossipMenuIds.empty() || (!marker->AIName.empty() && marker->AIName != "NullCreatureAI") ||
+        std::ranges::any_of(marker->spells, [](uint32 spell) { return spell != 0; }))
+        return nullptr;
+
+    CreatureAddon const* addon = sObjectMgr->GetCreatureTemplateAddon(VISUAL_WAYPOINT);
+    if (addon && (addon->PathId || addon->mount || !addon->auras.empty()))
+        return nullptr;
+
+    auto const starters = sObjectMgr->GetCreatureQuestRelations(VISUAL_WAYPOINT);
+    auto const enders = sObjectMgr->GetCreatureQuestInvolvedRelations(VISUAL_WAYPOINT);
+    if (starters.begin() != starters.end() || enders.begin() != enders.end())
+        return nullptr;
+
+    Map* map = player.GetMap();
+    // The waypoint template, not the selected NPC, supplies the runtime behavior.
+    auto summon = std::make_unique<TempSummon>(nullptr, &player, false);
+    if (!summon->Create(map->GenerateLowGuid<HighGuid::Creature>(), map, VISUAL_WAYPOINT, pos, nullptr, 0, true))
+        return nullptr;
+    if (summon->GetZoneScript())
+    {
+        summon->CleanupsBeforeDelete();
+        return nullptr;
+    }
+
+    PhasingHandler::InheritPhaseShift(summon.get(), &player);
+    summon->SetPrivateObjectOwner(player.GetGUID());
+    summon->SetHomePosition(pos);
+    summon->InitStats(nullptr, PreviewLifetime);
+    summon->SetTempSummonType(TEMPSUMMON_TIMED_DESPAWN);
+    summon->SetDefaultMovementType(IDLE_MOTION_TYPE);
+    summon->ReplaceAllNpcFlags(UNIT_NPC_FLAG_NONE);
+    summon->ReplaceAllNpcFlags2(UNIT_NPC_FLAG_2_NONE);
+    summon->SetReactState(REACT_PASSIVE);
+    summon->SetIsCombatDisallowed(true);
+    summon->SetImmuneToAll(true);
+    summon->SetUninteractible(true);
+    summon->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE);
+    summon->SetFloating(true);
+    summon->SetAppearanceVisibleToSummoner(appearance.Entry, model.CreatureDisplayID);
+    summon->SetDisplayId(model.CreatureDisplayID, true);
+    float const scale = appearance.scale * model.DisplayScale / summon->GetDisplayScale();
+    if (std::isfinite(scale) && scale > 0.0f)
+        summon->SetObjectScale(scale);
+
+    if (!map->AddToMap(summon->ToCreature()))
+    {
+        summon->CleanupsBeforeDelete();
+        return nullptr;
+    }
+    return summon.release();
+}
+
+CatalogReply Start(Player& player, Session& session, std::string_view arguments)
+{
+    auto const fields = Split<2>(arguments);
+    uint32 entry, display;
+    if (!fields || !ReadNumber((*fields)[0], entry) || !entry || !ReadNumber((*fields)[1], display))
+        return Error("BAD_REQUEST");
+
+    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+    if (!creature || entry == VISUAL_WAYPOINT || creature->VehicleId || (creature->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER))
+        return Error("INVALID_TEMPLATE");
+
+    auto const model = std::ranges::find_if(creature->Models, [display](CreatureModel const& value)
+    {
+        return (!display || value.CreatureDisplayID == display) && UsableModel(value);
+    });
+    if (model == creature->Models.end())
+        return Error("INVALID_DISPLAY");
+
+    if (session.ActivePreview)
+    {
+        Preview const& existing = *session.ActivePreview;
+        if (existing.Entry == entry && existing.RequestedDisplay == display)
+            return PreviewReply(existing);
+        return Error("PREVIEW_ACTIVE");
+    }
+
+    Position const front = player.GetFirstCollisionPosition(PreviewDistance, 0.0f);
+    auto const location = WithFloor(player, front);
+    if (!location || player.GetExactDist2d(location->Point) < 1.0f)
+        return Error("NO_SAFE_POSITION");
+
+    TempSummon* marker = CreateMarker(player, location->Point, *creature, *model);
+    if (!marker)
+        return Error("PREVIEW_FAILED");
+
+    session.ActivePreview = Preview{ MakeToken(), marker->GetGUID(), Context(player), entry,
+        model->CreatureDisplayID, display, *location, player.GetOrientation(), Clock::now() + PreviewLifetime, 1, {} };
+    return PreviewReply(*session.ActivePreview);
+}
+
+std::optional<Direction> ReadDirection(std::string_view value)
+{
+    static constexpr std::array names{ "FWD", "BACK", "LEFT", "RIGHT", "UP", "DOWN", "CW", "CCW" };
+    auto const found = std::ranges::find(names, value);
+    if (found == names.end())
+        return std::nullopt;
+    return static_cast<Direction>(found - names.begin());
+}
+
+bool IsRotation(Direction direction) { return direction == Direction::Clockwise || direction == Direction::Counterclockwise; }
+
+std::optional<Location> ApplyAdjustment(Player const& player, Preview const& preview, Direction direction, uint32 step)
+{
+    Location destination = preview.Current;
+    Position& point = destination.Point;
+    if (IsRotation(direction))
+    {
+        float const angle = RotateSteps[step - 1] * RadiansPerDegree;
+        point.SetOrientation(point.GetOrientation() + (direction == Direction::Clockwise ? -angle : angle));
+        return IsValidLocation(player, point) ? std::optional(destination) : std::nullopt;
+    }
+
+    float const amount = MoveSteps[step - 1];
+    if (direction == Direction::Up || direction == Direction::Down)
+    {
+        float const z = point.GetPositionZ() + (direction == Direction::Up ? amount : -amount);
+        if (z < destination.Floor - 0.001f || z > destination.Floor + MaxRaise)
+            return std::nullopt;
+        point.Relocate(point.GetPositionX(), point.GetPositionY(), std::max(z, destination.Floor), point.GetOrientation());
+        return IsValidLocation(player, point) ? std::optional(destination) : std::nullopt;
+    }
+
+    constexpr std::array AngleOffsets{ 0.0f, std::numbers::pi_v<float>,
+        std::numbers::pi_v<float> / 2.0f, -std::numbers::pi_v<float> / 2.0f };
+    float const angle = preview.ReferenceFacing + AngleOffsets[static_cast<std::size_t>(direction)];
+    return WithFloor(player, Position(point.GetPositionX() + amount * std::cos(angle),
+        point.GetPositionY() + amount * std::sin(angle), destination.Floor, point.GetOrientation()),
+        point.GetPositionZ() - destination.Floor);
+}
+
+CatalogReply Adjust(Player& player, Session& session, std::string_view arguments)
+{
+    auto const fields = Split<4>(arguments);
+    uint32 revision, step;
+    if (!fields || !ReadNumber((*fields)[1], revision) || !ReadNumber((*fields)[3], step))
+        return Error("BAD_REQUEST");
+    auto const direction = ReadDirection((*fields)[2]);
+    if (!direction || !step || step > (IsRotation(*direction) ? RotateSteps.size() : MoveSteps.size()))
+        return Error("BAD_REQUEST");
+
+    if (!session.ActivePreview || session.ActivePreview->Token != (*fields)[0])
+        return Error("STALE_PREVIEW");
+    Preview& preview = *session.ActivePreview;
+    if (preview.LastAdjustment)
+    {
+        Adjustment const& last = *preview.LastAdjustment;
+        if (last.PreviousRevision == revision && last.Move == *direction && last.Step == step)
+            return last.Reply.value_or(Error("PENDING"));
+        if (!last.Reply)
+            return Error("BUSY");
+    }
+    if (revision != preview.Revision)
+        return Error("STALE_REVISION");
+
+    TempSummon* marker = FindPreview(preview, player.GetGUID());
+    if (!marker)
+        return Error("PREVIEW_LOST");
+    auto const destination = ApplyAdjustment(player, preview, *direction, step);
+    if (!destination || !marker->IsWithinLOS(destination->Point.GetPositionX(), destination->Point.GetPositionY(),
+        destination->Point.GetPositionZ() + 1.0f))
+        return Error("NO_SAFE_POSITION");
+
+    preview.LastAdjustment = Adjustment{ revision, *direction, step, *destination, UpdateTick, {} };
+    marker->NearTeleportTo(destination->Point);
+    return Error("PENDING");
+}
+
+CatalogReply Cancel(Player& player, Session& session, std::string_view arguments)
+{
+    auto const fields = Split<1>(arguments);
+    if (!fields)
+        return Error("BAD_REQUEST");
+    if (!session.CanceledToken.empty() && session.CanceledToken == (*fields)[0])
+        return { true, "CANCELED" };
+    if (!session.ActivePreview || session.ActivePreview->Token != (*fields)[0])
+        return Error("STALE_PREVIEW");
+    session.CanceledToken = session.ActivePreview->Token;
+    session.CancelReceiptExpires = Clock::now() + ReceiptLifetime;
+    DestroyPreview(session, player.GetGUID());
+    return { true, "CANCELED" };
+}
+
+Receipt* FindReceipt(Session& session, MutationKind kind, std::string_view token, uint32 revision = 0)
+{
+    auto const found = std::ranges::find_if(session.Receipts, [&](Receipt const& receipt)
+    {
+        return receipt.Kind == kind && receipt.Token == token && receipt.Revision == revision;
+    });
+    return found == session.Receipts.end() ? nullptr : &*found;
+}
+
+bool MutationPending(Session const& session)
+{
+    return std::ranges::any_of(session.Receipts, [](Receipt const& receipt) { return !receipt.Reply; });
+}
+
+CatalogReply PersistenceReply(Persistence::Result const& result)
+{
+    switch (result.Outcome)
+    {
+        case Persistence::Status::Success:
+            return { true, std::to_string(result.SpawnId) };
+        case Persistence::Status::Invalid:
+            return Error("INVALID_CONTEXT");
+        case Persistence::Status::Busy:
+            return Error("BUSY");
+        case Persistence::Status::DatabaseError:
+            return Error("DATABASE_ERROR");
+        case Persistence::Status::SavedWithoutLiveSpawn:
+            return { false, Trinity::StringFormat("SAVED_WITHOUT_LIVE_SPAWN|{}", result.SpawnId) };
+        case Persistence::Status::DeletedWithCleanupError:
+            return { false, Trinity::StringFormat("DELETED_WITH_CLEANUP_ERROR|{}", result.SpawnId) };
+        case Persistence::Status::SaveUnconfirmed:
+            return { false, Trinity::StringFormat("SAVE_UNCONFIRMED|{}", result.SpawnId) };
+        case Persistence::Status::DeleteUnconfirmed:
+            return { false, Trinity::StringFormat("DELETE_UNCONFIRMED|{}", result.SpawnId) };
+    }
+    return Error("DATABASE_ERROR");
+}
+
+Persistence::Callback BeginMutation(Player const& player, Session& session, MutationKind kind, std::string token, uint32 revision = 0)
+{
+    constexpr std::size_t MaxReceipts = 8;
+    if (session.Receipts.size() == MaxReceipts)
+        session.Receipts.pop_front();
+    session.Receipts.push_back({ kind, token, revision, {}, {} });
+
+    return [owner = player.GetGUID(), kind, token = std::move(token), revision](Persistence::Result result)
+    {
+        auto const found = Sessions.find(owner);
+        if (found == Sessions.end())
+            return;
+        Session& session = found->second;
+        if (Receipt* receipt = FindReceipt(session, kind, token, revision))
+        {
+            receipt->Reply = PersistenceReply(result);
+            receipt->Expires = Clock::now() + ReceiptLifetime;
+        }
+        if (kind == MutationKind::Save && (result.Outcome == Persistence::Status::Success ||
+            result.Outcome == Persistence::Status::SavedWithoutLiveSpawn || result.Outcome == Persistence::Status::SaveUnconfirmed) &&
+            session.ActivePreview && session.ActivePreview->Token == token)
+            DestroyPreview(session, owner);
+    };
+}
+
+CatalogReply Save(Player& player, Session& session, std::string_view arguments)
+{
+    auto const fields = Split<2>(arguments);
+    uint32 revision;
+    if (!fields || !ReadNumber((*fields)[1], revision))
+        return Error("BAD_REQUEST");
+    std::string_view const token = (*fields)[0];
+    if (Receipt const* receipt = FindReceipt(session, MutationKind::Save, token, revision))
+        return receipt->Reply.value_or(Error("PENDING"));
+    if (!CanPreview(player))
+        return Error("INVALID_CONTEXT");
+    if (!HasPersistablePhase(player))
+        return Error("PHASE_UNSUPPORTED");
+    if (MutationPending(session))
+        return Error("BUSY");
+    if (!session.ActivePreview || session.ActivePreview->Token != token)
+        return Error("STALE_PREVIEW");
+    Preview const& preview = *session.ActivePreview;
+    if (preview.Revision != revision)
+        return Error("STALE_REVISION");
+    if (preview.LastAdjustment && !preview.LastAdjustment->Reply)
+        return Error("BUSY");
+
+    TempSummon* marker = FindPreview(preview, player.GetGUID());
+    if (!marker || !MatchesPosition(*marker, preview.Current.Point))
+        return Error("PREVIEW_LOST");
+    if (!IsValidLocation(player, preview.Current.Point))
+        return Error("NO_SAFE_POSITION");
+
+    uint32 const entry = preview.Entry;
+    uint32 const display = preview.RequestedDisplay;
+    Position const position = preview.Current.Point;
+    Persistence::Save(entry, display, *player.GetMap(), position,
+        BeginMutation(player, session, MutationKind::Save, std::string(token), revision));
+    return FindReceipt(session, MutationKind::Save, token, revision)->Reply.value_or(Error("PENDING"));
+}
+
+bool IsEditableSelection(Player const& player, Creature const& creature)
+{
+    return creature.IsInWorld() && creature.GetMap() == player.GetMap() && player.InSamePhase(&creature) &&
+        player.GetExactDist(creature) <= MaxEditorDistance && Persistence::CanDeleteSpawn(creature);
+}
+
+CatalogReply StageDelete(Player& player, Session& session, std::string_view arguments)
+{
+    if (!arguments.empty())
+        return Error("BAD_REQUEST");
+    if (MutationPending(session))
+        return Error("BUSY");
+
+    Unit* selected = player.GetSelectedUnit();
+    Creature* creature = selected ? selected->ToCreature() : nullptr;
+    if (!creature || creature->IsPet() || creature->IsTotem() || creature->ToTempSummon() || !creature->GetSpawnId())
+        return Error("SELECT_PERSISTENT_CREATURE");
+    CreatureData const* data = creature->GetCreatureData();
+    if (!data || !IsEditableSelection(player, *creature))
+        return Error("DELETE_NOT_ALLOWED");
+
+    if (!session.PendingDelete || session.PendingDelete->Guid != creature->GetGUID() ||
+        !MatchesPosition(session.PendingDelete->SpawnPoint, data->spawnPoint))
+        session.PendingDelete = DeleteTarget{ MakeToken(), creature->GetGUID(), Context(player), creature->GetSpawnId(),
+            creature->GetEntry(), data->spawnPoint, ClipField(creature->GetNameForLocaleIdx(player.GetSession()->GetSessionDbLocaleIndex()), 96),
+            Clock::now() + DeleteLifetime };
+
+    DeleteTarget const& target = *session.PendingDelete;
+    return { true, Trinity::StringFormat("{}|{}|{}|{}|{:.3f}|{:.3f}|{:.3f}|{}", target.Token, target.SpawnId,
+        target.Entry, target.World.MapId, target.SpawnPoint.GetPositionX(), target.SpawnPoint.GetPositionY(),
+        target.SpawnPoint.GetPositionZ(), target.Label) };
+}
+
+CatalogReply ConfirmDelete(Player& player, Session& session, std::string_view arguments)
+{
+    auto const fields = Split<1>(arguments);
+    if (!fields)
+        return Error("BAD_REQUEST");
+    std::string_view const token = (*fields)[0];
+    if (Receipt const* receipt = FindReceipt(session, MutationKind::Delete, token))
+        return receipt->Reply.value_or(Error("PENDING"));
+    if (!HasWorldContext(player))
+        return Error("INVALID_CONTEXT");
+    if (MutationPending(session))
+        return Error("BUSY");
+    if (!session.PendingDelete || session.PendingDelete->Token != token)
+        return Error("STALE_DELETE");
+
+    DeleteTarget target = std::move(*session.PendingDelete);
+    session.PendingDelete.reset();
+    Creature* creature = player.GetMap()->GetCreature(target.Guid);
+    CreatureData const* data = creature ? creature->GetCreatureData() : nullptr;
+    if (!data || player.GetSelectedUnit() != creature || creature->GetSpawnId() != target.SpawnId || creature->GetEntry() != target.Entry ||
+        data->mapId != target.World.MapId || !MatchesPosition(data->spawnPoint, target.SpawnPoint) ||
+        !IsEditableSelection(player, *creature))
+        return Error("STALE_DELETE");
+
+    Persistence::Delete(target.SpawnId, BeginMutation(player, session, MutationKind::Delete, target.Token));
+    return FindReceipt(session, MutationKind::Delete, token)->Reply.value_or(Error("PENDING"));
+}
+
+void Expire(Player const& player, Session& session, Clock::time_point now)
+{
+    if (session.ActivePreview && (session.ActivePreview->Expires <= now || !CanPreview(player) ||
+        !session.ActivePreview->World.Matches(player)))
+        DestroyPreview(session, player.GetGUID());
+    if (session.PendingDelete && (session.PendingDelete->Expires <= now || !HasWorldContext(player) ||
+        player.GetTarget() != session.PendingDelete->Guid || !HasPermission(player, rbac::RBAC_PERM_COMMAND_NPC_DELETE) ||
+        !session.PendingDelete->World.Matches(player)))
+        session.PendingDelete.reset();
+    std::erase_if(session.Receipts, [now](Receipt const& receipt) { return receipt.Reply && receipt.Expires <= now; });
+    if (session.CancelReceiptExpires <= now)
+        session.CanceledToken.clear();
+}
+
+void VerifyAdjustment(Player const& player, Session& session)
+{
+    if (!session.ActivePreview)
+        return;
+
+    Preview& preview = *session.ActivePreview;
+    TempSummon* marker = FindPreview(preview, player.GetGUID());
+    if (!marker)
+    {
+        session.ActivePreview.reset();
+        return;
+    }
+    if (!preview.LastAdjustment || preview.LastAdjustment->Reply || UpdateTick <= preview.LastAdjustment->SubmittedOnTick + 1)
+        return;
+
+    Adjustment& adjustment = *preview.LastAdjustment;
+    if (!MatchesPosition(*marker, adjustment.Destination.Point))
+    {
+        if (MatchesPosition(*marker, preview.Current.Point))
+            adjustment.Reply = Error("NO_SAFE_POSITION");
+        else
+            DestroyPreview(session, player.GetGUID());
+        return;
+    }
+
+    preview.Current = adjustment.Destination;
+    ++preview.Revision;
+    marker->SetHomePosition(preview.Current.Point);
+    adjustment.Reply = PreviewReply(preview);
+}
+}
+
+CatalogReply Handle(Player& player, std::string_view operation, std::string_view arguments)
+{
+    if (!CanUseEditor(player))
+        return Error("FORBIDDEN");
+    Session& session = Sessions[player.GetGUID()];
+    Expire(player, session, Clock::now());
+
+    if (operation == "PREVIEW_CANCEL")
+    {
+        if (MutationPending(session))
+            return Error("BUSY");
+        return Cancel(player, session, arguments);
+    }
+    if (operation == "DELETE_STAGE" || operation == "DELETE_CONFIRM")
+    {
+        if (!HasPermission(player, rbac::RBAC_PERM_COMMAND_NPC_DELETE))
+            return Error("FORBIDDEN");
+        if (operation == "DELETE_STAGE" && !HasWorldContext(player))
+            return Error("INVALID_CONTEXT");
+        return operation == "DELETE_STAGE" ? StageDelete(player, session, arguments) : ConfirmDelete(player, session, arguments);
+    }
+    if (!HasPermission(player, rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP))
+        return Error("FORBIDDEN");
+    if (operation == "SPAWN_SAVE")
+        return Save(player, session, arguments);
+    if (!CanPreview(player))
+        return Error("INVALID_CONTEXT");
+    if (MutationPending(session))
+        return Error("BUSY");
+    if (operation == "PREVIEW_START")
+        return Start(player, session, arguments);
+    if (operation == "PREVIEW_ADJUST")
+        return Adjust(player, session, arguments);
+    return Error("UNKNOWN_OPERATION");
+}
+
+void Cleanup(Player& player)
+{
+    auto const found = Sessions.find(player.GetGUID());
+    if (found == Sessions.end())
+        return;
+    DestroyPreview(found->second, player.GetGUID());
+    found->second.PendingDelete.reset();
+    // Keep submitted mutations and their receipts until disconnect or receipt expiry.
+}
+
+void Update()
+{
+    ++UpdateTick;
+    auto const now = Clock::now();
+    bool const enabled = sConfigMgr->GetBoolDefault("WoWEditor.Enable", false, true);
+    for (auto it = Sessions.begin(); it != Sessions.end();)
+    {
+        Session& session = it->second;
+        Player* player = enabled ? ObjectAccessor::FindConnectedPlayer(it->first) : nullptr;
+        if (!player || !CanUseEditor(*player))
+        {
+            DestroyPreview(session, it->first);
+            it = Sessions.erase(it);
+            continue;
+        }
+
+        Expire(*player, session, now);
+        VerifyAdjustment(*player, session);
+        if (!session.ActivePreview && !session.PendingDelete && session.Receipts.empty() && session.CanceledToken.empty())
+            it = Sessions.erase(it);
+        else
+            ++it;
+    }
+}
+}

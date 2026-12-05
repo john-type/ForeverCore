@@ -1,6 +1,7 @@
 ## Interface: 16001
 ## Title: WoW Editor
-## Notes: Connection diagnostics for the ForeverCore world editor.
-## Version: 0.1.0
+## Notes: Browse NPCs and place creature spawns on an authorized ForeverCore server.
+## Version: 0.2.0
 
 WoWEditor.lua
+WoWEditorWorkspace.lua

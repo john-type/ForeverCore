@@ -65,6 +65,12 @@ class TC_GAME_API TempSummon : public Creature
         void ModifyTimer(Milliseconds mod) { m_timer += mod; m_lifetime += mod; }
         Optional<uint32> GetCreatureIdVisibleToSummoner() const { return m_creatureIdVisibleToSummoner; }
         Optional<uint32> GetDisplayIdVisibleToSummoner() const { return m_displayIdVisibleToSummoner; }
+        // Set before map insertion so the initial update uses the owner-specific appearance.
+        void SetAppearanceVisibleToSummoner(uint32 creatureId, uint32 displayId)
+        {
+            m_creatureIdVisibleToSummoner = creatureId;
+            m_displayIdVisibleToSummoner = displayId;
+        }
         bool CanFollowOwner() const { return m_canFollowOwner; }
         void SetCanFollowOwner(bool can) { m_canFollowOwner = can; }
 

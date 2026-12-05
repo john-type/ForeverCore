@@ -1,13 +1,20 @@
 #include "WoWEditorProtocol.h"
 #include <algorithm>
+#include <array>
 
 namespace WoWEditor
 {
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.1.0";
-constexpr std::size_t MaxRequestLength = 64;
+constexpr std::string_view ModuleVersion = "0.2.0";
+constexpr std::size_t MaxControlRequestLength = 64;
+constexpr std::size_t MaxEditorRequestLength = 240;
+constexpr std::array<std::string_view, 3> CatalogOperations = { "NPC_SEARCH", "NPC_DETAIL", "NPC_DISPLAYS" };
+constexpr std::array<std::string_view, 6> PlacementOperations =
+{
+    "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_CANCEL", "SPAWN_SAVE", "DELETE_STAGE", "DELETE_CONFIRM"
+};
 
 bool IsRequestId(std::string_view id)
 {
@@ -16,6 +23,70 @@ bool IsRequestId(std::string_view id)
         return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
     });
 }
+
+bool NeedsEscaping(unsigned char c)
+{
+    return c < 32 || c == 127 || c == '%' || c == '|' || c == ',';
+}
+
+void AppendEscapedByte(std::string& escaped, unsigned char c)
+{
+    constexpr std::string_view hex = "0123456789ABCDEF";
+    if (NeedsEscaping(c))
+    {
+        escaped.push_back('%');
+        escaped.push_back(hex[c >> 4]);
+        escaped.push_back(hex[c & 15]);
+    }
+    else
+        escaped.push_back(static_cast<char>(c));
+}
+
+std::size_t Utf8Width(std::string_view field)
+{
+    unsigned char const first = field.front();
+    if (first < 0x80)
+        return 1;
+    if (first < 0xC2 || first > 0xF4)
+        return 0;
+
+    std::size_t width = 2;
+    if (first >= 0xF0)
+        width = 4;
+    else if (first >= 0xE0)
+        width = 3;
+
+    if (field.size() < width)
+        return 0;
+    unsigned char const second = field[1];
+    if ((first == 0xE0 && second < 0xA0) || (first == 0xED && second >= 0xA0) ||
+        (first == 0xF0 && second < 0x90) || (first == 0xF4 && second >= 0x90))
+        return 0;
+    for (unsigned char c : field.substr(1, width - 1))
+        if ((c & 0xC0) != 0x80)
+            return 0;
+    return width;
+}
+
+int ReadHex(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    return -1;
+}
+}
+
+Route GetRoute(std::string_view operation)
+{
+    if (std::ranges::find(CatalogOperations, operation) != CatalogOperations.end())
+        return Route::Catalog;
+    if (std::ranges::find(PlacementOperations, operation) != PlacementOperations.end())
+        return Route::Placement;
+    return Route::Control;
 }
 
 std::optional<Request> ParseRequest(std::string_view payload)
@@ -24,8 +95,8 @@ std::optional<Request> ParseRequest(std::string_view payload)
     if (!payload.starts_with(requestPrefix))
         return std::nullopt;
 
-    bool const tooLong = payload.size() > MaxRequestLength;
-    std::string_view fields = payload.substr(requestPrefix.size(), MaxRequestLength - requestPrefix.size());
+    bool const tooLong = payload.size() > MaxEditorRequestLength;
+    std::string_view fields = payload.substr(requestPrefix.size(), MaxEditorRequestLength - requestPrefix.size());
     std::size_t const versionEnd = fields.find('|');
     if (versionEnd == std::string_view::npos)
         return std::nullopt;
@@ -44,14 +115,22 @@ std::optional<Request> ParseRequest(std::string_view payload)
         !std::ranges::all_of(version, [](char c) { return c >= '0' && c <= '9'; }))
         return Request{ id, {}, "BAD_REQUEST" };
 
-    std::string_view const operation = fields.substr(idEnd + 1);
+    fields.remove_prefix(idEnd + 1);
+    std::size_t const operationEnd = fields.find('|');
+    std::string_view const operation = fields.substr(0, operationEnd);
     if (operation.empty() || !std::ranges::all_of(operation, [](char c) { return (c >= 'A' && c <= 'Z') || c == '_'; }))
+        return Request{ id, {}, "BAD_REQUEST" };
+
+    Route const route = GetRoute(operation);
+    bool const hasArguments = operationEnd != std::string_view::npos;
+    bool const needsArguments = route != Route::Control && operation != "DELETE_STAGE";
+    if (hasArguments != needsArguments || (route == Route::Control && payload.size() > MaxControlRequestLength))
         return Request{ id, {}, "BAD_REQUEST" };
 
     if (version != ProtocolVersion)
         return Request{ id, {}, "VERSION_MISMATCH" };
 
-    return Request{ id, operation, {} };
+    return Request{ id, operation, {}, hasArguments ? fields.substr(operationEnd + 1) : std::string_view{} };
 }
 
 Reply GetReply(Request const& request, bool enabled, bool authorized)
@@ -69,15 +148,83 @@ Reply GetReply(Request const& request, bool enabled, bool authorized)
         return { true, "PONG" };
     if (request.Operation == "GET_CAPABILITIES")
         return { true, "HELLO,PING,GET_CAPABILITIES" };
+    if (request.Operation == "GET_EDITOR_CAPABILITIES")
+        return { true, "NPC_SEARCH,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM" };
 
     return { false, "UNKNOWN_OPERATION" };
 }
 
 std::string FormatReply(Request const& request, Reply const& reply)
 {
+    Reply const bounded = reply.Value.size() <= PayloadBudget ? reply : Reply{ false, "RESPONSE_TOO_LARGE" };
     std::string text = "R|";
     text.append(ProtocolVersion).append("|").append(request.Id);
-    text.append(reply.Ok ? "|OK|" : "|ERR|").append(ModuleVersion).append("|").append(reply.Value);
+    text.append(bounded.Ok ? "|OK|" : "|ERR|").append(ModuleVersion).append("|").append(bounded.Value);
     return text;
+}
+
+std::string EscapeField(std::string_view field)
+{
+    std::string escaped;
+    escaped.reserve(field.size());
+    for (unsigned char c : field)
+        AppendEscapedByte(escaped, c);
+    return escaped;
+}
+
+std::optional<std::string> UnescapeField(std::string_view field)
+{
+    std::string decoded;
+    decoded.reserve(field.size());
+    while (!field.empty())
+    {
+        if (field.front() != '%')
+        {
+            if (NeedsEscaping(field.front()))
+                return std::nullopt;
+            decoded.push_back(field.front());
+            field.remove_prefix(1);
+            continue;
+        }
+
+        if (field.size() < 3)
+            return std::nullopt;
+        int const high = ReadHex(field[1]);
+        int const low = ReadHex(field[2]);
+        if (high < 0 || low < 0)
+            return std::nullopt;
+        decoded.push_back(static_cast<char>(high * 16 + low));
+        field.remove_prefix(3);
+    }
+    return decoded;
+}
+
+std::string ClipField(std::string_view field, std::size_t encodedLimit)
+{
+    constexpr std::string_view ellipsis = "...";
+    std::string escaped;
+    escaped.reserve(std::min(encodedLimit, field.size()));
+    std::size_t safeEnd = 0;
+    while (!field.empty())
+    {
+        std::size_t const width = Utf8Width(field);
+        std::string_view const character = width ? field.substr(0, width) : "?";
+        std::size_t const encodedWidth = NeedsEscaping(character.front()) ? 3 : character.size();
+        if (encodedWidth > encodedLimit - escaped.size())
+        {
+            if (encodedLimit < ellipsis.size())
+                return {};
+            escaped.resize(safeEnd);
+            escaped.append(ellipsis);
+            return escaped;
+        }
+
+        for (unsigned char c : character)
+            AppendEscapedByte(escaped, c);
+        if (encodedLimit - escaped.size() >= ellipsis.size())
+            safeEnd = escaped.size();
+        field.remove_prefix(std::max<std::size_t>(1, width));
+    }
+    return escaped;
 }
 }

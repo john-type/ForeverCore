@@ -1,8 +1,41 @@
-# WoWEditor Phase 2 proposal
+# WoWEditor Phase 2
 
-Build a creature placement tool inside WoW Forever. The working session is **find a creature → choose its appearance → preview in the world → adjust → save or cancel**. **Delete Spawn** is a separate action on a targeted persistent creature. The plan is based on `john-type/ForeverCore` branch `woweditor` at `33698ac` and the published Forever client UI source. The layout follows the written brief. The reference image was unavailable in the workspace.
+WoWEditor 0.2.0 adds the **Creatures** workspace to protocol 1. The working session is **find a creature → choose its appearance → preview in the world → adjust → save or cancel**. **Delete Spawn** is a separate action on a targeted persistent creature. The movable window fits smaller UI viewports and uses the native tab and parchment assets where available. The design is based on `john-type/ForeverCore` branch `woweditor` at `33698ac` and the published Forever client UI source.
 
-## Window and workflow
+## Build, install and open
+
+Update the `woweditor` checkout and rebuild the worldserver with `BUILD_WOW_EDITOR=ON`. Keep the running realm's `worldserver.conf.d/woweditor.conf` with `WoWEditor.Enable = 1` and copy the whole updated `WoWEditor` addon directory into `_forever_/Interface/AddOns/`. Both Lua files in the new TOC are needed. Phase 2 uses the existing spawn schema and waypoint marker data. Deploy the rebuilt worldserver to a test realm before running the placement and database checks below. [Windows and Linux build steps](WoWEditor.md#download-and-build-the-module)
+
+Log in alone on an ordinary outdoor map with a GM account. Run `/woweditor` or `/we` and click **Test Connection**. The Phase 1 diagnostic checks authorization first and the new workspace opens when the server advertises the catalog. The **Connection** control gives access to diagnostics again. A Phase 1 server can still run the original handshake. The client opens the full workspace only after it receives the new capabilities.
+
+## Placement and deletion in a test realm
+
+1. Search by creature name or exact entry ID. Browse with Previous and Next and select a result. Check the template entry, name and display selector. Drag the 3D model and try wheel zoom. Compare small, humanoid and large models, switch quickly between entries, and try a template missing a usable model.
+2. Select a display or choose **Template default**. An explicitly chosen display is saved on that individual spawn. Template default uses a representative model for the preview and lets the normal template choose the permanent appearance.
+3. Click **Preview**. Confirm that the creature appears a few yards ahead. Move, raise, lower and turn it with the two step selectors. Check the readout as you move it. Test a slope, an obstruction and a nearby cell boundary. Verify that it is inert and that a second player cannot interact with it. Test Cancel, logout and map change in separate placements.
+4. Save a preview. Record the returned spawn ID, then restart and verify the creature's position, facing and explicit display. Repeating the same Save request should not create a second row. Test a second spawn of the same template so you have two known test spawns.
+5. Target one of those spawns and choose **Delete Spawn**. Review the name, entry, spawn ID and coordinates before confirming. Try changing target before confirmation. After a confirmed deletion and restart, verify that the other spawn remains and that the template still appears in search.
+6. Repeat **Test Connection** on a regular account and expect **Forbidden**. On the GM account, verify normal chat and an existing GM command. Work through a few consecutive placements at your normal UI scale to check the panel's footprint.
+
+## Limits and recovery
+
+- World preview uses a short directional placement. The server bounds changes to the area near the player, requires loaded terrain and line of sight, and checks the actual relocation before acknowledging movement. The preview expires after five minutes. Placement requires a solo player out of combat on an outdoor world map because the core's private summon visibility also admits group members. Save requires an ordinary unphased context. Transport, vehicle, active combat and instance workflows are outside this release.
+- World preview depends on the existing inert `VISUAL_WAYPOINT` template. The editor checks it for behaviors and attachments before using it as a stand-in. It fails closed if customized test data no longer makes that marker suitable. The UI model viewer has separate graceful fallbacks.
+- Deletion is for simple, individually targeted persistent spawns. The editor rejects protected or dependent spawns such as encounter-managed, phased, event, pool, formation and linked respawn records. Start with spawns created in your test realm. Quests, loot, template edits and bulk operations are outside the scope of this UI.
+- Save and Delete report an ID when a durable result or an uncertain write can be tied to a spawn. If the result is unconfirmed, check that ID on the test server before starting another placement. A saved row with failed live registration can be recovered by reloading the world from the verified database. A deleted world row with failed respawn cleanup needs a check of the character database. The two database transactions have separate outcomes.
+- Ground targeting remains a separate client experiment. The in-front preview and directional controls are the placement workflow in this version.
+
+## Automated testing
+
+Run `bash src/modules/WoWEditor/tests/run.sh` from the checkout with Bash, a C++20 compiler and a Lua interpreter. The suite exercises the existing handshake, protocol and authorization, the actual catalog against fixture data, and both addon views using mocked client APIs. `SANITIZE=1` enables AddressSanitizer and UndefinedBehaviorSanitizer on a compatible compiler.
+
+A full Linux x86-64 worldserver build with static scripts and `BUILD_WOW_EDITOR=ON` compiled and linked. The resulting executable ran `worldserver --version`. The smoke suite passed with Lua 5.1.5, including its sanitizer run.
+
+A separate disposable MariaDB 11.8 fixture used the repository's schema and the actual persistence SQL. It verified default and explicit display rows, exact unsigned 64-bit spawn IDs and position readback, rejection of stale positions and protected associations, and deletion of just one of two spawns of the same template. The live async world and database callbacks, Forever client rendering, marker compatibility with your data, and persistence across your realm restart remain acceptance checks on your setup.
+
+## Design and source references
+
+### Window and workflow
 
 Make the editor a movable, two-pane window with a **Creatures** tab. Use an original layout with the weight and spacing of a Classic spellbook or merchant panel. Keep the red-and-gold action buttons close to the world preview controls and leave room around the window to see the terrain.
 
@@ -29,7 +62,7 @@ Separate addon message handling, catalog and selection state, model rendering, a
 - Keep the optional C++ module as the entry point. Add catalog, placement session, persistence and protocol responsibilities inside the module. Keep mutation state in one world-thread context. The current addon-message handlers run in the world session update. If a future spell hook runs in a map context, pass copies of the destination and session identity back to the editor's world context. A world-owned completion queue also lets Save or Delete finish safely if the GM disconnects while a database transaction is pending. [Opcode dispatch](../src/server/game/Server/Protocol/Opcodes.cpp) · [World hooks](../src/server/game/Scripting/ScriptMgr.h)
 - Extend protocol 1 additively. Preserve the existing shapes of `HELLO`, `PING` and `GET_CAPABILITIES`. A new editor capability request advertises supported features. A Phase 1 server can return its existing `UNKNOWN_OPERATION` and the addon can show which controls are available. Proposed operations are `NPC_SEARCH`, `NPC_DETAIL`, `NPC_DISPLAYS`, `PREVIEW_START`, `PREVIEW_ADJUST`, `PREVIEW_CANCEL`, `SPAWN_SAVE`, `DELETE_STAGE` and `DELETE_CONFIRM`. [Phase 1 protocol](../src/modules/WoWEditor/WoWEditorProtocol.cpp)
 - Use a conservative 240-byte budget per reply including framing, plus a small row cap. Escape field and row delimiters and render names literally in the UI. Clip oversized display text at valid UTF-8 boundaries with an ellipsis. Search uses the last returned entry as the cursor. The client keeps previous cursors and resets them when the query changes. Return a next cursor only when another match exists. Validate the frame, field count, byte sizes and numeric bounds. Keep persistent spawn IDs as decimal strings in Lua because the server uses 64-bit IDs. Request IDs correlate replies. A server-issued preview or confirmation token identifies a logical mutation. [Core addon transport](../src/server/game/Handlers/ChatHandler.cpp) · [GUID types](../src/server/game/Entities/Object/ObjectGuid.h)
-- Retain the enable switch, authenticated GM check, NPC-add permission, registered prefix and self-whisper checks. Check them on every request. Require `RBAC_PERM_COMMAND_NPC_DELETE` for deletion. Rate-limit catalog and placement requests, reject expired tokens or stale revisions, and keep one pending mutation per preview or spawn. Return accepted coordinates and actionable errors. Log relevant action, spawn ID and outcome. [Phase 1 hook](../src/modules/WoWEditor/WoWEditorScripts.cpp) · [Core RBAC](../src/server/game/Accounts/RBAC.h)
+- Retain the enable switch, authenticated GM check, NPC-add permission, registered prefix and self-whisper checks. Check them on every request. Preview actions also use the stock NPC temporary spawn permission, and deletion requires `RBAC_PERM_COMMAND_NPC_DELETE`. Rate-limit searches and placement requests, reject expired tokens or stale revisions, and keep one pending mutation per preview or spawn. Return accepted coordinates and actionable errors. [Phase 1 hook](../src/modules/WoWEditor/WoWEditorScripts.cpp) · [Core RBAC](../src/server/game/Accounts/RBAC.h)
 
 ## Temporary world placement and movement
 

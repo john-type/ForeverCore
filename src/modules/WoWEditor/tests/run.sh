@@ -37,8 +37,18 @@ echo "Passed: protocol operations, responses, and message bounds"
 "$test_build/protocol-stress"
 echo "Passed: 60,000 deterministic parser inputs"
 
+# Compile the actual catalog against stand-ins for template, locale and DB2 stores.
+mkdir "$test_build/catalog"
+for header in CreatureData DB2Stores ObjectMgr Player Util WorldSession; do
+    printf '#include "CatalogMocks.h"\n' > "$test_build/catalog/$header.h"
+done
+"$cxx" "${flags[@]}" -I "$test_build/catalog" -I "$tests_dir" "$protocol" \
+    "$module_dir/WoWEditorCatalog.cpp" "$tests_dir/CatalogSmoke.cpp" -o "$test_build/catalog-smoke"
+"$test_build/catalog-smoke"
+echo "Passed: template and display searches, localization, pagination, and encoded byte budgets"
+
 # Compile the module's actual addon hook against stand-ins for server types.
-for header in ChatPackets Common Config Log Player RBAC ScriptMgr WorldSession; do
+for header in ChatPackets Common Config Define Log Player RBAC ScriptMgr WorldSession; do
     printf '#include "CoreMocks.h"\n' > "$test_build/$header.h"
 done
 "$cxx" "${flags[@]}" -I "$test_build" -I "$tests_dir" "$protocol" \
@@ -48,3 +58,4 @@ echo "Passed: mocked server hook filters, authorization, and responses"
 
 "$cxx" "${flags[@]}" "$protocol" "$tests_dir/ProtocolBridge.cpp" -o "$test_build/protocol-bridge"
 "$lua" "$tests_dir/AddonSmoke.lua" "$module_dir/addon/WoWEditor/WoWEditor.lua" "$test_build/protocol-bridge"
+"$lua" "$tests_dir/Phase2AddonSmoke.lua" "$module_dir/addon/WoWEditor"

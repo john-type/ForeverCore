@@ -523,7 +523,9 @@ bool Creature::InitEntry(uint32 entry, CreatureData const* data /*= nullptr*/)
     }
 
     CreatureModel model = *ObjectMgr::ChooseDisplayId(creatureInfo, data);
-    CreatureModelInfo const* minfo = sObjectMgr->GetCreatureModelRandomGender(&model, creatureInfo);
+    CreatureModelInfo const* minfo = data && data->display && data->StringId == FixedDisplaySpawnStringId
+        ? sObjectMgr->GetCreatureModelInfo(model.CreatureDisplayID)
+        : sObjectMgr->GetCreatureModelRandomGender(&model, creatureInfo);
     if (!minfo)                                             // Cancel load if no model defined
     {
         TC_LOG_ERROR("sql.sql", "Creature (Entry: {}) has invalid model {} defined in table `creature_template_model`, can't load.", entry, model.CreatureDisplayID);
@@ -1515,17 +1517,48 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
     CreatureData& data = sObjectMgr->NewOrExistCreatureData(m_spawnId);
 
     uint32 displayId = GetNativeDisplayId();
+    // Template models use the template's regular selection unless this spawn has a fixed display.
+    if (data.StringId != FixedDisplaySpawnStringId)
+        for (CreatureModel const& model : GetCreatureTemplate()->Models)
+            if (displayId && displayId == model.CreatureDisplayID)
+                displayId = 0;
+
+    ASSERT(!data.spawnId || data.spawnId == m_spawnId);
+    data.spawnId = m_spawnId;
+    PrepareSpawnData(data, mapid, spawnDifficulties, displayId);
+
+    WorldDatabaseTransaction trans = WorldDatabase.BeginTransaction();
+    WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_CREATURE);
+    stmt->setUInt64(0, m_spawnId);
+    trans->Append(stmt);
+    AppendSpawnInsert(trans, data, mapid, GetStringId(StringIdType::Spawn));
+    WorldDatabase.CommitTransaction(trans);
+}
+
+bool Creature::AppendNewSpawnToDB(CreatureData& data, uint32 displayId, WorldDatabaseTransaction const& transaction) const
+{
+    if (m_spawnId || IsInWorld() || IsSummon() || IsPet() || IsVehicle() || GetTransport() || !data.spawnId
+        || (displayId && (!GetCreatureTemplate()->GetModelWithDisplayId(displayId) || !sObjectMgr->GetCreatureModelInfo(displayId))))
+        return false;
+
+    if (displayId)
+        data.StringId = FixedDisplaySpawnStringId;
+    else
+        data.StringId.clear();
+    PrepareSpawnData(data, GetMapId(), { GetMap()->GetDifficultyID() }, displayId);
+    AppendSpawnInsert(transaction, data, GetMapId(), data.StringId);
+    return true;
+}
+
+void Creature::PrepareSpawnData(CreatureData& data, uint32 mapId, std::vector<Difficulty> const& difficulties, uint32 displayId) const
+{
     uint64 spawnNpcFlags = (uint64(GetNpcFlags2()) << 32) | GetNpcFlags();
     Optional<uint64> npcflag;
     Optional<uint32> unitFlags;
     Optional<uint32> unitFlags2;
     Optional<uint32> unitFlags3;
 
-    // check if it's a custom model and if not, use 0 for displayId
     CreatureTemplate const* cinfo = GetCreatureTemplate();
-    for (CreatureModel const& model : cinfo->Models)
-        if (displayId && displayId == model.CreatureDisplayID)
-            displayId = 0;
 
     if (spawnNpcFlags != cinfo->npcflag)
         npcflag = spawnNpcFlags;
@@ -1539,9 +1572,6 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
     if (m_unitData->Flags3 != cinfo->unit_flags3)
         unitFlags3 = m_unitData->Flags3;
 
-    if (!data.spawnId)
-        data.spawnId = m_spawnId;
-    ASSERT(data.spawnId == m_spawnId);
     data.id = GetEntry();
     if (displayId)
         data.display.emplace(displayId, DEFAULT_PLAYER_DISPLAY_SCALE, 1.0f);
@@ -1555,7 +1585,7 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
     }
     else
     {
-        data.mapId = mapid;
+        data.mapId = mapId;
         data.spawnPoint.Relocate(GetTransOffsetX(), GetTransOffsetY(), GetTransOffsetZ(), GetTransOffsetO());
     }
     data.spawntimesecs = m_respawnDelay;
@@ -1568,7 +1598,7 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
     // prevent add data integrity problems
     data.movementType = !m_wanderDistance && GetDefaultMovementType() == RANDOM_MOTION_TYPE
         ? IDLE_MOTION_TYPE : GetDefaultMovementType();
-    data.spawnDifficulties = spawnDifficulties;
+    data.spawnDifficulties = difficulties;
     data.npcflag = npcflag;
     data.unit_flags = unitFlags;
     data.unit_flags2 = unitFlags2;
@@ -1578,20 +1608,16 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
 
     data.phaseId = GetDBPhase() > 0 ? GetDBPhase() : data.phaseId;
     data.phaseGroup = GetDBPhase() < 0 ? -GetDBPhase() : data.phaseGroup;
+}
 
-    // update in DB
-    WorldDatabaseTransaction trans = WorldDatabase.BeginTransaction();
-
-    WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_CREATURE);
-    stmt->setUInt64(0, m_spawnId);
-    trans->Append(stmt);
-
+void Creature::AppendSpawnInsert(WorldDatabaseTransaction const& transaction, CreatureData const& data, uint32 mapId, std::string_view stringId) const
+{
     uint8 index = 0;
 
-    stmt = WorldDatabase.GetPreparedStatement(WORLD_INS_CREATURE);
-    stmt->setUInt64(index++, m_spawnId);
+    WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_INS_CREATURE);
+    stmt->setUInt64(index++, data.spawnId);
     stmt->setUInt32(index++, GetEntry());
-    stmt->setUInt16(index++, uint16(mapid));
+    stmt->setUInt16(index++, uint16(mapId));
     stmt->setString(index++, [&data]() -> std::string
     {
         std::ostringstream os;
@@ -1610,7 +1636,7 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
     stmt->setUInt32(index++, data.phaseId);
     stmt->setUInt32(index++, data.phaseGroup);
     stmt->setInt32(index++, data.terrainSwapMap);
-    stmt->setUInt32(index++, displayId);
+    stmt->setUInt32(index++, data.display ? data.display->CreatureDisplayID : 0);
     stmt->setUInt8(index++, GetCurrentEquipmentId());
     stmt->setFloat(index++, GetPositionX());
     stmt->setFloat(index++, GetPositionY());
@@ -1621,35 +1647,33 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
     stmt->setUInt32(index++, 0);
     stmt->setUInt32(index++, uint32(GetHealthPct()));
     stmt->setUInt8(index++, uint8(GetDefaultMovementType()));
-    if (npcflag.has_value())
-        stmt->setUInt64(index++, *npcflag);
+    if (data.npcflag.has_value())
+        stmt->setUInt64(index++, *data.npcflag);
     else
         stmt->setNull(index++);
 
-    if (unitFlags.has_value())
-        stmt->setUInt32(index++, *unitFlags);
+    if (data.unit_flags.has_value())
+        stmt->setUInt32(index++, *data.unit_flags);
     else
         stmt->setNull(index++);
 
-    if (unitFlags2.has_value())
-        stmt->setUInt32(index++, *unitFlags2);
+    if (data.unit_flags2.has_value())
+        stmt->setUInt32(index++, *data.unit_flags2);
     else
         stmt->setNull(index++);
 
-    if (unitFlags3.has_value())
-        stmt->setUInt32(index++, *unitFlags3);
+    if (data.unit_flags3.has_value())
+        stmt->setUInt32(index++, *data.unit_flags3);
     else
         stmt->setNull(index++);
 
     stmt->setString(index++, sObjectMgr->GetScriptName(data.scriptId));
-    if (std::string_view stringId = GetStringId(StringIdType::Spawn); !stringId.empty())
+    if (!stringId.empty())
         stmt->setString(index++, stringId);
     else
         stmt->setNull(index++);
 
-    trans->Append(stmt);
-
-    WorldDatabase.CommitTransaction(trans);
+    transaction->Append(stmt);
 }
 
 void Creature::SelectLevel()
@@ -2134,28 +2158,30 @@ bool Creature::hasInvolvedQuest(uint32 quest_id) const
         return false;
 
     CharacterDatabaseTransaction charTrans = CharacterDatabase.BeginTransaction();
-
-    sMapMgr->DoForAllMapsWithMapId(data->mapId,
-        [spawnId, charTrans](Map* map) -> void
-        {
-            // despawn all active creatures, and remove their respawns
-            std::vector<Creature*> toUnload;
-            for (auto const& pair : Trinity::Containers::MapEqualRange(map->GetCreatureBySpawnIdStore(), spawnId))
-                toUnload.push_back(pair.second);
-            for (Creature* creature : toUnload)
-                map->AddObjectToRemoveList(creature);
-            map->RemoveRespawnTime(SPAWN_TYPE_CREATURE, spawnId, charTrans);
-        }
-    );
-
-    // delete data from memory ...
-    sObjectMgr->DeleteCreatureData(spawnId);
-
+    RemoveSpawnFromWorld(data->mapId, spawnId, charTrans);
     CharacterDatabase.CommitTransaction(charTrans);
 
     WorldDatabaseTransaction trans = WorldDatabase.BeginTransaction();
+    AppendSpawnDeletion(trans, spawnId);
+    WorldDatabase.CommitTransaction(trans);
+    return true;
+}
 
-    // ... and the database
+/*static*/ void Creature::RemoveSpawnFromWorld(uint32 mapId, ObjectGuid::LowType spawnId, CharacterDatabaseTransaction const& transaction, bool alwaysDeleteRespawn)
+{
+    sMapMgr->DoForAllMapsWithMapId(mapId,
+        [spawnId, &transaction, alwaysDeleteRespawn](Map* map)
+        {
+            map->DespawnAll(SPAWN_TYPE_CREATURE, spawnId);
+            map->RemoveRespawnTime(SPAWN_TYPE_CREATURE, spawnId, transaction, alwaysDeleteRespawn);
+        }
+    );
+
+    sObjectMgr->DeleteCreatureData(spawnId);
+}
+
+/*static*/ void Creature::AppendSpawnDeletion(WorldDatabaseTransaction const& trans, ObjectGuid::LowType spawnId)
+{
     WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_CREATURE);
     stmt->setUInt64(0, spawnId);
     trans->Append(stmt);
@@ -2196,10 +2222,6 @@ bool Creature::hasInvolvedQuest(uint32 quest_id) const
     stmt->setUInt64(0, spawnId);
     stmt->setUInt32(1, LINKED_RESPAWN_GO_TO_CREATURE);
     trans->Append(stmt);
-
-    WorldDatabase.CommitTransaction(trans);
-
-    return true;
 }
 
 bool Creature::IsInvisibleDueToDespawn(WorldObject const* seer) const

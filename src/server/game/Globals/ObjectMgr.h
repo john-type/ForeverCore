@@ -1508,6 +1508,7 @@ class TC_GAME_API ObjectMgr
             return &itr->second;
         }
         CreatureData& NewOrExistCreatureData(ObjectGuid::LowType spawnId);
+        bool AddCreatureData(CreatureData data);
         void DeleteCreatureData(ObjectGuid::LowType spawnId);
         ObjectGuid GetLinkedRespawnGuid(ObjectGuid spawnId) const
         {

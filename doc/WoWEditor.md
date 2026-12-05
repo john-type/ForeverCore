@@ -94,4 +94,4 @@ Set `CXX` or `LUA` to select a particular executable. On a toolchain with Addres
 
 ## Phase 2
 
-The proposed creature browser and placement workflow is described in [WoWEditor Phase 2](WoWEditor-Phase2.md).
+The creature browser, model viewer, placement workflow, and live test checklist are in [WoWEditor Phase 2](WoWEditor-Phase2.md).

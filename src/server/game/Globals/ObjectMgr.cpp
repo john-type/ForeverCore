@@ -8983,6 +8983,11 @@ CreatureData& ObjectMgr::NewOrExistCreatureData(ObjectGuid::LowType spawnId)
     return _creatureDataStore[spawnId];
 }
 
+bool ObjectMgr::AddCreatureData(CreatureData data)
+{
+    return _creatureDataStore.try_emplace(data.spawnId, std::move(data)).second;
+}
+
 void ObjectMgr::DeleteCreatureData(ObjectGuid::LowType spawnId)
 {
     // remove mapid*cellid -> guid_set map

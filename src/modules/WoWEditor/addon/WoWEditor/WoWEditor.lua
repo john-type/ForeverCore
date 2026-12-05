@@ -1,8 +1,9 @@
-local addonName = ...
+local addonName, editor = ...
 local prefix = "WoWEditor"
 local protocolVersion = "1"
 local timeoutSeconds = 5
 local maxLogLines = 7
+local pendingRetries = 8
 
 local activeRequest
 local prefixRegistered = false
@@ -124,55 +125,111 @@ local function GetSelfWhisperNames()
 end
 
 local function FinishTest(module, authorization, message)
-    activeRequest = nil
     testButton:Enable()
     SetStatus(module, authorization)
     Log(message)
+end
+
+local function FinishRequest(request, result, detail, version, message)
+    activeRequest = nil
+    request.onReply(result, detail, version, message)
+end
+
+local function SendActiveRequest(request)
+    request.attempt = request.attempt + 1
+    local attempt = request.attempt
+    local result = C_ChatInfo.SendAddonMessage(prefix, request.payload, "WHISPER", request.target)
+    if activeRequest ~= request or request.attempt ~= attempt then
+        return
+    end
+    if result ~= Enum.SendAddonMessageResult.Success then
+        local message = sendErrors[result] or "Addon message could not be sent (code " .. tostring(result) .. ")."
+        FinishRequest(request, "LOCAL", "SEND_FAILED", nil, message)
+        return
+    end
+
+    C_Timer.After(timeoutSeconds, function()
+        if activeRequest == request and request.attempt == attempt then
+            FinishRequest(request, "LOCAL", "TIMEOUT", nil, "No server reply within " .. timeoutSeconds .. " seconds.")
+        end
+    end)
+end
+
+local function StartRequest(operation, arguments, onReply, onSend)
+    if activeRequest then
+        return false
+    end
+    if not prefixRegistered then
+        local result = RegisterPrefix()
+        if not prefixRegistered then
+            onReply("LOCAL", "CLIENT_UNAVAILABLE", nil, "Addon prefix registration failed (code " .. tostring(result) .. ").")
+            return true
+        end
+    end
+
+    local target, senderNames = GetSelfWhisperNames()
+    if not target then
+        onReply("LOCAL", "CLIENT_UNAVAILABLE", nil, "Character name unavailable. Try again after entering the world.")
+        return true
+    end
+
+    requestNumber = (requestNumber + 1) % 4294967296
+    local id = ("%08x"):format(requestNumber)
+    local payload = table.concat({ "Q", protocolVersion, id, operation }, "|")
+    if arguments then
+        payload = payload .. "|" .. table.concat(arguments, "|")
+    end
+    if #payload > 240 then
+        onReply("LOCAL", "BAD_MESSAGE", nil, "The request is too long.")
+        return true
+    end
+
+    local request = {
+        id = id,
+        operation = operation,
+        target = target,
+        senderNames = senderNames,
+        payload = payload,
+        attempt = 0,
+        retries = 0,
+        onReply = onReply,
+    }
+    activeRequest = request
+    if onSend then
+        onSend(id)
+    end
+    SendActiveRequest(request)
+    return true
 end
 
 local function TestConnection()
     if activeRequest then
         return
     end
-
-    if not prefixRegistered then
-        local result = RegisterPrefix()
-        if not prefixRegistered then
-            SetStatus("Client unavailable", "Unknown")
-            Log("Addon prefix registration failed (code " .. tostring(result) .. ").")
-            return
+    StartRequest("HELLO", nil, function(result, detail, moduleVersion, message)
+        if result == "LOCAL" then
+            local moduleStatusText = detail == "TIMEOUT" and "Unconfirmed"
+                or detail == "CLIENT_UNAVAILABLE" and "Client unavailable" or "Send failed"
+            FinishTest(moduleStatusText, "Unknown", message)
+        elseif result == "OK" then
+            FinishTest("Available (" .. moduleVersion .. ")", "Authorized", "HELLO acknowledged (protocol " .. protocolVersion .. ").")
+            if editor and editor.CheckCapabilities then
+                editor.CheckCapabilities()
+            end
+        elseif detail == "FORBIDDEN" then
+            FinishTest("Available (" .. moduleVersion .. ")", "Forbidden", responseErrors[detail])
+        elseif detail == "DISABLED" then
+            FinishTest("Disabled (" .. moduleVersion .. ")", "Unknown", responseErrors[detail])
+        else
+            FinishTest("Responded (" .. moduleVersion .. ")", "Unknown", responseErrors[detail])
         end
-    end
-
-    local target, senderNames = GetSelfWhisperNames()
-    if not target then
-        SetStatus("Client unavailable", "Unknown")
-        Log("Character name unavailable. Try again after entering the world.")
-        return
-    end
-
-    requestNumber = (requestNumber + 1) % 4294967296
-    local request = { id = ("%08x"):format(requestNumber), senderNames = senderNames }
-    activeRequest = request
-    testButton:Disable()
-    SetStatus("Waiting for reply", "Unknown")
-    Log("Checking connection (" .. request.id .. ").")
-
-    local payload = table.concat({ "Q", protocolVersion, request.id, "HELLO" }, "|")
-    local result = C_ChatInfo.SendAddonMessage(prefix, payload, "WHISPER", target)
-    if activeRequest ~= request then
-        return
-    end
-    if result ~= Enum.SendAddonMessageResult.Success then
-        local message = sendErrors[result] or "Addon message could not be sent (code " .. tostring(result) .. ")."
-        FinishTest("Send failed", "Unknown", message)
-        return
-    end
-
-    C_Timer.After(timeoutSeconds, function()
-        if activeRequest == request then
-            FinishTest("Unconfirmed", "Unknown", "No server reply within " .. timeoutSeconds .. " seconds.")
+    end, function(id)
+        if editor and editor.ResetCapabilities then
+            editor.ResetCapabilities()
         end
+        testButton:Disable()
+        SetStatus("Waiting for reply", "Unknown")
+        Log("Checking connection (" .. id .. ").")
     end)
 end
 
@@ -195,20 +252,33 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
         return
     end
 
-    local version, id, result, moduleVersion, detail = payload:match("^R|(%d+)|([0-9a-f]+)|([A-Z]+)|(%d+%.%d+%.%d+)|([A-Z_]+)$")
+    local version, id, result, moduleVersion, detail = payload:match("^R|(%d+)|([0-9a-f]+)|([A-Z]+)|(%d+%.%d+%.%d+)|(.*)$")
     if version ~= protocolVersion or id ~= request.id then
         return
     end
-
-    if result == "OK" and detail == "HELLO" then
-        FinishTest("Available (" .. moduleVersion .. ")", "Authorized", "HELLO acknowledged (protocol " .. protocolVersion .. ").")
-    elseif result == "ERR" and responseErrors[detail] then
-        if detail == "FORBIDDEN" then
-            FinishTest("Available (" .. moduleVersion .. ")", "Forbidden", responseErrors[detail])
-        elseif detail == "DISABLED" then
-            FinishTest("Disabled (" .. moduleVersion .. ")", "Unknown", responseErrors[detail])
-        else
-            FinishTest("Responded (" .. moduleVersion .. ")", "Unknown", responseErrors[detail])
+    if request.retryScheduled and result == "ERR" and detail == "PENDING" then
+        return
+    end
+    if request.operation == "HELLO" then
+        if (result == "OK" and detail == "HELLO") or (result == "ERR" and responseErrors[detail]) then
+            FinishRequest(request, result, detail, moduleVersion)
+        end
+    elseif result == "ERR" and detail == "PENDING" and request.retries < pendingRetries then
+        request.retries = request.retries + 1
+        request.attempt = request.attempt + 1
+        request.retryScheduled = true
+        C_Timer.After(0.5, function()
+            if activeRequest == request then
+                request.retryScheduled = nil
+                SendActiveRequest(request)
+            end
+        end)
+    elseif result == "OK" or result == "ERR" then
+        local errorCode, spawnID = detail:match("^([A-Z_]+)|(%d+)$")
+        if result == "OK" or detail:match("^[A-Z_]+$") or (spawnID and (
+            errorCode == "SAVED_WITHOUT_LIVE_SPAWN" or errorCode == "DELETED_WITH_CLEANUP_ERROR"
+            or errorCode == "SAVE_UNCONFIRMED" or errorCode == "DELETE_UNCONFIRMED")) then
+            FinishRequest(request, result, detail, moduleVersion)
         end
     end
 end
@@ -229,5 +299,23 @@ end)
 SLASH_WOWEDITOR1 = "/woweditor"
 SLASH_WOWEDITOR2 = "/we"
 SlashCmdList.WOWEDITOR = function()
+    if editor and editor.ToggleWorkspace and editor.ToggleWorkspace() then
+        return
+    end
     frame:SetShown(not frame:IsShown())
+end
+
+if editor then
+    editor.Request = StartRequest
+    editor.Log = Log
+    editor.ShowConnection = function(shown) frame:SetShown(shown) end
+    editor.IsConnectionShown = function() return frame:IsShown() end
+    editor.ShowDisabled = function(moduleVersion)
+        FinishTest("Disabled (" .. moduleVersion .. ")", "Unknown", responseErrors.DISABLED)
+        frame:Show()
+    end
+    editor.ShowForbidden = function(moduleVersion)
+        FinishTest("Available (" .. moduleVersion .. ")", "Forbidden", responseErrors.FORBIDDEN)
+        frame:Show()
+    end
 end

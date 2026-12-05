@@ -1,11 +1,52 @@
 #include "CoreMocks.h"
+#include "WoWEditorProtocol.h"
 
 void AddSC_wow_editor();
+
+namespace
+{
+unsigned CatalogCalls = 0;
+unsigned PlacementCalls = 0;
+unsigned CleanupCalls = 0;
+unsigned WorldCalls = 0;
+}
+
+namespace WoWEditor::Catalog
+{
+void Initialize() { ++WorldCalls; }
+CatalogReply Handle(Player&, std::string_view operation, std::string_view arguments)
+{
+    assert(operation == "NPC_SEARCH" && arguments == "0|Wolf");
+    ++CatalogCalls;
+    return { true, "0|1,Wolf" };
+}
+}
+
+namespace WoWEditor::Placement
+{
+void Update() { ++WorldCalls; }
+void Cleanup(Player&) { ++CleanupCalls; }
+CatalogReply Handle(Player&, std::string_view operation, std::string_view arguments)
+{
+    assert(operation == "PREVIEW_CANCEL" && arguments == "valid-token");
+    ++PlacementCalls;
+    return { true, "CANCELED" };
+}
+}
+
+namespace WoWEditor::Persistence
+{
+void Update() { ++WorldCalls; }
+}
 
 int main()
 {
     AddSC_wow_editor();
     assert(PlayerScript::Script);
+    assert(WorldScript::Script);
+    WorldScript::Script->OnWorldInitialized();
+    WorldScript::Script->OnBeforeMapsUpdate(0);
+    assert(WorldCalls == 3);
 
     WorldSession session;
     Player sender{ &session };
@@ -27,26 +68,44 @@ int main()
 
     session.IsRegistered = true;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.1.0|HELLO" && session.PermissionChecks == 1);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|HELLO" && session.PermissionChecks == 1);
 
     session.Security = 0;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.1.0|FORBIDDEN" && session.PermissionChecks == 1);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && session.PermissionChecks == 1);
 
     session.Security = SEC_GAMEMASTER;
     session.CanAddNpc = false;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.1.0|FORBIDDEN" && session.PermissionChecks == 2);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && session.PermissionChecks == 2);
 
     ConfigState.Enabled = false;
     session.CanAddNpc = true;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.1.0|DISABLED" && session.PermissionChecks == 2);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|DISABLED" && session.PermissionChecks == 2);
 
     ConfigState.Enabled = true;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|HELLO|NOT_ALLOWED", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.1.0|BAD_REQUEST" && session.PermissionChecks == 3);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|BAD_REQUEST" && session.PermissionChecks == 3);
     assert(session.Sent == 5);
 
+    session.Security = 0;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|PREVIEW_CANCEL|valid-token", &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
+
+    session.Security = SEC_GAMEMASTER;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1,Wolf" && CatalogCalls == 1);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 1);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|PREVIEW_CANCEL|valid-token", &sender);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|CANCELED" && PlacementCalls == 1);
+
+    PlayerScript::Script->OnMapChanged(&sender);
+    PlayerScript::Script->OnLogout(&sender);
+    assert(CleanupCalls == 2);
     delete PlayerScript::Script;
+    delete WorldScript::Script;
 }

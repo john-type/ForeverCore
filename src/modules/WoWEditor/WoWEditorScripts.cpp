@@ -1,3 +1,6 @@
+#include "WoWEditorCatalog.h"
+#include "WoWEditorPersistence.h"
+#include "WoWEditorPlacement.h"
 #include "WoWEditorProtocol.h"
 #include "ChatPackets.h"
 #include "Common.h"
@@ -7,6 +10,8 @@
 #include "RBAC.h"
 #include "ScriptMgr.h"
 #include "WorldSession.h"
+#include <chrono>
+#include <unordered_map>
 
 namespace
 {
@@ -30,14 +35,79 @@ public:
 
         bool const enabled = sConfigMgr->GetBoolDefault("WoWEditor.Enable", false, true);
         bool const authorized = enabled && session->GetSecurity() >= SEC_GAMEMASTER && session->HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD);
-        WoWEditor::Reply const reply = WoWEditor::GetReply(*request, enabled, authorized);
-        std::string const response = WoWEditor::FormatReply(*request, reply);
+        WoWEditor::CatalogReply const reply = Dispatch(*player, *session, *request, enabled, authorized);
+        std::string const response = WoWEditor::FormatReply(*request, { reply.Ok, reply.Value });
 
-        TC_LOG_DEBUG("scripts.woweditor", "WoWEditor request {} reply: {}", request->Id, reply.Value);
+        TC_LOG_DEBUG("scripts.woweditor", "WoWEditor request {} operation {} status {}", request->Id, request->Operation,
+            reply.Ok ? "OK" : std::string_view(reply.Value).substr(0, reply.Value.find('|')));
 
         WorldPackets::Chat::Chat packet;
         packet.Initialize(CHAT_MSG_WHISPER, LANG_ADDON, player, player, response, 0, "", DEFAULT_LOCALE, WoWEditor::Prefix);
         session->SendPacket(packet.Write());
+    }
+
+    void OnLogout(Player* player) override
+    {
+        _limits.erase(player->GetSession()->GetAccountId());
+        WoWEditor::Placement::Cleanup(*player);
+    }
+
+    void OnMapChanged(Player* player) override
+    {
+        WoWEditor::Placement::Cleanup(*player);
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    struct Limits
+    {
+        Clock::time_point NextSearch;
+        Clock::time_point NextPlacement;
+    };
+
+    WoWEditor::CatalogReply Dispatch(Player& player, WorldSession& session, WoWEditor::Request const& request, bool enabled, bool authorized)
+    {
+        WoWEditor::Route const route = WoWEditor::GetRoute(request.Operation);
+        if (route == WoWEditor::Route::Control || !enabled || !authorized || !request.Error.empty())
+        {
+            WoWEditor::Reply const reply = WoWEditor::GetReply(request, enabled, authorized);
+            return { reply.Ok, std::string(reply.Value) };
+        }
+
+        if (request.Operation == "NPC_SEARCH" || route == WoWEditor::Route::Placement)
+        {
+            Limits& limits = _limits[session.GetAccountId()];
+            bool const search = route == WoWEditor::Route::Catalog;
+            Clock::time_point& next = search ? limits.NextSearch : limits.NextPlacement;
+            Clock::time_point const now = Clock::now();
+            if (now < next && request.Operation != "PREVIEW_CANCEL")
+                return { false, "RATE_LIMITED" };
+            next = now + (search ? std::chrono::milliseconds(200) : std::chrono::milliseconds(60));
+        }
+
+        if (route == WoWEditor::Route::Catalog)
+            return WoWEditor::Catalog::Handle(player, request.Operation, request.Arguments);
+        return WoWEditor::Placement::Handle(player, request.Operation, request.Arguments);
+    }
+
+    std::unordered_map<uint32, Limits> _limits;
+};
+
+class WoWEditorWorldScript final : public WorldScript
+{
+public:
+    WoWEditorWorldScript() : WorldScript("WoWEditorWorldScript") { }
+
+    void OnWorldInitialized() override
+    {
+        WoWEditor::Catalog::Initialize();
+    }
+
+    void OnBeforeMapsUpdate(uint32) override
+    {
+        WoWEditor::Persistence::Update();
+        WoWEditor::Placement::Update();
     }
 };
 }
@@ -45,4 +115,5 @@ public:
 void AddSC_wow_editor()
 {
     new WoWEditorAddonScript();
+    new WoWEditorWorldScript();
 }

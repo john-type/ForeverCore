@@ -5,6 +5,7 @@
 #include <string_view>
 
 using uint32 = std::uint32_t;
+using uint64 = std::uint64_t;
 enum { CHAT_MSG_WHISPER = 7, CHAT_MSG_PARTY = 8, LANG_ADDON = 0, DEFAULT_LOCALE = 0, SEC_GAMEMASTER = 2 };
 namespace rbac { enum { RBAC_PERM_COMMAND_NPC_ADD = 571 }; }
 
@@ -40,6 +41,7 @@ struct WorldSession
 
     bool IsAddonRegistered(std::string_view prefix) const { return IsRegistered && prefix == "WoWEditor"; }
     uint32 GetSecurity() const { return Security; }
+    uint32 GetAccountId() const { return 123; }
     bool HasPermission(uint32 perm)
     {
         assert(perm == rbac::RBAC_PERM_COMMAND_NPC_ADD);
@@ -65,6 +67,17 @@ struct PlayerScript
     explicit PlayerScript(std::string_view) { Script = this; }
     virtual ~PlayerScript() { Script = nullptr; }
     virtual void OnAddonMessageSent(Player*, uint32, std::string const&, std::string const&, Player*) = 0;
+    virtual void OnLogout(Player*) { }
+    virtual void OnMapChanged(Player*) { }
+};
+
+struct WorldScript
+{
+    static inline WorldScript* Script = nullptr;
+    explicit WorldScript(std::string_view) { Script = this; }
+    virtual ~WorldScript() { Script = nullptr; }
+    virtual void OnWorldInitialized() { }
+    virtual void OnBeforeMapsUpdate(uint32) { }
 };
 
 struct Config
