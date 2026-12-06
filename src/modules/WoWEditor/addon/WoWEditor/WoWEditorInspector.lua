@@ -151,6 +151,25 @@ local function LayoutRow(row, index, count)
     row:SetHeight(height)
 end
 
+local function AddCustomizationMarker(row, label)
+    local marker
+    local red, green, blue = 121 / 255, 85 / 255, 54 / 255
+    if C_Texture.GetAtlasExists("Pencil-Icon") then
+        marker = row:CreateTexture(nil, "OVERLAY")
+        marker:SetAtlas("Pencil-Icon", false)
+        marker:SetSize(12, 12)
+        marker:SetDesaturated(true)
+        marker:SetVertexColor(red, green, blue)
+    else
+        marker = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+        marker:SetText("✎")
+        marker:SetTextColor(red, green, blue)
+    end
+    marker:SetPoint("LEFT", label, "RIGHT", 4, 0)
+    marker:Hide()
+    return marker
+end
+
 local function AddLabeledRow(parent, name, index, count)
     local row = CreateFrame("Frame", nil, parent)
     LayoutRow(row, index, count)
@@ -158,7 +177,7 @@ local function AddLabeledRow(parent, name, index, count)
     label:SetPoint("LEFT", 5, 0)
     label:SetTextColor(0.25, 0.13, 0.055)
     label:SetText(name)
-    return row, label
+    return row, label, AddCustomizationMarker(row, label)
 end
 
 local function AddNumberInput(parent, name, width, rightOffset, maxLetters)
@@ -188,7 +207,7 @@ local function AddDivider(row)
 end
 
 local function AddDurationRow(parent, title, name, index)
-    local row, label = AddLabeledRow(parent, title, index, #stats + 1)
+    local row, label, marker = AddLabeledRow(parent, title, index, #stats + 1)
     row:EnableMouse(true)
     local status = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
     status:SetPoint("BOTTOMLEFT", 5, 1)
@@ -209,7 +228,7 @@ local function AddDurationRow(parent, title, name, index)
     local reset = AddButton(row, name .. "Reset", "Reset", 61)
     reset:SetPoint("RIGHT", -5, 0)
     row:Hide()
-    return { row = row, label = label, status = status, input = input, unit = unit, reset = reset }
+    return { row = row, label = label, marker = marker, status = status, input = input, unit = unit, reset = reset }
 end
 
 local function LayoutDurationRow(field, index, count)
@@ -250,7 +269,7 @@ end
 function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     local rows = {}
     for index, stat in ipairs(stats) do
-        local row = AddLabeledRow(parent, stat, index, #stats)
+        local row, _, marker = AddLabeledRow(parent, stat, index, #stats)
 
         local value = row:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
         value:SetPoint("RIGHT", -5, 0)
@@ -260,14 +279,9 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         reset:SetPoint("RIGHT", -5, 0)
         local input = AddNumberInput(row, "WoWEditorStat" .. stat, 192, -81, 24)
 
-        local custom = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        custom:SetPoint("RIGHT", input, "LEFT", -9, 0)
-        custom:SetTextColor(0.53, 0.32, 0.12)
-        custom:SetText("Custom")
-
         local rule = AddDivider(row)
         rule:SetShown(index < #stats)
-        rows[stat] = { frame = row, value = value, input = input, reset = reset, custom = custom, rule = rule }
+        rows[stat] = { frame = row, value = value, input = input, reset = reset, marker = marker, rule = rule }
     end
 
     local respawnField = AddDurationRow(parent, "Respawn Time", "WoWEditorRespawn", #stats + 1)
@@ -343,7 +357,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             row.input:SetEnabled(canEdit and (stat ~= "Mana" or value ~= "None"))
             row.reset:SetShown(showEditing)
             row.reset:SetEnabled(canEdit and (draft ~= nil or row.dirty == true))
-            row.custom:SetShown(showEditing and draft ~= nil)
+            row.marker:SetShown(showEditing and draft ~= nil)
             local text = draft and tostring(draft) or value or "—"
             if not row.dirty and row.input:GetText() ~= text then
                 row.input:SetText(text)
@@ -354,6 +368,9 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         local respawnChanged = respawn and (respawn.dirty or not SameDuration(draft, respawn.baseline or unknownDuration))
         local status = respawn and (respawn.source == nil and "Reading respawn…" or respawnStatusText[respawn.source])
         DrawDurationRow(respawnField, showRespawn, canEditRespawn, draft, respawn and respawn.dirty, respawnChanged, status)
+        local seconds = DurationSeconds(draft)
+        local inheritedSeconds = respawn and (DurationSeconds(respawn.baseline) or respawn.inheritedSeconds)
+        respawnField.marker:SetShown(showRespawn and seconds ~= nil and seconds ~= inheritedSeconds)
 
         local corpseChanged = corpse and (corpse.dirty or corpse.override ~= nil)
         local corpseStatus
@@ -362,11 +379,10 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
                 corpseStatus = "Reading corpse delay…"
             elseif not corpse.baseline then
                 corpseStatus = "Unavailable"
-            elseif corpse.override then
-                corpseStatus = "Custom"
             end
         end
         DrawDurationRow(corpseField, showCorpse, CorpseEditable(), CorpseDraft(), corpse and corpse.dirty, corpseChanged, corpseStatus)
+        corpseField.marker:SetShown(showCorpse and corpse ~= nil and corpse.override ~= nil)
 
         resetAll:SetShown(showEditing or showRespawn or showCorpse)
         resetAll:SetEnabled((canEdit and not not changed) or (canEditRespawn and not not respawnChanged)
@@ -638,7 +654,10 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         if entry ~= savedEntry or not respawn or type(seconds) ~= "number" or seconds < 0
             or seconds > 4294967295 or seconds % 1 ~= 0 or (revision and revision.selection ~= respawn) then return end
         local submitted = revision and revision.draft or respawn.draft
-        respawn.saved = DurationSeconds(submitted) == seconds and submitted or ExactDuration(seconds)
+        local submittedSeconds = DurationSeconds(submitted)
+        -- A save without a duration confirms the native default even when the catalog lookup failed.
+        if submittedSeconds == nil then respawn.inheritedSeconds = seconds end
+        respawn.saved = submittedSeconds == seconds and submitted or ExactDuration(seconds)
         respawn.touched = true
         if submitted == respawn.draft and not respawn.dirty then SetRespawn(respawn.saved) end
         Draw()

@@ -180,6 +180,8 @@ local function NewRegion(kind, name, owner)
         end
     end
     function widget:SetAtlas(atlas) self.atlas = atlas end
+    function widget:SetDesaturated(desaturated) self.desaturated = desaturated end
+    function widget:SetVertexColor(...) self.vertexColor = { ... } end
     function widget:SetTexture(texture) self.texture, self.portraitDisplay = texture, nil end
     function widget:AddMaskTexture(mask) self.mask = mask end
     function widget:SetScript(event, handler) self.scripts[event] = handler end
@@ -462,6 +464,33 @@ local function HasStat(label, value)
         end
     end
     return false
+end
+
+local function IsPencil(region)
+    return (region.kind == "Texture" and region.atlas == "Pencil-Icon")
+        or (region.kind == "FontString" and region.text == "✎")
+end
+
+local function CheckPencil(field, title, shown)
+    local pencil
+    for _, region in ipairs(regions) do
+        if region.owner == field.owner and IsPencil(region) then
+            assert(not pencil, "Found more than one edit marker for " .. title)
+            pencil = region
+        end
+    end
+    assert(pencil and pencil:IsVisible() == shown, "Incorrect edit marker visibility for " .. title)
+    local point, label, relativePoint, gap, y = pencil:GetPoint(1)
+    assert(point == "LEFT" and label.owner == field.owner and label:GetText() == title
+        and relativePoint == "RIGHT" and gap == 4 and y == 0,
+        "The edit marker must follow the property label directly.")
+    if modelSupported then
+        assert(pencil.kind == "Texture" and pencil:GetWidth() == 12 and pencil:GetHeight() == 12 and pencil.desaturated)
+        local color = pencil.vertexColor
+        assert(color and color[1] == 121 / 255 and color[2] == 85 / 255 and color[3] == 54 / 255)
+    else
+        assert(pencil.kind == "FontString")
+    end
 end
 
 local function IsPageButton(frame)
@@ -1511,9 +1540,18 @@ do
     assert(HasText("210 – 280") and HasText("180 – 220"), "General must show inherited stat ranges.")
     assert(not FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorRespawnAmount" end),
         "The older stats capability must not expose unsupported Respawn Time edits.")
+    local function CheckStatPencils(levelEdited, healthEdited, manaEdited, armorEdited)
+        CheckPencil(level, "Level", levelEdited)
+        CheckPencil(health, "Health", healthEdited)
+        CheckPencil(mana, "Mana", manaEdited)
+        CheckPencil(armor, "Armor", armorEdited)
+        assert(not HasText("Custom"), "Edit markers must replace redundant Custom labels.")
+    end
+    CheckStatPencils(false, false, false, false)
     local function CheckRetainedStats()
         assert(level:GetText() == "42" and health:GetText() == "5000" and mana:GetText() == "0" and armor:GetText() == "320",
             "The selected creature must keep its last saved overrides and current inherited armor.")
+        CheckStatPencils(true, true, true, false)
     end
     local function CompleteRetainedRefresh(before)
         Advance(0.26)
@@ -1562,12 +1600,14 @@ do
     assert(not Button("Save"):IsEnabled(), "Settling placement must leave Save blocked until the latest stat draft is validated.")
     Reply(draft, "OK", "101|42|42|5000|5000|0|0|515|515")
     assert(Button("Save"):IsEnabled() and mana:GetText() == "0")
+    CheckStatPencils(true, true, true, true)
 
     local beforeArmorReset = #messages
     Click(NamedWidget("Button", "WoWEditorStatResetArmor"))
     local armorReset = ExpectNewRequest(beforeArmorReset, "NPC_STATS|101|42|5000|0|-")
     assert(not Button("Save"):IsEnabled())
     Reply(armorReset, "OK", ravenSaved)
+    CheckStatPencils(true, true, true, false)
 
     local beforeRejected = #messages
     EnterExact(health, "5001")
@@ -1639,6 +1679,7 @@ do
     Click(NamedWidget("Button", "WoWEditorStatsReset"))
     Reply(ExpectNewRequest(beforeResetRaven, "NPC_STATS|101|-|-|-|-"), "OK", ravenDefaults)
     assert(health:GetText() == "210 – 280" and armor:GetText() == "180 – 220", "Reset must still use the natural template values.")
+    CheckStatPencils(false, false, false, false)
     Click(Button("Save"))
     Reply(LastRequest("SPAWN_SAVE|cancel_reset|1"), "ERR", "DATABASE_ERROR")
     assert(HasText("No spawn was saved."), "A failed save must leave the previous successful stat combination intact.")
@@ -1654,6 +1695,7 @@ do
     SelectTemplate(202, "Harbor Wolf", 88, wolfDefaults)
     Reply(abandonedStats, "OK", "101|42|42|5000|5000|0|0|331|331")
     assert(health:GetText() == "350" and armor:GetText() == "270", "Selecting another template must start from its own defaults.")
+    CheckStatPencils(false, false, false, false)
 
     local beforeWolf = #messages
     EnterExact(health, "770")
@@ -1730,7 +1772,8 @@ end
 local function CheckDurationSubtitle(amount, title, expected)
     local subtitle, foundTitle
     for _, region in ipairs(regions) do
-        if region.kind == "FontString" and region.owner == amount.owner and region:IsVisible() and region.text ~= "" then
+        if region.kind == "FontString" and region.owner == amount.owner and region:IsVisible() and region.text ~= ""
+            and not IsPencil(region) then
             if region.text == title then
                 foundTitle = true
             else
@@ -1909,6 +1952,7 @@ do
     assert(not FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorCorpseDecayAmount" end),
         "The 0.2.1 Respawn capability must not expose unsupported Corpse Decay edits.")
     CheckDurationSubtitle(amount, "Respawn Time")
+    CheckPencil(amount, "Respawn Time", false)
     local beforeTarget = #messages
     TargetCreature("Creature-0-1-0-1-101-0000000010")
     Advance(0.5)
@@ -1930,10 +1974,20 @@ do
     ReplyNew(Select(202, "Harbor Wolf"), "OK", "202|VARIES|900")
     CheckDuration("15", "Minutes")
     CheckDurationSubtitle(amount, "Respawn Time", "Varies by spawn")
+    CheckPencil(amount, "Respawn Time", false)
     local beforeReset = #messages
+    SelectUnit("Seconds")
+    CheckPencil(amount, "Respawn Time", true)
+    EnterExact(amount, "900")
+    CheckDuration("900", "Seconds")
+    CheckPencil(amount, "Respawn Time", false)
+    CheckDurationSubtitle(amount, "Respawn Time", "Varies by spawn")
+    SelectUnit("Minutes")
     EnterExact(amount, "8")
+    CheckPencil(amount, "Respawn Time", true)
     Click(NamedWidget("Button", "WoWEditorRespawnReset"))
     CheckDuration("15", "Minutes")
+    CheckPencil(amount, "Respawn Time", false)
     assert(#messages == beforeReset, "Reset must restore the provided creation default without persisting changes.")
 
     ReplyNew(Select(404, "Marsh Eel"), "ERR", "RESPAWN_UNAVAILABLE")
@@ -1943,12 +1997,14 @@ do
     local defaultRead = ConfirmSpawn(LastRequest("SPAWN_SAVE|unknown_baseline|1"), "799")
     ReplyNew(defaultRead, "OK", "799|404|900")
     CheckDuration("15", "Minutes")
+    CheckPencil(amount, "Respawn Time", false)
 
     local delayed = Select(101, "Raven")
     SelectUnit("Seconds")
     EnterExact(amount, "7")
     ReplyNew(delayed, "OK", "101|UNIFORM|125")
     CheckDuration("7", "Seconds")
+    CheckPencil(amount, "Respawn Time", true)
     Click(NamedWidget("Button", "WoWEditorRespawnReset"))
     CheckDuration("125", "Seconds")
     Start("uniform_respawn")
@@ -1975,6 +2031,7 @@ do
     local oneRead = ConfirmSpawn(oneRetry, oneID)
     ReplyNew(oneRead, "OK", oneID .. "|101|1")
     CheckDuration("1", "Seconds")
+    CheckPencil(amount, "Respawn Time", true)
     assert(HasText(oneID) and not HasText("Checking Respawn Time"))
 
     Start("five_seconds")
@@ -1991,8 +2048,10 @@ do
     local beforeDiscard = #messages
     Click(NamedWidget("Button", "WoWEditorRespawnReset"))
     CheckDuration("125", "Seconds")
+    CheckPencil(amount, "Respawn Time", false)
     Click(Button("Cancel"))
     CheckDuration("5", "Seconds")
+    CheckPencil(amount, "Respawn Time", true)
     assert(#messages == beforeDiscard, "Reset uses the catalog baseline while Cancel restores the last confirmed spawn duration.")
 
     Start("wrong_readback")
@@ -2011,8 +2070,8 @@ do
         Reply(request, status, value, "0.2.2")
     end
 
-    local function OpenCorpseFixture(respawnStatus, respawnValue)
-        LoadAddon(true)
+    local function OpenCorpseFixture(respawnStatus, respawnValue, hasModel)
+        LoadAddon(hasModel ~= false)
         ReplyCorpse(LastRequest("HELLO"), "OK", "HELLO")
         ReplyCorpse(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", "RSP," .. sliderCapabilities)
         ReplyCorpse(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
@@ -2057,6 +2116,7 @@ do
     CheckRespawn("2", "Minutes")
     CheckCorpse("1", "Minutes")
     CheckDurationSubtitle(corpse, "Corpse Decay Time")
+    CheckPencil(corpse, "Corpse Decay Time", false)
     assert(corpse:IsEnabled() and corpseUnits:IsEnabled())
 
     local beforeDraft = #messages
@@ -2065,7 +2125,8 @@ do
     EnterExact(respawn, "10")
     EnterExact(corpse, "5")
     assert(#messages == beforeDraft, "Both duration edits must stay local until Save.")
-    CheckDurationSubtitle(corpse, "Corpse Decay Time", "Custom")
+    CheckDurationSubtitle(corpse, "Corpse Decay Time")
+    CheckPencil(corpse, "Corpse Decay Time", true)
     Start("fast_corpse")
     Click(Button("Save"))
     ConfirmSave(LastRequest("SPAWN_SAVE|fast_corpse|1|-|-|-|-|10|5"), "800", 10)
@@ -2093,6 +2154,7 @@ do
     ConfirmSave(slowRetry, "801", 5)
     CheckRespawn("5", "Seconds")
     CheckCorpse("10", "Seconds")
+    CheckPencil(corpse, "Corpse Decay Time", true)
 
     Start("cancel_corpse")
     EnterExact(corpse, "11")
@@ -2101,15 +2163,18 @@ do
     ReplyCorpse(LastRequest("PREVIEW_CANCEL|cancel_corpse"), "OK", "CANCELED")
     CheckRespawn("5", "Seconds")
     CheckCorpse("10", "Seconds")
+    CheckPencil(corpse, "Corpse Decay Time", true)
 
     Click(NamedWidget("Button", "WoWEditorCorpseDecayReset"))
     CheckCorpse("1", "Minutes")
     CheckDurationSubtitle(corpse, "Corpse Decay Time")
+    CheckPencil(corpse, "Corpse Decay Time", false)
     Start("reset_corpse")
     Click(Button("Save"))
     ConfirmSave(LastRequest("SPAWN_SAVE|reset_corpse|1|-|-|-|-|5"), "802", 5)
 
     EnterExact(corpse, "1")
+    CheckPencil(corpse, "Corpse Decay Time", true)
     Start("explicit_equal")
     Click(Button("Save"))
     local beforeUnsupported = #messages
@@ -2120,6 +2185,7 @@ do
     ReplyCorpse(LastRequest("PREVIEW_CANCEL|explicit_equal"), "OK", "CANCELED")
     CheckCorpse("1", "Minutes")
     CheckDurationSubtitle(corpse, "Corpse Decay Time")
+    CheckPencil(corpse, "Corpse Decay Time", false)
 
     TargetCreature("Creature-0-1-0-1-101-0000000010")
     Click(Button("Delete Spawn"))
@@ -2128,10 +2194,12 @@ do
     ReplyCorpse(LastRequest("DELETE_CONFIRM|delete_slow"), "OK", "801")
     assert(HasText("Deleted spawn 801"))
 
-    ReplyCorpse(OpenCorpseFixture("ERR", "RESPAWN_UNAVAILABLE"), "OK", "101|60|1")
+    ReplyCorpse(OpenCorpseFixture("ERR", "RESPAWN_UNAVAILABLE", false), "OK", "101|60|1")
     corpse, _, SelectCorpseUnit, CheckCorpse = DurationControls("CorpseDecay")
     SelectCorpseUnit("Seconds")
     EnterExact(corpse, "5")
+    CheckPencil(corpse, "Corpse Decay Time", true)
+    CheckDurationSubtitle(corpse, "Corpse Decay Time")
     Start("corpse_only")
     Click(Button("Save"))
     ConfirmSave(LastRequest("SPAWN_SAVE|corpse_only|1|-|-|-|-|-|5"), "804", 300)
