@@ -1481,6 +1481,7 @@ do
     Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|2|37|101,Raven|202,Harbor Wolf")
 
     local ravenDefaults = "101|12|14|210|280|0|15|180|220"
+    local ravenSaved = "101|42|42|5000|5000|0|0|320|320"
     local wolfDefaults = "202|17|17|350|350|-|-|270|270"
     local function SelectTemplate(entry, name, display, defaults)
         Click(Row(name))
@@ -1498,6 +1499,17 @@ do
     local mana = NamedWidget("EditBox", "WoWEditorStatMana")
     local armor = NamedWidget("EditBox", "WoWEditorStatArmor")
     assert(HasText("210 – 280") and HasText("180 – 220"), "General must show inherited stat ranges.")
+    local function CheckRetainedStats()
+        assert(level:GetText() == "42" and health:GetText() == "5000" and mana:GetText() == "0" and armor:GetText() == "320",
+            "The selected creature must keep its last saved overrides and current inherited armor.")
+    end
+    local function CompleteRetainedRefresh(before)
+        Advance(0.26)
+        if #messages > before then
+            Reply(ExpectNewRequest(before, "NPC_STATS|101|42|5000|0|-"), "OK", ravenSaved)
+        end
+        CheckRetainedStats()
+    end
 
     local beforeLevel = #messages
     level:SetFocus()
@@ -1543,7 +1555,7 @@ do
     Click(NamedWidget("Button", "WoWEditorStatResetArmor"))
     local armorReset = ExpectNewRequest(beforeArmorReset, "NPC_STATS|101|42|5000|0|-")
     assert(not Button("Save"):IsEnabled())
-    Reply(armorReset, "OK", "101|42|42|5000|5000|0|0|320|320")
+    Reply(armorReset, "OK", ravenSaved)
 
     local beforeRejected = #messages
     EnterExact(health, "5001")
@@ -1572,15 +1584,64 @@ do
     Reply(save, "OK", "18446744073709551611")
     local beforeSaved = #messages
     Reply(retriedSave, "OK", "18446744073709551613")
-    Reply(ExpectNewRequest(beforeSaved, "NPC_STATS|101|-|-|-|-"), "OK", ravenDefaults)
+    Reply(ExpectNewRequest(beforeSaved, "NPC_STATS|101|42|5000|0|-"), "OK", ravenSaved)
     assert(HasText("Saved spawn 18446744073709551613") and not Button("Save"):IsEnabled())
+    CheckRetainedStats()
+    assert(not Button("Cancel"):IsEnabled(), "A retained combination is no longer an unsaved edit.")
+
+    Click(Row("Raven"))
+    Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven||1|0|14|1")
+    local beforeSameTemplate = #messages
+    Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+    Advance(0.26)
+    assert(#messages == beforeSameTemplate, "Reselecting the same template must not read natural defaults again.")
+    CheckRetainedStats()
+
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|101|0"), "OK", "repeat_stats|1|101|77|101.25|202.01|12.75|45.0")
+    CheckRetainedStats()
+    Click(position)
+    assert(lateral:GetValue() == 0, "A new preview keeps saved stats and starts at its own placement origin.")
+    Click(general)
+    Click(Button("Save"))
+    local repeatSave = LastRequest("SPAWN_SAVE|repeat_stats|1|42|5000|0|-")
+    local beforeRepeated = #messages
+    Reply(repeatSave, "ERR", "SAVED_WITHOUT_LIVE_SPAWN|18446744073709551610")
+    Advance(0.26)
+    assert(#messages == beforeRepeated and HasText("Saved spawn 18446744073709551610"),
+        "A repeat save must keep the confirmed draft without querying natural template defaults.")
+    CheckRetainedStats()
+
+    local beforeDiscarded = #messages
+    EnterExact(armor, "331")
+    local discarded = ExpectNewRequest(beforeDiscarded, "NPC_STATS|101|42|5000|0|331")
+    local beforeRestore = #messages
+    Click(Button("Cancel"))
+    Reply(discarded, "OK", "101|42|42|5000|5000|0|0|331|331")
+    CompleteRetainedRefresh(beforeRestore)
+    assert(not Button("Cancel"):IsEnabled(), "Cancel must discard only changes made after the last successful save.")
+
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|101|0"), "OK", "cancel_reset|1|101|77|103.25|200.01|12.75|45.0")
+    local beforeResetRaven = #messages
+    Click(NamedWidget("Button", "WoWEditorStatsReset"))
+    Reply(ExpectNewRequest(beforeResetRaven, "NPC_STATS|101|-|-|-|-"), "OK", ravenDefaults)
+    assert(health:GetText() == "210 – 280" and armor:GetText() == "180 – 220", "Reset must still use the natural template values.")
+    Click(Button("Save"))
+    Reply(LastRequest("SPAWN_SAVE|cancel_reset|1"), "ERR", "DATABASE_ERROR")
+    assert(HasText("No spawn was saved."), "A failed save must leave the previous successful stat combination intact.")
+    Click(Button("Cancel"))
+    local resetCancel = LastRequest("PREVIEW_CANCEL|cancel_reset")
+    local beforeCancelReset = #messages
+    Reply(resetCancel, "OK", "CANCELED")
+    CompleteRetainedRefresh(beforeCancelReset)
 
     local beforeArmor = #messages
     EnterExact(armor, "331")
-    local abandonedStats = ExpectNewRequest(beforeArmor, "NPC_STATS|101|-|-|-|331")
+    local abandonedStats = ExpectNewRequest(beforeArmor, "NPC_STATS|101|42|5000|0|331")
     SelectTemplate(202, "Harbor Wolf", 88, wolfDefaults)
-    Reply(abandonedStats, "OK", "101|12|14|210|280|0|15|331|331")
-    assert(armor:GetText() ~= "331", "Selecting another template must discard the earlier draft.")
+    Reply(abandonedStats, "OK", "101|42|42|5000|5000|0|0|331|331")
+    assert(health:GetText() == "350" and armor:GetText() == "270", "Selecting another template must start from its own defaults.")
 
     local beforeWolf = #messages
     EnterExact(health, "770")
@@ -1619,6 +1680,8 @@ do
     Reply(LastRequest("PREVIEW_START|202|0"), "OK", "inherited_stats|1|202|88|103.25|200.01|12.75|45.0")
     Click(Button("Save"))
     Reply(LastRequest("SPAWN_SAVE|inherited_stats|1"), "OK", "18446744073709551612")
+    SelectTemplate(101, "Raven", 77, ravenDefaults)
+    assert(health:GetText() == "210 – 280" and armor:GetText() == "180 – 220", "Returning to a previous template must use defaults after changing selection.")
 end
 
 do

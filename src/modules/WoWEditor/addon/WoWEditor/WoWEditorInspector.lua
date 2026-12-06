@@ -149,6 +149,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     local resetAll = AddButton(parent, "WoWEditorStatsReset", "Reset to Default", 130)
     resetAll:SetPoint("TOPRIGHT", -12, 27)
     local entry, state
+    local savedDraft = {}
     local statMode, canEdit, unavailable = false, false, false
     local inspector = {}
 
@@ -271,18 +272,22 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         end
     end
 
-    function inspector:ClearDraft()
+    function inspector:RememberSavedStats()
+        savedDraft = statMode and state and state.confirmed or {}
+    end
+
+    function inspector:DiscardDraft()
         if not state then return end
-        local hadDraft = self:HasDraft()
+        local hadChanges = self:HasUnsavedChanges()
         DiscardInput()
-        if hadDraft or state.failed then
-            state = NewState()
+        if hadChanges or state.failed then
+            state = NewState(statMode and savedDraft or nil)
         end
         Draw()
     end
 
-    function inspector:HasDraft()
-        return statMode and state and (next(state.draft) ~= nil or next(state.confirmed) ~= nil or HasUncommittedInput())
+    function inspector:HasUnsavedChanges()
+        return statMode and state and (not SameDraft(state.draft, savedDraft) or HasUncommittedInput())
     end
 
     function inspector:CanSave()
@@ -306,6 +311,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         if entry ~= newEntry then
             DiscardInput()
             entry = newEntry
+            savedDraft = {}
             state = entry and NewState()
             canEdit = false
             Draw()
@@ -357,6 +363,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         local newMode = not not (statsSupported and not unavailable)
         if statMode ~= newMode and state then
             DiscardInput()
+            savedDraft = {}
             state = NewState()
         end
         local newEditable = not not (newMode and state and editable)

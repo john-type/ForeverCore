@@ -297,7 +297,7 @@ local function CanSavePlacement()
 end
 
 local function CanCancelDraft()
-    return not busy and not preview and not previewStartUnconfirmed and not deleteStage and view.inspector:HasDraft()
+    return not busy and not preview and not previewStartUnconfirmed and not deleteStage and view.inspector:HasUnsavedChanges()
 end
 
 local function UpdateControls()
@@ -344,11 +344,11 @@ local function HandleError(operation, value, localMessage, moduleVersion)
     local spawnID = #fields == 2 and SpawnID(fields[2])
     if code == "SAVED_WITHOUT_LIVE_SPAWN" and spawnID then
         preview = nil
-        view.inspector:ClearDraft()
+        view.inspector:RememberSavedStats()
         Notice("Saved spawn " .. spawnID .. ". It could not be loaded in the world.")
     elseif code == "SAVE_UNCONFIRMED" and spawnID then
         preview = nil
-        view.inspector:ClearDraft()
+        view.inspector:DiscardDraft()
         Notice("Save unconfirmed for spawn " .. spawnID .. ". Check the server before placing it again.")
     elseif code == "DELETED_WITH_CLEANUP_ERROR" and spawnID then
         ClearDelete()
@@ -532,13 +532,13 @@ local function SetCreatureName(name, classification)
     view.modelPanel:SetTitle(name or "Model Preview")
 end
 
-local function ClearSelection()
+local function ClearSelection(nextEntry)
     selected, detail = nil, nil
     displays, nextDisplay, displayIndex = {}, 0, 0
     SetCreatureName()
     view.subtitle:SetText("")
     view.identity:SetText("")
-    view.inspector:ShowTemplate(nil)
+    view.inspector:ShowTemplate(nextEntry)
     for _, button in ipairs(view.rows) do
         button.selected:Hide()
     end
@@ -878,14 +878,13 @@ local function SelectRow(index)
         if not name or not subtitle or not creatureType or not classification or not faction or not displayCount then
             return
         end
-        ClearSelection()
+        ClearSelection(row.entry)
         selected, detail = row.entry, { displayCount = displayCount }
         UpdateRows()
         SetCreatureName(name ~= "" and name or row.name, classification)
         view.subtitle:SetText(subtitle)
         local typeName = creatureTypes[creatureType] or "Creature"
         view.identity:SetText(classification == 0 and typeName or (classifications[classification] or "Creature") .. " " .. typeName)
-        view.inspector:ShowTemplate(selected)
         UpdateDisplay()
         if displayCount > 0 then
             LoadDisplays(0, 0)
@@ -1027,7 +1026,7 @@ end
 local function CancelPreview()
     if not preview then
         if CanCancelDraft() then
-            view.inspector:ClearDraft()
+            view.inspector:DiscardDraft()
             if generalInFlight then editor.AbandonBackgroundRequest() end
             Notice("Creature stat changes discarded.")
             UpdateControls()
@@ -1039,7 +1038,7 @@ local function CancelPreview()
             return
         end
         preview = nil
-        view.inspector:ClearDraft()
+        view.inspector:DiscardDraft()
         Notice("Preview canceled.")
         return true
     end)
@@ -1059,7 +1058,7 @@ local function SaveSpawn()
             return
         end
         preview = nil
-        view.inspector:ClearDraft()
+        view.inspector:RememberSavedStats()
         Notice("Saved spawn " .. spawnID .. ".")
         PlayKit(SOUNDKIT.IG_MAINMENU_OPTION)
         return true
