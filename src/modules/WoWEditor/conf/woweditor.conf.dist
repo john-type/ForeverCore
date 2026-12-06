@@ -3,5 +3,5 @@
 # Enable the WoW Editor addon transport for authorized GM accounts.
 WoWEditor.Enable = 0
 
-# Enable the GM command for testing a stock native creature name override.
+# Enable GM commands for testing stock and custom native creature names.
 WoWEditor.NameProbe.Enable = 0

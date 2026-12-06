@@ -83,9 +83,30 @@ The name probe uses Forever's built-in name record **694**, which displays **Zar
 3. Target the test subject on both clients. On the GM, run `.woweditor nameprobe status` and record the entry, spawn ID, and live GUID. Start with a creature that reports `SpellOverrideNameID 0 to 0`. Both clients can run `/dump UnitGUID("target")` to verify that they have the same creature selected.
 4. Keep the creature selected and visible on both clients. On the GM, run `.woweditor nameprobe apply` and expect `SpellOverrideNameID 0 to 694` with the same entry, spawn ID, and GUID. Check the **nameplate**, **target frame**, and **mouseover tooltip** on the ordinary client. Note what changes immediately and what refreshes after retargeting or moving the mouse away and back. If available, `/dump UnitName("target")` and `/dump UnitNameUnmodified("target")` help distinguish the displayed name from the base name. The comparison creature should keep its original name.
 5. Keep the GM nearby so the creature stays loaded. Have the ordinary player leave visibility range and return or log back in. Compare the same live GUID and check all three native surfaces again. This tests the initial unit update sent to a client that newly sees the creature. Avoid forcing a respawn during this step, since a new world object starts with its original name.
-6. On the GM, target the test subject and run `.woweditor nameprobe clear`. Expect `SpellOverrideNameID 694 to 0`. Check the original name on the ordinary client with the target still selected, then after retargeting and returning to visibility. When finished, set `WoWEditor.NameProbe.Enable = 0` in the test server config.
+6. On the GM, target the test subject and run `.woweditor nameprobe clear`. Expect `SpellOverrideNameID 694 to 0`. Check the original name on the ordinary client with the target still selected, then after retargeting and returning to visibility. If you are stopping here, set `WoWEditor.NameProbe.Enable = 0` in the test server config and restart.
 
-Record the Forever client build and locale alongside the results. This probe tests a stock client name record before a later test of how to deliver newly authored names to clients already in game. Names set by the probe last for the live creature object. The separate future **Save as New Template** feature would create its own reusable catalog entry, with independent gameplay data.
+Record the Forever client build and locale alongside the results. Names set by the probe last for the live creature object. The separate future **Save as New Template** feature would create its own reusable catalog entry, with independent gameplay data.
+
+### Test a custom name on a client already in game
+
+This optional test uses the same GM, addon-free ordinary observer, test creature, and same-template comparison creature. The module temporarily registers a `SpellOverrideName` hotfix in server memory. The realm connection delivers the hotfix record, and the instance connection delivers the creature's name field. The test writes no SQL or DB2 files. Restarting worldserver clears the registered names and live overrides. Client hotfix caches may keep records between sessions, so run this on a test realm with a separate client cache if practical.
+
+1. Add these settings to your test realm's `woweditor.conf` and restart worldserver. Hotfix requests go to `WoWEditorHotfix.log` in the configured logs directory. The standard `Server.log` appender filters out trace messages. Log in on both clients and run `.woweditor nameprobe status` while targeting the test creature to record its current GUID and verify ID 0.
+
+   ```ini
+   WoWEditor.Enable = 1
+   WoWEditor.NameProbe.Enable = 1
+   Appender.WoWEditorHotfix=2,1,1,WoWEditorHotfix.log,w
+   Logger.network.hotfix=1,WoWEditorHotfix
+   ```
+
+2. On the GM, run `.woweditor nameprobe publish 10000 Briar Glen Keeper`. Use an unused ID in the test range **10000–10015**. Names can be 1–48 characters long and use ASCII letters, spaces, apostrophes, and hyphens. Include at least one letter and avoid leading and trailing spaces. Publishing offers the record to the GM.
+3. On the GM, target the ordinary player and run `.woweditor nameprobe offer 10000`. In `WoWEditorHotfix.log`, look for **Queued hotfix blob push** with record `10000` and table `0xBCEAB606` for each client. Allow a moment for the replies to arrive. This log confirms the server handled the request and prepared the hotfix record. The name shown in game is the evidence that the client used it.
+4. On the GM, retarget the test creature and run `.woweditor nameprobe custom 10000`. The command should report `SpellOverrideNameID 0 to 10000` for the same entry, spawn ID, and live GUID. On the ordinary client, check the nameplate, target frame, and mouseover tooltip for **Briar Glen Keeper**. Record what appears immediately, after retargeting and hovering again, and after leaving and returning to visibility range. Keep the GM nearby and verify the live GUID when the observer returns. The comparison creature should retain its original name.
+5. To check a new realm connection and a separate cache entry, fully disconnect the ordinary client to the login screen. Publish a second unused ID with a different name, such as `.woweditor nameprobe publish 10001 Amber Trail Warden`, while the observer is disconnected. Fully reconnect the observer to the test realm and check for its request for the second record during login. Character selection and `/reload` can reuse an existing realm connection. Apply the second ID to the same test creature and check that the new name appears. Use a fresh slot for each comparison because reusing a record ID from a prior trial can make a cached name look like a successful delivery.
+6. Target the test creature on the GM and run `.woweditor nameprobe clear`. Confirm the server reports a return to ID 0 and the ordinary client shows the original name. Set `WoWEditor.NameProbe.Enable = 0`, remove the two logging settings, and restart when finished.
+
+If the observer shows only the original name, record whether the server logged a hotfix request, whether the GM saw the custom name, and whether the observer saw it immediately, after visibility re-entry, or only after a full reconnect. A login-time trace can identify the observer by account before a character is selected. Include the exact client build, locale, record ID, and live creature GUID.
 
 ## Run the local smoke tests
 

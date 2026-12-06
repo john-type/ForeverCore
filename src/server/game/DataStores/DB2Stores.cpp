@@ -37,6 +37,7 @@
 #include <bitset>
 #include <boost/filesystem/directory.hpp>
 #include <boost/filesystem/operations.hpp>
+#include <limits>
 #include <numeric>
 #include <cctype>
 #include <cmath>
@@ -2027,6 +2028,29 @@ std::vector<DB2Manager::HotfixOptionalData> const* DB2Manager::GetHotfixOptional
     return Trinity::Containers::MapGetValuePtr(_hotfixOptionalData[locale], std::make_pair(tableHash, recordId));
 }
 
+std::optional<DB2Manager::HotfixId> DB2Manager::RegisterRuntimeHotfixBlob(uint32 tableHash, int32 recordId, std::span<uint8 const> content,
+    uint32 localeMask)
+{
+    if (!tableHash || recordId <= 0 || content.empty() || content.size() > std::numeric_limits<uint32>::max()
+        || !localeMask || (localeMask & ~AllHotfixLocales) || _stores.contains(tableHash) || _maxHotfixId == std::numeric_limits<int32>::max())
+        return std::nullopt;
+
+    HotfixBlobKey const key{ tableHash, recordId };
+    if (std::ranges::any_of(_hotfixBlob, [&key](HotfixBlobMap const& blobs) { return blobs.contains(key); }))
+        return std::nullopt;
+
+    for (auto const& [id, push] : _hotfixData)
+        if (std::ranges::any_of(push.Records, [tableHash, recordId](HotfixRecord const& record)
+            { return record.TableHash == tableHash && record.RecordID == recordId; }))
+            return std::nullopt;
+
+    for (std::size_t locale = 0; locale < _hotfixBlob.size(); ++locale)
+        if (localeMask & (1u << locale))
+            _hotfixBlob[locale].try_emplace(key, content.begin(), content.end());
+
+    return InsertNewHotfix(tableHash, static_cast<uint32>(recordId), localeMask);
+}
+
 uint32 DB2Manager::GetEmptyAnimStateID() const
 {
     // "no state animation" = one past the last AnimationData row OF THE CLIENT. Classic 1.60.1.70170 expects 1866 (official beta
@@ -2037,7 +2061,7 @@ uint32 DB2Manager::GetEmptyAnimStateID() const
     return std::max<uint32>(sAnimationDataStore.GetNumRows(), classicEmptyAnimStateId);
 }
 
-void DB2Manager::InsertNewHotfix(uint32 tableHash, uint32 recordId)
+DB2Manager::HotfixId DB2Manager::InsertNewHotfix(uint32 tableHash, uint32 recordId, uint32 localeMask)
 {
     HotfixRecord hotfixRecord;
     hotfixRecord.TableHash = tableHash;
@@ -2047,11 +2071,12 @@ void DB2Manager::InsertNewHotfix(uint32 tableHash, uint32 recordId)
     // without this the record went out as Invalid and the client ignored the changed data (nothing used it with notifyClient
     // until Rate.Talent)
     hotfixRecord.HotfixStatus = HotfixRecord::Status::Valid;
-    hotfixRecord.AvailableLocalesMask = 0xDFF;
+    hotfixRecord.AvailableLocalesMask = localeMask;
 
     HotfixPush& push = _hotfixData[hotfixRecord.ID.PushID];
     push.Records.push_back(hotfixRecord);
     push.AvailableLocalesMask |= hotfixRecord.AvailableLocalesMask;
+    return hotfixRecord.ID;
 }
 
 std::vector<uint32> DB2Manager::GetAreasForGroup(uint32 areaGroupId) const

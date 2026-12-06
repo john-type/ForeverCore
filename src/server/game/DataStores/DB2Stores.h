@@ -24,6 +24,7 @@
 #include "SharedDefines.h"
 #include "advstd.h"
 #include <map>
+#include <optional>
 #include <set>
 #include <span>
 #include <unordered_set>
@@ -464,6 +465,8 @@ public:
     HotfixContainer const& GetHotfixData() const;
     std::vector<uint8> const* GetHotfixBlobData(uint32 tableHash, int32 recordId, LocaleConstant locale) const;
     std::vector<HotfixOptionalData> const* GetHotfixOptionalData(uint32 tableHash, int32 recordId, LocaleConstant locale) const;
+    // World thread only. Registers a new client-only record for this process without notifying sessions.
+    std::optional<HotfixId> RegisterRuntimeHotfixBlob(uint32 tableHash, int32 recordId, std::span<uint8 const> content, uint32 localeMask);
 
     uint32 GetEmptyAnimStateID() const;
     std::vector<uint32> GetAreasForGroup(uint32 areaGroupId) const;
@@ -574,7 +577,8 @@ public:
 
 private:
     friend class DB2HotfixGeneratorBase;
-    void InsertNewHotfix(uint32 tableHash, uint32 recordId);
+    static constexpr uint32 AllHotfixLocales = ((1u << TOTAL_LOCALES) - 1) & ~(1u << LOCALE_none);
+    HotfixId InsertNewHotfix(uint32 tableHash, uint32 recordId, uint32 localeMask = AllHotfixLocales);
     int32 _maxHotfixId = 0;
 };
 

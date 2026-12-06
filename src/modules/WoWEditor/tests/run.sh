@@ -53,7 +53,7 @@ done
 echo "Passed: template and display searches, localization, pagination, and encoded byte budgets"
 
 # Compile the module's addon hook and name probe against stand-ins for server types.
-for header in Chat ChatCommand ChatPackets Common Config Creature Define Log Player RBAC ScriptMgr WorldSession; do
+for header in Chat ChatCommand ChatCommandTags ChatPackets Common Config Creature DB2Stores Define Log Player RBAC ScriptMgr World WorldSession; do
     printf '#include "CoreMocks.h"\n' > "$test_build/$header.h"
 done
 "$cxx" -I "$test_build" "${flags[@]}" -I "$tests_dir" "$protocol" \

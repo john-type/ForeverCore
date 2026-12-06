@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -10,9 +11,13 @@
 #include <vector>
 
 using int32 = std::int32_t;
+using uint8 = std::uint8_t;
 using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
-enum { CHAT_MSG_WHISPER = 7, CHAT_MSG_PARTY = 8, LANG_ADDON = 0, DEFAULT_LOCALE = 0, SEC_GAMEMASTER = 2 };
+template<typename T> using Optional = std::optional<T>;
+enum { CHAT_MSG_WHISPER = 7, CHAT_MSG_PARTY = 8, LANG_ADDON = 0, SEC_GAMEMASTER = 2 };
+enum LocaleConstant : uint8 { DEFAULT_LOCALE = 0, LOCALE_deDE = 3, LOCALE_none = 9, TOTAL_LOCALES = 12 };
+constexpr bool IsValidLocale(LocaleConstant locale) { return locale < TOTAL_LOCALES && locale != LOCALE_none; }
 namespace rbac { enum { RBAC_PERM_COMMAND_NPC_ADD = 571, RBAC_PERM_COMMAND_NPC_ADD_TEMP = 572 }; }
 
 struct Player;
@@ -44,6 +49,7 @@ struct WorldSession
     uint32 Security = SEC_GAMEMASTER;
     unsigned PermissionChecks = 0;
     unsigned Sent = 0;
+    unsigned HotfixManifestsSent = 0;
     std::string LastReply;
     Player* CurrentPlayer = nullptr;
 
@@ -64,14 +70,17 @@ struct WorldSession
         LastReply = packet->Message;
         ++Sent;
     }
+    void SendAvailableHotfixes() { ++HotfixManifestsSent; }
 };
 
 struct Player
 {
     WorldSession* Session;
     uint64 Guid = 1;
+    bool InWorld = true;
     WorldSession* GetSession() const { return Session; }
     uint64 GetGUID() const { return Guid; }
+    bool IsInWorld() const { return InWorld; }
 };
 
 struct PlayerScript
@@ -173,11 +182,16 @@ struct ChatHandler
 {
     WorldSession* Session = nullptr;
     Creature* Target = nullptr;
+    Player* TargetPlayer = nullptr;
     std::string LastMessage;
     bool SentError = false;
 
     WorldSession* GetSession() const { return Session; }
     Creature* getSelectedCreature() const { return Target; }
+    Player* getSelectedPlayer() const
+    {
+        return Target ? nullptr : (TargetPlayer ? TargetPlayer : (Session ? Session->GetPlayer() : nullptr));
+    }
     void SendSysMessage(std::string_view message) { LastMessage = message; }
     void SetSentErrorMessage(bool sentError) { SentError = sentError; }
 
@@ -194,12 +208,16 @@ struct ChatHandler
 namespace Trinity::ChatCommands
 {
 enum class Console { No, Yes };
+struct Tail : std::string_view
+{
+    using std::string_view::operator=;
+};
 struct ChatCommandBuilder;
 using ChatCommandTable = std::vector<ChatCommandBuilder>;
 
 struct ChatCommandBuilder
 {
-    using Handler = bool (*)(ChatHandler*, std::string_view);
+    using Handler = bool (*)(ChatHandler*, std::string_view, Optional<int32>, Tail);
 
     ChatCommandBuilder(std::string_view name, ChatCommandTable const& subcommands) :
         Name(name), Subcommands(subcommands) { }
@@ -236,6 +254,37 @@ struct Config
     }
 };
 
+struct World
+{
+    uint32 AvailableDbcLocaleMask = 1;
+
+    LocaleConstant GetAvailableDbcLocale(LocaleConstant locale) const
+    {
+        return AvailableDbcLocaleMask & (1u << locale) ? locale : DEFAULT_LOCALE;
+    }
+};
+
+struct DB2Manager
+{
+    struct HotfixId { int32 PushID; uint32 UniqueID; };
+    struct Blob { uint32 TableHash; int32 RecordID; std::vector<uint8> Bytes; uint32 LocaleMask; };
+    std::vector<Blob> PublishedBlobs;
+    unsigned RegistrationAttempts = 0;
+    bool FailRegistration = false;
+
+    std::optional<HotfixId> RegisterRuntimeHotfixBlob(uint32 hash, int32 id, std::span<uint8 const> content, uint32 localeMask)
+    {
+        ++RegistrationAttempts;
+        if (FailRegistration)
+            return std::nullopt;
+        PublishedBlobs.push_back({ hash, id, { content.begin(), content.end() }, localeMask });
+        return HotfixId{ 4242, static_cast<uint32>(PublishedBlobs.size()) };
+    }
+};
+
 inline Config ConfigState;
 inline Config* sConfigMgr = &ConfigState;
+inline World WorldState;
+inline World* sWorld = &WorldState;
+inline DB2Manager sDB2Manager;
 #define TC_LOG_DEBUG(...) ((void) 0)

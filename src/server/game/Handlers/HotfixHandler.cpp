@@ -123,6 +123,8 @@ void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotf
                     {
                         hotfixData.Size = blobData->size();
                         hotfixQueryResponse.HotfixContent.append(blobData->data(), blobData->size());
+                        TC_LOG_TRACE("network.hotfix", "Queued hotfix blob push {}, record {}, table 0x{:X}, {} bytes, for {}.",
+                            hotfixRecord.ID.PushID, hotfixRecord.RecordID, hotfixRecord.TableHash, hotfixData.Size, GetPlayerInfo());
                     }
                     else
                         // Do not send Status::Valid when we don't have a hotfix blob for current locale

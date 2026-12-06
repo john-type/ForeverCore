@@ -20,6 +20,7 @@ std::function<void(WoWEditor::CatalogReply)> RespawnCallback;
 void TestNameProbe()
 {
     using Trinity::ChatCommands::Console;
+    using Trinity::ChatCommands::Tail;
 
     assert(CommandScript::Script);
     auto const commands = CommandScript::Script->GetCommands();
@@ -31,31 +32,50 @@ void TestNameProbe()
     assert(probe.Invoke);
 
     WorldSession session;
+    WorldSession observerSession;
+    Player sender{ &session };
+    Player observer{ &observerSession, 2 };
+    session.CurrentPlayer = &sender;
+    observerSession.CurrentPlayer = &observer;
+    observerSession.Security = 0;
     Creature creature;
     ChatHandler handler;
     handler.Session = &session;
     handler.Target = &creature;
     int32& nativeNameId = creature.UnitFields.SpellOverrideNameID;
 
-    auto reject = [&](std::string_view action, std::string_view reason)
+    auto invoke = [&](std::string_view action, Optional<int32> id = {}, std::string_view text = {})
     {
+        Tail name;
+        name = text;
         handler.SentError = false;
+        return probe.Invoke(&handler, action, id, name);
+    };
+    auto reject = [&](std::string_view action, std::string_view reason, Optional<int32> id = {},
+        std::string_view text = {}, unsigned attempts = 0)
+    {
         int32 const previous = nativeNameId;
         unsigned const previousUpdates = creature.ForcedUpdates;
-        bool const accepted = probe.Invoke(&handler, action);
+        unsigned const previousAttempts = sDB2Manager.RegistrationAttempts;
+        std::size_t const previousPublications = sDB2Manager.PublishedBlobs.size();
+        unsigned const previousSenderManifests = session.HotfixManifestsSent;
+        unsigned const previousObserverManifests = observerSession.HotfixManifestsSent;
+        bool const accepted = invoke(action, id, text);
         assert(!accepted && handler.SentError && handler.LastMessage.find(reason) != std::string::npos);
         assert(nativeNameId == previous && creature.ForcedUpdates == previousUpdates);
+        assert(sDB2Manager.RegistrationAttempts == previousAttempts + attempts && sDB2Manager.PublishedBlobs.size() == previousPublications);
+        assert(session.HotfixManifestsSent == previousSenderManifests && observerSession.HotfixManifestsSent == previousObserverManifests);
     };
-    auto succeed = [&](std::string_view action, int32 before, int32 after, unsigned updates)
+    auto succeed = [&](std::string_view action, int32 before, int32 after, unsigned updates, Optional<int32> id = {})
     {
-        handler.SentError = false;
-        bool const accepted = probe.Invoke(&handler, action);
+        bool const accepted = invoke(action, id);
         assert(accepted && !handler.SentError && nativeNameId == after && creature.ForcedUpdates == updates);
         assert(handler.LastMessage == "WoWEditor name probe reports entry 448, spawn 18446744073709551613, "
             "GUID Creature:42, SpellOverrideNameID " + std::to_string(before) + " to " + std::to_string(after) + ".");
     };
 
     reject("apply", "WoWEditor.NameProbe.Enable");
+    reject("publish", "WoWEditor.NameProbe.Enable", 10000, "Riverpaw Watchman");
     ConfigState.NameProbeEnabled = true;
     ConfigState.Enabled = false;
     reject("apply", "WoWEditor.NameProbe.Enable");
@@ -65,8 +85,9 @@ void TestNameProbe()
     handler.Session = &session;
     session.Security = 0;
     reject("apply", "requires a GM account in game");
+    reject("publish", "requires a GM account in game", 10000, "Riverpaw Watchman");
     session.Security = SEC_GAMEMASTER;
-    reject("apply extra", "status, apply, or clear");
+    reject("apply", "status, apply, or clear", {}, "extra");
 
     constexpr std::string_view PersistentTarget = "ordinary living creature with a persistent spawn";
     handler.Target = nullptr;
@@ -100,6 +121,60 @@ void TestNameProbe()
     succeed("apply", 694, 694, 1);
     succeed("clear", 694, 0, 2);
     succeed("clear", 0, 0, 2);
+
+    reject("publish", "record ID from 10000 to 10015", 9999, "Riverpaw Watchman");
+    reject("publish", "record ID from 10000 to 10015", 10016, "Riverpaw Watchman");
+    for (std::string_view invalid : { "", " Riverpaw", "Riverpaw ", "'-'", "Watchman 2", "Riverpaw|Watchman", "Rivérpaw", "Riverpaw\tWatchman" })
+        reject("publish", "Enter 1 to 48 characters", 10000, invalid);
+    reject("publish", "Enter 1 to 48 characters", 10000, std::string(49, 'a'));
+    reject("custom", "Publish this name probe record", 10000);
+    reject("offer", "Publish this name probe record", 10000);
+
+    WorldState.AvailableDbcLocaleMask = (1u << DEFAULT_LOCALE) | (1u << LOCALE_deDE) | (1u << LOCALE_none);
+    handler.Target = nullptr;
+    sDB2Manager.FailRegistration = true;
+    reject("publish", "Could not register", 10000, "Riverpaw Watchman", 1);
+    reject("custom", "Publish this name probe record", 10000);
+    sDB2Manager.FailRegistration = false;
+
+    assert(invoke("publish", 10000, "Riverpaw Watchman") && !handler.SentError);
+    assert(handler.LastMessage.find("Published name probe record 10000 (push 4242, unique ID 1)") != std::string::npos);
+    assert(sDB2Manager.PublishedBlobs.size() == 1 && sDB2Manager.RegistrationAttempts == 2);
+    auto const& blob = sDB2Manager.PublishedBlobs.front();
+    std::string const expected("Riverpaw Watchman\0\0\0\0\0\0", sizeof("Riverpaw Watchman") - 1 + 6);
+    assert(blob.TableHash == 0xBCEAB606 && blob.RecordID == 10000);
+    assert(std::string(blob.Bytes.begin(), blob.Bytes.end()) == expected);
+    assert(blob.LocaleMask == ((1u << DEFAULT_LOCALE) | (1u << LOCALE_deDE)));
+    assert(session.HotfixManifestsSent == 1 && observerSession.HotfixManifestsSent == 0);
+    assert(nativeNameId == 0 && creature.ForcedUpdates == 2);
+    reject("publish", "unused name probe record ID", 10000, "Different Name");
+
+    reject("offer", "Target another online player", 10000);
+    handler.TargetPlayer = &observer;
+    observer.InWorld = false;
+    reject("offer", "Target another online player", 10000);
+    observer.InWorld = true;
+    assert(invoke("offer", 10000) && !handler.SentError);
+    assert(handler.LastMessage.find("Offered name probe record 10000 (push 4242)") != std::string::npos);
+    assert(session.HotfixManifestsSent == 1 && observerSession.HotfixManifestsSent == 1);
+    assert(creature.ForcedUpdates == 2 && sDB2Manager.RegistrationAttempts == 2);
+
+    handler.TargetPlayer = nullptr;
+    handler.Target = &creature;
+    nativeNameId = 10001;
+    reject("custom", "another native name override", 10000);
+    reject("clear", "another native name override");
+    nativeNameId = 0;
+    succeed("custom", 0, 10000, 3, 10000);
+    succeed("custom", 10000, 10000, 3, 10000);
+    succeed("clear", 10000, 0, 4);
+    assert(session.HotfixManifestsSent == 1 && observerSession.HotfixManifestsSent == 1);
+
+    std::string longestName = "Watchman's Lookout-";
+    longestName.resize(48, 'A');
+    assert(invoke("publish", 10015, longestName) && !handler.SentError);
+    assert(sDB2Manager.PublishedBlobs.back().RecordID == 10015 && sDB2Manager.PublishedBlobs.back().Bytes.size() == 54);
+    assert(session.HotfixManifestsSent == 2 && observerSession.HotfixManifestsSent == 1);
     ConfigState.NameProbeEnabled = false;
 }
 }
