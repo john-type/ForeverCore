@@ -369,6 +369,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         void Respawn(bool force = false);
         void SaveRespawnTime(uint32 forceDelay = 0);
 
+        static constexpr uint32 DefaultRespawnDelay = 300;
         uint32 GetRespawnDelay() const { return m_respawnDelay; }
         // Classic 1.60 (WoW Forever): the open world respawn time after Classic.Respawn.Level*Pct (starting zones respawn fastest)
         uint32 GetClassicRespawnDelay() const;

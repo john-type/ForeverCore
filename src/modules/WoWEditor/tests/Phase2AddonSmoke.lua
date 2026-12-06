@@ -1688,20 +1688,9 @@ do
     assert(health:GetText() == "210 – 280" and armor:GetText() == "180 – 220", "Returning to a previous template must use defaults after changing selection.")
 end
 
-do
-    LoadAddon(true)
-    Reply(LastRequest("HELLO"), "OK", "HELLO")
-    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", respawnCapabilities)
-    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
-    Click(Row("Raven"))
-    Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven||1|0|14|1")
-    Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
-    local defaults = "101|12|14|210|280|0|15|180|220"
-    Reply(LastRequest("NPC_STATS|101|-|-|-|-"), "OK", defaults)
-
+local function RespawnControls()
     local amount = NamedWidget("EditBox", "WoWEditorRespawnAmount")
     local units = NamedWidget("DropdownButton", "WoWEditorRespawnUnit")
-    local level = NamedWidget("EditBox", "WoWEditorStatLevel")
     assert(units.template == "WowStyle1DropdownTemplate", "Respawn units should use the native dropdown.")
 
     local function UnitOption(name)
@@ -1727,6 +1716,23 @@ do
             "The displayed respawn amount and unit must describe the selected draft.")
     end
 
+    return amount, units, SelectUnit, CheckDuration
+end
+
+do
+    LoadAddon(true)
+    Reply(LastRequest("HELLO"), "OK", "HELLO")
+    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", respawnCapabilities)
+    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
+    Click(Row("Raven"))
+    Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven||1|0|14|1")
+    Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+    local defaults = "101|12|14|210|280|0|15|180|220"
+    Reply(LastRequest("NPC_STATS|101|-|-|-|-"), "OK", defaults)
+
+    local amount, units, SelectUnit, CheckDuration = RespawnControls()
+    local level = NamedWidget("EditBox", "WoWEditorStatLevel")
+
     local function Start(token)
         Click(Button("Preview NPC"))
         Reply(LastRequest("PREVIEW_START|101|0"), "OK", token .. "|1|101|77|103.25|200.01|12.75|45.0")
@@ -1737,14 +1743,14 @@ do
         Reply(LastRequest("SPAWN_SAVE|" .. token .. "|1" .. suffix), "OK", spawnID)
     end
 
-    CheckDuration("5", "Minutes")
+    assert(amount:GetText() == "—" and HasText("Unavailable"), "An older RSP server must not display an invented five-minute baseline.")
     Start("natural_respawn")
     Save("natural_respawn", "", "700")
-    CheckDuration("5", "Minutes")
+    assert(amount:GetText() == "—")
 
     local beforeDuration = #messages
     SelectUnit("Seconds")
-    CheckDuration("5", "Seconds")
+    CheckDuration("—", "Seconds")
     EnterExact(amount, "429496729")
     SelectUnit("Days")
     CheckDuration("429496729", "Seconds")
@@ -1755,7 +1761,7 @@ do
     CheckDuration("300", "Seconds")
     assert(#messages == beforeDuration, "Changing respawn time must not re-read or change template stats.")
     Start("equivalent_respawn")
-    Save("equivalent_respawn", "", "701")
+    Save("equivalent_respawn", "|-|-|-|-|300", "701")
     CheckDuration("300", "Seconds")
 
     local conversions = {
@@ -1824,20 +1830,150 @@ do
 
     local beforeReset = #messages
     Click(NamedWidget("Button", "WoWEditorRespawnReset"))
-    CheckDuration("5", "Minutes")
+    assert(amount:GetText() == "—")
     assert(#messages == beforeReset and level:GetText() == "42", "The respawn reset must preserve other overrides.")
     Start("reset_respawn")
     Save("reset_respawn", "|42|-|-|-", "707")
-    CheckDuration("5", "Minutes")
+    assert(amount:GetText() == "—")
 
     SelectUnit("Seconds")
     EnterExact(amount, "45")
     local beforeResetAll = #messages
     Click(NamedWidget("Button", "WoWEditorStatsReset"))
     Reply(ExpectNewRequest(beforeResetAll, "NPC_STATS|101|-|-|-|-"), "OK", defaults)
-    CheckDuration("5", "Minutes")
+    assert(amount:GetText() == "—")
     Start("reset_all_respawn")
     Save("reset_all_respawn", "", "708")
+end
+
+do
+    local function ReplyNew(request, status, value)
+        Reply(request, status, value, "0.2.1")
+    end
+
+    LoadAddon(true)
+    ReplyNew(LastRequest("HELLO"), "OK", "HELLO")
+    ReplyNew(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", "RSP," .. sliderCapabilities)
+    ReplyNew(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|4|37|101,Raven|202,Harbor Wolf|303,Coast Crane|404,Marsh Eel")
+
+    local function Select(entry, name)
+        Click(Row(name))
+        ReplyNew(LastRequest("NPC_DETAIL|" .. entry), "OK", entry .. "|" .. name .. "||1|0|14|1")
+        local before = #messages
+        ReplyNew(LastRequest("NPC_DISPLAYS|" .. entry .. "|0"), "OK", "0|77")
+        return ExpectNewRequest(before, "NPC_RESPAWN|" .. entry)
+    end
+
+    local function Start(token, entry)
+        entry = entry or 101
+        Click(Button("Preview NPC"))
+        ReplyNew(LastRequest("PREVIEW_START|" .. entry .. "|0"), "OK", token .. "|1|" .. entry .. "|77|103.25|200.01|12.75|45.0")
+    end
+
+    local function ConfirmSpawn(save, spawnID)
+        local before = #messages
+        ReplyNew(save, "OK", spawnID)
+        assert(HasText("Checking Respawn Time"), "A Save receipt alone must not present the locally entered duration as verified.")
+        return ExpectNewRequest(before, "SPAWN_RESPAWN|" .. spawnID)
+    end
+
+    local uniform = Select(101, "Raven")
+    local amount, _, SelectUnit, CheckDuration = RespawnControls()
+    assert(amount:GetText() == "—" and HasText("Reading respawn"), "No default should be displayed while waiting for server data.")
+    ReplyNew(uniform, "OK", "101|UNIFORM|125")
+    CheckDuration("125", "Seconds")
+    assert(not HasText("Varies by spawn") and not HasText("New spawn default"))
+    local beforeTarget = #messages
+    TargetCreature("Creature-0-1-0-1-101-0000000010")
+    Advance(0.5)
+    assert(#messages == beforeTarget, "Targeting a creature must not change the selected respawn context or request more data.")
+    CheckDuration("125", "Seconds")
+
+    local obsolete = Select(202, "Harbor Wolf")
+    local noSpawns = Select(303, "Coast Crane")
+    ReplyNew(obsolete, "OK", "202|UNIFORM|11")
+    assert(amount:GetText() == "—", "A stale selection response must not overwrite the new template.")
+    ReplyNew(noSpawns, "OK", "303|DEFAULT|900")
+    CheckDuration("15", "Minutes")
+    assert(HasText("New spawn default"))
+
+    ReplyNew(Select(202, "Harbor Wolf"), "OK", "202|VARIES|900")
+    CheckDuration("15", "Minutes")
+    assert(HasText("Varies by spawn"))
+    local beforeReset = #messages
+    EnterExact(amount, "8")
+    Click(NamedWidget("Button", "WoWEditorRespawnReset"))
+    CheckDuration("15", "Minutes")
+    assert(#messages == beforeReset, "Reset must restore the provided creation default without persisting changes.")
+
+    ReplyNew(Select(404, "Marsh Eel"), "ERR", "RESPAWN_UNAVAILABLE")
+    assert(amount:GetText() == "—" and HasText("Unavailable"), "Failed reads must leave the starting duration explicitly unavailable.")
+    Start("unknown_baseline", 404)
+    Click(Button("Save"))
+    local defaultRead = ConfirmSpawn(LastRequest("SPAWN_SAVE|unknown_baseline|1"), "799")
+    ReplyNew(defaultRead, "OK", "799|404|900")
+    CheckDuration("15", "Minutes")
+
+    local delayed = Select(101, "Raven")
+    SelectUnit("Seconds")
+    EnterExact(amount, "7")
+    ReplyNew(delayed, "OK", "101|UNIFORM|125")
+    CheckDuration("7", "Seconds")
+    Click(NamedWidget("Button", "WoWEditorRespawnReset"))
+    CheckDuration("125", "Seconds")
+    Start("uniform_respawn")
+    Click(Button("Save"))
+    local inheritedID = "800"
+    ReplyNew(ConfirmSpawn(LastRequest("SPAWN_SAVE|uniform_respawn|1|-|-|-|-|125"), inheritedID), "OK", inheritedID .. "|101|125")
+    CheckDuration("125", "Seconds")
+
+    amount:SetFocus()
+    amount:TypeText("1")
+    amount:ClearFocus()
+    Start("one_second")
+    Click(Button("Save"))
+    local oneSave = LastRequest("SPAWN_SAVE|one_second|1|-|-|-|-|1")
+    local beforeRetry = #messages
+    Advance(5.1)
+    assert(#messages == beforeRetry, "Save timeout must not resend a write automatically.")
+    Click(Button("Save"))
+    local oneRetry = ExpectNewRequest(beforeRetry, oneSave.command)
+    assert(oneRetry.id ~= oneSave.id)
+    ReplyNew(oneSave, "OK", "801")
+    assert(#messages == beforeRetry + 1, "A late write acknowledgment must not trigger a readback for the wrong spawn.")
+    local oneID = "18446744073709551614"
+    local oneRead = ConfirmSpawn(oneRetry, oneID)
+    ReplyNew(oneRead, "OK", oneID .. "|101|1")
+    CheckDuration("1", "Seconds")
+    assert(HasText(oneID) and not HasText("Checking Respawn Time"))
+
+    Start("five_seconds")
+    CheckDuration("1", "Seconds")
+    EnterExact(amount, "5")
+    Click(Button("Save"))
+    local fiveID = "18446744073709551613"
+    local fiveRead = ConfirmSpawn(LastRequest("SPAWN_SAVE|five_seconds|1|-|-|-|-|5"), fiveID)
+    ReplyNew(fiveRead, "OK", fiveID .. "|101|5")
+    CheckDuration("5", "Seconds")
+    assert(HasText(fiveID) and fiveRead.command ~= oneRead.command,
+        "Two saves of one template must verify their own, different persistent spawn IDs.")
+
+    local beforeDiscard = #messages
+    Click(NamedWidget("Button", "WoWEditorRespawnReset"))
+    CheckDuration("125", "Seconds")
+    Click(Button("Cancel"))
+    CheckDuration("5", "Seconds")
+    assert(#messages == beforeDiscard, "Reset uses the catalog baseline while Cancel restores the last confirmed spawn duration.")
+
+    Start("wrong_readback")
+    EnterExact(amount, "300")
+    Click(Button("Save"))
+    local wrongRead = ConfirmSpawn(LastRequest("SPAWN_SAVE|wrong_readback|1|-|-|-|-|300"), "802")
+    ReplyNew(wrongRead, "OK", oneID .. "|101|1")
+    CheckDuration("300", "Seconds")
+    assert(HasText("Respawn Time could not be confirmed"), "A different spawn's result must not be accepted as readback.")
+    Click(Button("Cancel"))
+    CheckDuration("5", "Seconds")
 end
 
 do

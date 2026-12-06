@@ -1,5 +1,7 @@
 #include "CoreMocks.h"
 #include "WoWEditorProtocol.h"
+#include <functional>
+#include <utility>
 
 void AddSC_wow_editor();
 
@@ -11,6 +13,7 @@ unsigned PlacementCalls = 0;
 unsigned CleanupCalls = 0;
 unsigned WorldCalls = 0;
 bool SpawnStatsAvailable = false;
+std::function<void(WoWEditor::CatalogReply)> RespawnCallback;
 }
 
 namespace WoWEditor::Catalog
@@ -58,6 +61,13 @@ CatalogReply Handle(Player&, std::string_view operation, std::string_view argume
 
 namespace WoWEditor::Inspector
 {
+void ReadRespawn(WorldSession&, std::string_view operation, std::string_view arguments, std::function<void(CatalogReply)> callback)
+{
+    assert((operation == "NPC_RESPAWN" && arguments == "448") ||
+        (operation == "SPAWN_RESPAWN" && arguments == "18446744073709551613"));
+    RespawnCallback = std::move(callback);
+}
+
 CatalogReply Handle(Player&, std::string_view operation, std::string_view arguments)
 {
     ++InspectorCalls;
@@ -95,7 +105,8 @@ int main()
 
     WorldSession session;
     Player sender{ &session };
-    Player other{ &session };
+    Player other{ &session, 2 };
+    session.CurrentPlayer = &sender;
     auto deliver = [&](uint32 type, std::string const& prefix, std::string const& message, Player* receiver)
     {
         PlayerScript::Script->OnAddonMessageSent(&sender, type, prefix, message, receiver);
@@ -113,79 +124,79 @@ int main()
 
     session.IsRegistered = true;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|HELLO" && session.PermissionChecks == 1);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.1|HELLO" && session.PermissionChecks == 1);
 
     session.Security = 0;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && session.PermissionChecks == 1);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && session.PermissionChecks == 1);
 
     session.Security = SEC_GAMEMASTER;
     session.CanAddNpc = false;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && session.PermissionChecks == 2);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && session.PermissionChecks == 2);
 
     ConfigState.Enabled = false;
     session.CanAddNpc = true;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|DISABLED" && session.PermissionChecks == 2);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|DISABLED" && session.PermissionChecks == 2);
 
     ConfigState.Enabled = true;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|HELLO|NOT_ALLOWED", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|BAD_REQUEST" && session.PermissionChecks == 3);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|BAD_REQUEST" && session.PermissionChecks == 3);
     assert(session.Sent == 5);
 
     session.Security = 0;
     std::string const templateInspect = "Q|1|abcd1234|NPC_INSPECT|448|COMBAT|0";
     std::string const spawnInspect = "Q|1|abcd1234|SPAWN_INSPECT|0|0";
     deliver(CHAT_MSG_WHISPER, "WoWEditor", templateInspect, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && InspectorCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && InspectorCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", spawnInspect, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && InspectorCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && InspectorCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && CatalogCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && CatalogCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG_SCROLL|0|0|", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && CatalogCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && CatalogCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|PREVIEW_CANCEL|valid-token", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && PlacementCalls == 0);
     std::string const placement = "Q|1|abcd1234|PREVIEW_SET|valid-token|1|3|9|-1|25";
     deliver(CHAT_MSG_WHISPER, "WoWEditor", placement, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && PlacementCalls == 0);
     std::string const stats = "Q|1|abcd1234|NPC_STATS|448|11|-|-|0";
     deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && PlacementCalls == 0);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|SPAWN_SAVE|valid-token|1|-|-|-|-|7200", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|FORBIDDEN" && PlacementCalls == 0);
 
     session.Security = SEC_GAMEMASTER;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", templateInspect, &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|448|Health,500" && InspectorCalls == 1);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.1|0|448|Health,500" && InspectorCalls == 1);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", spawnInspect, &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|20080531|Configured respawn,120 s" && InspectorCalls == 2);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.1|0|20080531|Configured respawn,120 s" && InspectorCalls == 2);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1,Wolf" && CatalogCalls == 1);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.1|0|1,Wolf" && CatalogCalls == 1);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_SEARCH|0|Wolf", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 1);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|RATE_LIMITED" && CatalogCalls == 1);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 1);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|RATE_LIMITED" && CatalogCalls == 1);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG_SCROLL|0|0|", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 1);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|RATE_LIMITED" && CatalogCalls == 1);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|PREVIEW_CANCEL|valid-token", &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|CANCELED" && PlacementCalls == 1);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.1|CANCELED" && PlacementCalls == 1);
 
     PlayerScript::Script->OnMapChanged(&sender);
     PlayerScript::Script->OnLogout(&sender);
     assert(CleanupCalls == 2);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG_SCROLL|0|0|", &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1|2|1,Wolf" && CatalogCalls == 2);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.1|0|1|2|1,Wolf" && CatalogCalls == 2);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && CatalogCalls == 2);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|RATE_LIMITED" && CatalogCalls == 2);
     PlayerScript::Script->OnLogout(&sender);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1|1,Wolf" && CatalogCalls == 3);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.1|0|1|1,Wolf" && CatalogCalls == 3);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", placement, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|PENDING" && PlacementCalls == 2);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|PENDING" && PlacementCalls == 2);
     std::string const capabilities = "Q|1|abcd1234|GET_EDITOR_CAPABILITIES";
     deliver(CHAT_MSG_WHISPER, "WoWEditor", capabilities, &sender);
     assert(session.LastReply.ends_with(",PREVIEW_SET,RSP"));
@@ -197,9 +208,35 @@ int main()
     deliver(CHAT_MSG_WHISPER, "WoWEditor", capabilities, &sender);
     assert(session.LastReply.ends_with(",PREVIEW_SET,RSP,NPC_STATS"));
     deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);
-    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|448|11|11|666|666|0|0|0|0" && PlacementCalls == 3);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.1|448|11|11|666|666|0|0|0|0" && PlacementCalls == 3);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);
-    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && PlacementCalls == 3);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.1|RATE_LIMITED" && PlacementCalls == 3);
+
+    std::string const respawn = "Q|1|abcdabc1|NPC_RESPAWN|448";
+    session.Security = 0;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", respawn, &sender);
+    assert(!RespawnCallback && session.LastReply == "R|1|abcdabc1|ERR|0.2.1|FORBIDDEN");
+    session.Security = SEC_GAMEMASTER;
+    unsigned const beforeRead = session.Sent;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", respawn, &sender);
+    assert(RespawnCallback && beforeRead == session.Sent);
+    std::exchange(RespawnCallback, {})({ true, "448|UNIFORM|90" });
+    assert(session.LastReply == "R|1|abcdabc1|OK|0.2.1|448|UNIFORM|90");
+
+    PlayerScript::Script->OnLogout(&sender);
+    std::string const savedRespawn = "Q|1|abcdabc2|SPAWN_RESPAWN|18446744073709551613";
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", savedRespawn, &sender);
+    session.CanAddNpc = false;
+    std::exchange(RespawnCallback, {})({ true, "18446744073709551613|448|1" });
+    assert(session.LastReply == "R|1|abcdabc2|ERR|0.2.1|FORBIDDEN");
+
+    session.CanAddNpc = true;
+    PlayerScript::Script->OnLogout(&sender);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", savedRespawn, &sender);
+    session.CurrentPlayer = &other;
+    unsigned const beforeSwap = session.Sent;
+    std::exchange(RespawnCallback, {})({ true, "18446744073709551613|448|1" });
+    assert(session.Sent == beforeSwap);
     delete PlayerScript::Script;
     delete WorldScript::Script;
 }

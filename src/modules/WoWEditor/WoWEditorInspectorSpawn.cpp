@@ -1,5 +1,6 @@
 #include "WoWEditorInspector.h"
 #include "Creature.h"
+#include "DatabaseEnv.h"
 #include "GameTime.h"
 #include "Map.h"
 #include "MovementDefines.h"
@@ -8,6 +9,7 @@
 #include "StringFormat.h"
 #include "World.h"
 #include "WorldSession.h"
+#include <charconv>
 #include <ctime>
 #include <limits>
 #include <numbers>
@@ -167,6 +169,68 @@ void AddOverrideRows(Rows& rows, Creature const& creature, CreatureData const& d
         AddFlagOverride(rows, "Spawn static flags 8", flags->StaticFlags8);
     }
 }
+}
+
+void ReadRespawn(WorldSession& session, std::string_view operation, std::string_view arguments, std::function<void(CatalogReply)> callback)
+{
+    if (arguments.empty())
+        return callback({ false, "BAD_REQUEST" });
+
+    std::uint64_t id;
+    auto const [end, error] = std::from_chars(arguments.data(), arguments.data() + arguments.size(), id);
+    if (error != std::errc{} || end != arguments.data() + arguments.size() || !id)
+        return callback({ false, "BAD_REQUEST" });
+
+    if (operation == "NPC_RESPAWN")
+    {
+        if (id > std::numeric_limits<std::uint32_t>::max())
+            return callback({ false, "BAD_REQUEST" });
+
+        auto const entry = static_cast<std::uint32_t>(id);
+        if (!sObjectMgr->GetCreatureTemplate(entry))
+            return callback({ false, "NOT_FOUND" });
+
+        // The creature table indexes entry ID. MIN and MAX distinguish all three cases in one row.
+        std::string const query = Trinity::StringFormat(
+            "SELECT MIN(spawntimesecs) AS minimumDelay, MAX(spawntimesecs) AS maximumDelay FROM creature WHERE id = {}", entry);
+        session.GetQueryProcessor().AddCallback(WorldDatabase.AsyncQuery(query.c_str())).WithCallback(
+            [entry, callback = std::move(callback)](QueryResult result)
+            {
+                if (!result)
+                    return callback({ false, "RESPAWN_UNAVAILABLE" });
+
+                Field const* fields = result->Fetch();
+                if (fields[0].IsNull())
+                    return callback({ true, Trinity::StringFormat("{}|DEFAULT|{}", entry, Creature::DefaultRespawnDelay) });
+
+                uint32 const minimum = fields[0].GetUInt32();
+                if (minimum == fields[1].GetUInt32())
+                    return callback({ true, Trinity::StringFormat("{}|UNIFORM|{}", entry, minimum) });
+
+                callback({ true, Trinity::StringFormat("{}|VARIES|{}", entry, Creature::DefaultRespawnDelay) });
+            });
+        return;
+    }
+
+    if (operation != "SPAWN_RESPAWN")
+        return callback({ false, "BAD_REQUEST" });
+
+    // A LEFT JOIN preserves the distinction between an absent spawn and a failed query.
+    std::string const query = Trinity::StringFormat(
+        "SELECT c.id, c.spawntimesecs FROM (SELECT CAST({} AS UNSIGNED) AS guid) requested "
+        "LEFT JOIN creature c ON c.guid = requested.guid", id);
+    session.GetQueryProcessor().AddCallback(WorldDatabase.AsyncQuery(query.c_str())).WithCallback(
+        [id, callback = std::move(callback)](QueryResult result)
+        {
+            if (!result)
+                return callback({ false, "RESPAWN_UNAVAILABLE" });
+
+            Field const* fields = result->Fetch();
+            if (fields[0].IsNull())
+                return callback({ false, "NOT_FOUND" });
+
+            callback({ true, Trinity::StringFormat("{}|{}|{}", id, fields[0].GetUInt32(), fields[1].GetUInt32()) });
+        });
 }
 
 std::string_view AddSpawnRows(Rows& rows, Player& player, std::uint64_t& spawnId)

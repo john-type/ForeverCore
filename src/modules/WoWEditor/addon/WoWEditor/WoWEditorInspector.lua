@@ -19,8 +19,31 @@ local statForLabel = {
 }
 local maxOffset = 64
 local respawnUnits = { { "Seconds", 1 }, { "Minutes", 60 }, { "Hours", 3600 }, { "Days", 86400 } }
-local defaultRespawnAmount, defaultRespawnUnit, defaultRespawnSeconds = 5, 2, 300
 local maxRespawnSeconds = 429496729
+local unknownRespawn = { unit = 1 }
+local respawnStatusText = { VARIES = "Varies by spawn", DEFAULT = "New spawn default", UNAVAILABLE = "Unavailable" }
+local respawnSourceText = {
+    UNIFORM = "Reset uses the shared delay from this creature's existing spawns.",
+    VARIES = "Existing spawns use different delays. Reset uses the realm's new-spawn default.",
+    DEFAULT = "No existing spawns were found. Reset uses the realm's new-spawn default.",
+    UNAVAILABLE = "The starting delay could not be read. Leaving it blank uses the server's new-spawn default.",
+}
+
+local function ExactRespawn(seconds)
+    if seconds == 0 then return { amount = 0, unit = 1 } end
+    for unit = #respawnUnits, 1, -1 do
+        local multiplier = respawnUnits[unit][2]
+        if seconds % multiplier == 0 then return { amount = seconds / multiplier, unit = unit } end
+    end
+end
+
+local function RespawnSeconds(draft)
+    return draft.amount and draft.amount * respawnUnits[draft.unit][2]
+end
+
+local function SameRespawn(first, second)
+    return first.amount == second.amount and first.unit == second.unit
+end
 
 function editor.GetCreatureStatError(code)
     return statErrors[code]
@@ -115,7 +138,7 @@ local function AddLabeledRow(parent, name, index, compact)
     label:SetPoint("LEFT", 5, 0)
     label:SetTextColor(0.25, 0.13, 0.055)
     label:SetText(name)
-    return row
+    return row, label
 end
 
 local function AddNumberInput(parent, name, width, rightOffset, maxLetters)
@@ -135,13 +158,13 @@ local function AddNumberInput(parent, name, width, rightOffset, maxLetters)
     return input
 end
 
-local function AddRespawnTooltip(control)
+local function AddRespawnTooltip(control, text)
     local function HideTooltip(owner)
         if GameTooltip:IsOwned(owner) then GameTooltip:Hide() end
     end
     control:HookScript("OnEnter", function(owner)
         GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
-        GameTooltip:SetText("Configured time before this spawn can return after death. Realm settings and corpse handling can change the actual wait.", 1, 0.82, 0, 1, true)
+        GameTooltip:SetText(text(), 1, 0.82, 0, 1, true)
         GameTooltip:Show()
     end)
     control:HookScript("OnLeave", HideTooltip)
@@ -175,17 +198,17 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         rows[stat] = { frame = row, value = value, input = input, reset = reset, custom = custom, rule = rule }
     end
 
-    local respawnRow = AddLabeledRow(parent, "Respawn Time", #stats + 1, true)
+    local respawnRow, respawnLabel = AddLabeledRow(parent, "Respawn Time", #stats + 1, true)
     respawnRow:EnableMouse(true)
+    local respawnStatus = respawnRow:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    respawnStatus:SetPoint("BOTTOMLEFT", 5, 1)
+    respawnStatus:SetTextColor(0.37, 0.22, 0.10)
     local respawnInput = AddNumberInput(respawnRow, "WoWEditorRespawnAmount", 82, -192, 12)
     local respawnUnitButton = CreateFrame("DropdownButton", "WoWEditorRespawnUnit", respawnRow, "WowStyle1DropdownTemplate")
     respawnUnitButton:SetPoint("RIGHT", -81, 0)
     respawnUnitButton:SetSize(96, 24)
     local resetRespawn = AddButton(respawnRow, "WoWEditorRespawnReset", "Reset", 61)
     resetRespawn:SetPoint("RIGHT", -5, 0)
-    AddRespawnTooltip(respawnRow)
-    AddRespawnTooltip(respawnInput)
-    AddRespawnTooltip(respawnUnitButton)
     respawnRow:Hide()
 
     local resetAll = AddButton(parent, "WoWEditorStatsReset", "Reset to Default", 130)
@@ -193,10 +216,25 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     local entry, state
     local savedDraft = {}
     local statMode, canEdit, unavailable = false, false, false
-    local showRespawn, canEditRespawn, respawnDirty = false, false, false
-    local respawnAmount, respawnUnit = defaultRespawnAmount, defaultRespawnUnit
-    local savedRespawnAmount, savedRespawnUnit = respawnAmount, respawnUnit
+    local showRespawn, canEditRespawn, canReadRespawn = false, false, false
+    local respawn
     local inspector = {}
+
+    local function RespawnTooltipText()
+        local source = respawn and respawnSourceText[respawn.source]
+        local explanation = "Configured delay for a newly placed creature. Realm settings and a remaining corpse can change when it returns."
+        local seconds = respawn and RespawnSeconds(respawn.draft)
+        if seconds and (seconds == 0 or seconds > maxRespawnSeconds) then
+            explanation = explanation .. " Enter a supported delay before saving."
+        elseif respawn and respawn.saved and not respawn.dirty and seconds == RespawnSeconds(respawn.saved) then
+            explanation = "The value matches the last saved spawn. " .. explanation
+        end
+        return source and (source .. "\n\n" .. explanation) or explanation
+    end
+
+    AddRespawnTooltip(respawnRow, RespawnTooltipText)
+    AddRespawnTooltip(respawnInput, RespawnTooltipText)
+    AddRespawnTooltip(respawnUnitButton, RespawnTooltipText)
 
     local function HasUncommittedInput()
         for _, stat in ipairs(stats) do
@@ -231,12 +269,16 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         respawnRow:SetShown(showRespawn)
         respawnInput:SetEnabled(canEditRespawn)
         respawnUnitButton:SetEnabled(canEditRespawn)
-        local respawnChanged = respawnDirty or respawnAmount ~= defaultRespawnAmount or respawnUnit ~= defaultRespawnUnit
-        resetRespawn:SetEnabled(canEditRespawn and respawnChanged)
-        local respawnText = tostring(respawnAmount)
-        if not respawnDirty and respawnInput:GetText() ~= respawnText then respawnInput:SetText(respawnText) end
+        local draft = respawn and respawn.draft or unknownRespawn
+        local respawnChanged = respawn and (respawn.dirty or not SameRespawn(draft, respawn.baseline or unknownRespawn))
+        resetRespawn:SetEnabled(canEditRespawn and not not respawnChanged)
+        local status = respawn and (respawn.source == nil and "Reading respawn…" or respawnStatusText[respawn.source])
+        respawnLabel:SetPoint("LEFT", 5, status and 5 or 0)
+        respawnStatus:SetText(status or "")
+        local respawnText = draft.amount and tostring(draft.amount) or "—"
+        if not (respawn and respawn.dirty) and respawnInput:GetText() ~= respawnText then respawnInput:SetText(respawnText) end
         resetAll:SetShown(showEditing or showRespawn)
-        resetAll:SetEnabled((canEdit and not not changed) or (canEditRespawn and respawnChanged))
+        resetAll:SetEnabled((canEdit and not not changed) or (canEditRespawn and not not respawnChanged))
     end
 
     local function NewState(draft)
@@ -289,34 +331,42 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             :format(math.floor(maxRespawnSeconds / respawnUnits[unit][2]), respawnUnits[unit][1]:lower()))
     end
 
+    local function SetRespawn(draft)
+        local unitChanged = respawn.draft.unit ~= draft.unit
+        respawn.draft, respawn.dirty = draft, false
+        if unitChanged then respawnUnitButton:GenerateMenu() end
+    end
+
+    local function RestoreUntouchedRespawn()
+        if not respawn.touched and not respawn.dirty then
+            SetRespawn(respawn.baseline or unknownRespawn)
+        end
+    end
+
     local function CommitRespawn()
-        if not respawnDirty then return end
-        respawnDirty = false
+        if not respawn or not respawn.dirty then return end
+        respawn.dirty = false
         if not canEditRespawn then return end
 
         local text = respawnInput:GetText():match("^%s*(.-)%s*$")
         local amount = text:match("^%d+$") and tonumber(text)
-        if ValidRespawn(amount, respawnUnit) then
-            respawnAmount = amount
+        local unit = respawn.draft.unit
+        if ValidRespawn(amount, unit) then
+            respawn.draft, respawn.touched = { amount = amount, unit = unit }, true
         else
-            InvalidRespawn(respawnUnit)
+            InvalidRespawn(unit)
+            RestoreUntouchedRespawn()
         end
         Draw()
         onInteraction()
     end
 
-    local function SetRespawn(amount, unit)
-        local unitChanged = respawnUnit ~= unit
-        respawnAmount, respawnUnit, respawnDirty = amount, unit, false
-        respawnInput:ClearFocus()
-        if unitChanged then respawnUnitButton:GenerateMenu() end
-    end
-
     local function PickRespawnUnit(unit)
         if not canEditRespawn then return end
         CommitRespawn()
-        if ValidRespawn(respawnAmount, unit) then
-            respawnUnit = unit
+        local amount = respawn.draft.amount
+        if amount == nil or ValidRespawn(amount, unit) then
+            respawn.draft, respawn.touched = { amount = amount, unit = unit }, true
             respawnInput:ClearFocus()
         else
             InvalidRespawn(unit)
@@ -326,7 +376,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     end
 
     local function IsRespawnUnitSelected(unit)
-        return respawnUnit == unit
+        return (respawn and respawn.draft or unknownRespawn).unit == unit
     end
 
     respawnUnitButton:SetupMenu(function(_, description)
@@ -335,8 +385,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         end
     end)
     respawnInput:HookScript("OnTextChanged", function(_, fromUser)
-        if canEditRespawn and fromUser and not respawnDirty then
-            respawnDirty = true
+        if canEditRespawn and fromUser and not respawn.dirty then
+            respawn.dirty = true
             Draw()
             onInteraction()
         end
@@ -348,14 +398,19 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         input:ClearFocus()
     end)
     respawnInput:SetScript("OnEscapePressed", function(input)
-        respawnDirty = false
+        if respawn then
+            respawn.dirty = false
+            RestoreUntouchedRespawn()
+        end
         Draw()
         input:ClearFocus()
         onInteraction()
     end)
     resetRespawn:SetScript("OnClick", function()
         if not canEditRespawn then return end
-        SetRespawn(defaultRespawnAmount, defaultRespawnUnit)
+        respawn.touched = false
+        SetRespawn(respawn.baseline or unknownRespawn)
+        respawnInput:ClearFocus()
         Draw()
         onInteraction()
     end)
@@ -395,7 +450,11 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             DiscardInput()
             state.draft, state.failed = {}, nil
         end
-        if canEditRespawn then SetRespawn(defaultRespawnAmount, defaultRespawnUnit) end
+        if canEditRespawn then
+            respawn.touched = false
+            SetRespawn(respawn.baseline or unknownRespawn)
+            respawnInput:ClearFocus()
+        end
         Draw()
         onInteraction()
     end)
@@ -411,7 +470,20 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
 
     function inspector:RememberSavedStats()
         savedDraft = statMode and state and state.confirmed or {}
-        savedRespawnAmount, savedRespawnUnit = respawnAmount, respawnUnit
+    end
+
+    function inspector:RespawnDraftRevision()
+        return showRespawn and respawn and { selection = respawn, draft = respawn.draft } or nil
+    end
+
+    function inspector:ConfirmSavedRespawn(savedEntry, seconds, revision)
+        if entry ~= savedEntry or not respawn or type(seconds) ~= "number" or seconds < 0
+            or seconds > 4294967295 or seconds % 1 ~= 0 or (revision and revision.selection ~= respawn) then return end
+        local submitted = revision and revision.draft or respawn.draft
+        respawn.saved = RespawnSeconds(submitted) == seconds and submitted or ExactRespawn(seconds)
+        respawn.touched = true
+        if submitted == respawn.draft and not respawn.dirty then SetRespawn(respawn.saved) end
+        Draw()
     end
 
     function inspector:DiscardDraft()
@@ -421,17 +493,28 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         if hadChanges or state.failed then
             state = NewState(statMode and savedDraft or nil)
         end
-        SetRespawn(savedRespawnAmount, savedRespawnUnit)
+        if respawn then
+            respawn.touched = respawn.saved ~= nil
+            SetRespawn(respawn.saved or respawn.baseline or unknownRespawn)
+            respawnInput:ClearFocus()
+        end
         Draw()
     end
 
     function inspector:HasUnsavedChanges()
         return state and ((statMode and (not SameDraft(state.draft, savedDraft) or HasUncommittedInput()))
-            or (showRespawn and (respawnDirty or respawnAmount ~= savedRespawnAmount or respawnUnit ~= savedRespawnUnit)))
+            or (showRespawn and respawn and (respawn.dirty
+                or not SameRespawn(respawn.draft, respawn.saved or respawn.baseline or unknownRespawn))))
     end
 
     function inspector:CanSave()
-        if showRespawn and respawnDirty then return false end
+        if showRespawn and respawn then
+            local seconds = RespawnSeconds(respawn.draft)
+            if respawn.dirty or (seconds == nil and canReadRespawn and not respawn.source)
+                or (seconds and (seconds == 0 or seconds > maxRespawnSeconds)) then
+                return false
+            end
+        end
         if not statMode or not state then return true end
         return not state.waiting and not state.blocked and not HasUncommittedInput() and SameDraft(state.draft, state.confirmed)
     end
@@ -443,8 +526,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     end
 
     function inspector:SaveRespawnSeconds()
-        local seconds = respawnAmount * respawnUnits[respawnUnit][2]
-        if showRespawn and seconds ~= defaultRespawnSeconds then return seconds end
+        if showRespawn and respawn then return RespawnSeconds(respawn.draft) end
     end
 
     function inspector:ContextChanged()
@@ -458,12 +540,43 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             DiscardInput()
             entry = newEntry
             savedDraft = {}
-            savedRespawnAmount, savedRespawnUnit = defaultRespawnAmount, defaultRespawnUnit
-            SetRespawn(defaultRespawnAmount, defaultRespawnUnit)
+            if respawn then respawn.dirty = false end
+            respawnInput:ClearFocus()
+            respawn = entry and { draft = unknownRespawn, source = not canReadRespawn and "UNAVAILABLE" or nil }
+            respawnUnitButton:GenerateMenu()
             state = entry and NewState()
             canEdit, canEditRespawn = false, false
             Draw()
         end
+    end
+
+    local function UpdateRespawn(ready)
+        if not ready or not canReadRespawn or not respawn or respawn.waiting or respawn.source then return false end
+        local current, template = respawn, entry
+        current.waiting = true
+        if request("NPC_RESPAWN", { template }, function(result, payload)
+            if current ~= respawn then return end
+            current.waiting = false
+            if result == "LOCAL" and payload == "CANCELED" then return end
+
+            local subject, source, seconds
+            if result == "OK" and type(payload) == "string" and #payload <= 200 then
+                subject, source, seconds = payload:match("^(%d+)|([A-Z]+)|(%d+)$")
+                seconds = tonumber(seconds)
+            end
+            if subject == tostring(template) and (source == "UNIFORM" or source == "VARIES" or source == "DEFAULT")
+                and seconds and seconds <= 4294967295 then
+                current.source, current.baseline = source, ExactRespawn(seconds)
+                RestoreUntouchedRespawn()
+            else
+                current.source = "UNAVAILABLE"
+            end
+            Draw()
+        end) then
+            return true
+        end
+        current.waiting = false
+        return false
     end
 
     local function UpdateStats(active, ready)
@@ -506,7 +619,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         end
     end
 
-    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported)
+    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported, respawnReadsSupported)
         if not statsSupported then unavailable = false end
         local newMode = not not (statsSupported and not unavailable)
         if statMode ~= newMode and state then
@@ -517,16 +630,27 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         local newEditable = not not (newMode and state and editable)
         local newShowRespawn = not not respawnSupported
         local newEditRespawn = not not (newShowRespawn and state and editable)
+        local newReadRespawn = not not (newShowRespawn and respawnReadsSupported)
+        local readChanged = canReadRespawn ~= newReadRespawn
+        if readChanged and respawn then
+            if newReadRespawn and respawn.source == "UNAVAILABLE" then
+                respawn.source = nil
+            elseif not newReadRespawn and not respawn.source then
+                respawn.source = "UNAVAILABLE"
+            end
+        end
         local respawnVisibilityChanged = showRespawn ~= newShowRespawn
         if respawnVisibilityChanged then
             for index, stat in ipairs(stats) do LayoutRow(rows[stat].frame, index, newShowRespawn) end
             rows.Armor.rule:SetShown(newShowRespawn)
         end
-        if statMode ~= newMode or canEdit ~= newEditable or respawnVisibilityChanged or canEditRespawn ~= newEditRespawn then
+        if statMode ~= newMode or canEdit ~= newEditable or respawnVisibilityChanged or canEditRespawn ~= newEditRespawn or readChanged then
             statMode, canEdit = newMode, newEditable
             showRespawn, canEditRespawn = newShowRespawn, newEditRespawn
+            canReadRespawn = newReadRespawn
             Draw()
         end
+        if UpdateRespawn(ready) then return end
         if statMode then
             UpdateStats(active, ready)
             return

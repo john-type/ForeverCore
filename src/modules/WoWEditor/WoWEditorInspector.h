@@ -3,10 +3,12 @@
 
 #include "WoWEditorProtocol.h"
 #include <cstdint>
+#include <functional>
 #include <utility>
 #include <vector>
 
 class Player;
+class WorldSession;
 struct CreatureTemplate;
 
 namespace WoWEditor::Inspector
@@ -21,6 +23,7 @@ struct LevelRange
 };
 
 CatalogReply Handle(Player& player, std::string_view operation, std::string_view arguments);
+void ReadRespawn(WorldSession& session, std::string_view operation, std::string_view arguments, std::function<void(CatalogReply)> callback);
 std::optional<LevelRange> GetTemplateLevelRange(Player const& player, CreatureTemplate const& creature);
 void AddCombatRows(Rows& rows, Player const& player, CreatureTemplate const& creature);
 std::string_view AddSpawnRows(Rows& rows, Player& player, std::uint64_t& spawnId);

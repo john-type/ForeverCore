@@ -8,12 +8,13 @@ namespace WoWEditor
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.2.0";
+constexpr std::string_view ModuleVersion = "0.2.1";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
-constexpr std::array<std::string_view, 7> CatalogOperations =
+constexpr std::array<std::string_view, 9> CatalogOperations =
 {
-    "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS", "NPC_INSPECT", "SPAWN_INSPECT"
+    "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS", "NPC_INSPECT", "SPAWN_INSPECT",
+    "NPC_RESPAWN", "SPAWN_RESPAWN"
 };
 constexpr std::array<std::string_view, 8> PlacementOperations =
 {

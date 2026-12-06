@@ -305,7 +305,7 @@ end
 local function UpdateControls()
     local canPlace = not busy and not preview and not deleteStage
     local canBrowse = CanBrowse()
-    local saving = busy == "SPAWN_SAVE" or (preview and preview.saveUnconfirmed)
+    local saving = busy == "SPAWN_SAVE" or busy == "SPAWN_RESPAWN" or (preview and preview.saveUnconfirmed)
     view.search:SetEnabled(canBrowse)
     view.query:SetEnabled(canBrowse)
     if view.query.clearButton then
@@ -331,7 +331,7 @@ local function UpdateControls()
     view.inspector:Update(Supported("NPC_INSPECT"), Supported("NPC_STATS"), view.activeTab == "GENERAL",
         not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
         not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed),
-        Supported("RSP"))
+        Supported("RSP"), Supported("NPC_RESPAWN"))
     view.save:SetEnabled(CanSavePlacement() or false)
     view.cancel:SetEnabled((not busy and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
 end
@@ -345,11 +345,7 @@ local function HandleError(operation, value, localMessage, moduleVersion)
     local fields = Fields(value, "|")
     local code = fields[1]
     local spawnID = #fields == 2 and SpawnID(fields[2])
-    if code == "SAVED_WITHOUT_LIVE_SPAWN" and spawnID then
-        preview = nil
-        view.inspector:RememberSavedStats()
-        Notice("Saved spawn " .. spawnID .. ". It could not be loaded in the world.")
-    elseif code == "SAVE_UNCONFIRMED" and spawnID then
+    if code == "SAVE_UNCONFIRMED" and spawnID then
         preview = nil
         view.inspector:DiscardDraft()
         Notice("Save unconfirmed for spawn " .. spawnID .. ". Check the server before placing it again.")
@@ -361,7 +357,8 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         Notice("Delete unconfirmed for spawn " .. spawnID .. ". Check the server before trying again.")
     elseif code == "DISABLED" or (code == "FORBIDDEN"
         and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS"
-            or operation == "NPC_INSPECT" or operation == "NPC_STATS")) then
+            or operation == "NPC_INSPECT" or operation == "NPC_STATS"
+            or operation == "NPC_RESPAWN" or operation == "SPAWN_RESPAWN")) then
         local shown = view.frame:IsShown() or editor.IsConnectionShown()
         capabilities, catalog = nil, nil
         preview, previewStartUnconfirmed = nil, false
@@ -454,7 +451,7 @@ local function RequestGeneral(operation, args, onReply)
     return false
 end
 
-local function Request(operation, args, progress, onSuccess)
+local function Request(operation, args, progress, onSuccess, onFailure)
     if busy or not Supported(operation) then
         return
     end
@@ -481,6 +478,8 @@ local function Request(operation, args, progress, onSuccess)
                         Notice("The server returned an invalid response.")
                     end
                 end
+            elseif onFailure then
+                onFailure(value, message, moduleVersion)
             else
                 HandleError(operation, value, message, moduleVersion)
             end
@@ -1031,7 +1030,7 @@ local function CancelPreview()
         if CanCancelDraft() then
             view.inspector:DiscardDraft()
             if generalInFlight then editor.AbandonBackgroundRequest() end
-            Notice("Creature stat changes discarded.")
+            Notice("Creature changes discarded.")
             UpdateControls()
         end
         return
@@ -1052,23 +1051,60 @@ local function SaveSpawn()
         return
     end
     local args = { preview.token, preview.revision }
+    local entry = selected
     local respawn = view.inspector:SaveRespawnSeconds()
+    local draftRevision = view.inspector:RespawnDraftRevision()
     local stats = view.inspector:SaveArguments()
     if respawn and not stats then stats = { "-", "-", "-", "-" } end
     for _, value in ipairs(stats or {}) do
         args[#args + 1] = value
     end
     if respawn then args[#args + 1] = respawn end
-    Request("SPAWN_SAVE", args, "Saving the spawn...", function(value)
-        local spawnID = SpawnID(value)
-        if not spawnID then
-            return
-        end
+
+    local function Saved(spawnID, extra)
         preview = nil
         view.inspector:RememberSavedStats()
-        Notice("Saved spawn " .. spawnID .. ".")
+        local message = "Saved spawn " .. spawnID .. "." .. (extra or "")
+        if not Supported("SPAWN_RESPAWN") then
+            if respawn then view.inspector:ConfirmSavedRespawn(entry, respawn, draftRevision) end
+            Notice(message)
+            return
+        end
+
+        local unconfirmed = message .. " Respawn Time could not be confirmed."
+        Request("SPAWN_RESPAWN", { spawnID }, message .. " Checking Respawn Time...", function(value)
+            local fields = Fields(value, "|")
+            local seconds = #fields == 3 and UInt(fields[3])
+            if not seconds or fields[1] ~= spawnID or UInt(fields[2]) ~= entry then
+                Notice(unconfirmed)
+                return true
+            end
+            view.inspector:ConfirmSavedRespawn(entry, seconds, draftRevision)
+            Notice(respawn and seconds ~= respawn and (message .. (" Respawn Time now reads %d seconds."):format(seconds)) or message)
+            return true
+        end, function(value, localMessage, moduleVersion)
+            if value == "DISABLED" or value == "FORBIDDEN" then
+                HandleError("SPAWN_RESPAWN", value, localMessage, moduleVersion)
+            else
+                Notice(unconfirmed)
+            end
+        end)
+    end
+
+    Request("SPAWN_SAVE", args, "Saving the spawn...", function(value)
+        local spawnID = SpawnID(value)
+        if not spawnID then return end
+        Saved(spawnID)
         PlayKit(SOUNDKIT.IG_MAINMENU_OPTION)
         return true
+    end, function(value, localMessage, moduleVersion)
+        local fields = Fields(value, "|")
+        local spawnID = #fields == 2 and SpawnID(fields[2])
+        if fields[1] == "SAVED_WITHOUT_LIVE_SPAWN" and spawnID then
+            Saved(spawnID, " It could not be loaded in the world.")
+        else
+            HandleError("SPAWN_SAVE", value, localMessage, moduleVersion)
+        end
     end)
 end
 
@@ -1475,6 +1511,11 @@ function editor.CheckCapabilities()
         local discovered = {}
         for _, operation in ipairs(Fields(value, ",")) do
             discovered[operation] = true
+        end
+        local major, minor, patch = moduleVersion:match("^(%d+)%.(%d+)%.(%d+)$")
+        if discovered.RSP and major and (tonumber(major) > 0 or tonumber(minor) > 2
+            or (tonumber(minor) == 2 and tonumber(patch) >= 1)) then
+            discovered.NPC_RESPAWN, discovered.SPAWN_RESPAWN = true, true
         end
         if not ((discovered.NPC_CATALOG_SCROLL or discovered.NPC_CATALOG or discovered.NPC_SEARCH)
             and discovered.NPC_DETAIL and discovered.NPC_DISPLAYS) then

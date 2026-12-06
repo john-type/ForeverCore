@@ -6,11 +6,24 @@ Health and Mana are maximum values. Armor is the base value before temporary eff
 
 ## Respawn Time
 
-**Respawn Time** defaults to **5 Minutes**. Choose **Seconds**, **Minutes**, **Hours**, or **Days** and enter a positive whole number. The server accepts up to 429,496,729 seconds so the Classic realm multiplier can safely scale the delay. Zero is reserved from editor use because the core treats it differently for ordinary spawns and dungeon bosses. The configured delay remains subject to realm settings, Classic level modifiers, dynamic respawn scaling, and corpse handling.
+**Respawn Time** starts at the configured delay when the selected creature's existing spawns all use the same value. **Varies by spawn** means the spawns use different delays, so the new placement starts from the server's creation default. An entry with no existing spawns shows **New spawn default**. If the server can't supply the data, the row shows **Unavailable**. You can still enter a duration, or leave it blank to use the server's default. Targeting a creature in the world leaves the catalog selection intact.
 
-Respawn Time uses `creature.spawntimesecs` on the new spawn. To install this update on an existing WoWEditor setup, rebuild worldserver and replace the addon folder. This feature uses the existing schema and works independently of the optional stat override migration. Reset restores **5 Minutes**, and a successful Save keeps the amount and unit available for your next placement.
+Choose **Seconds**, **Minutes**, **Hours**, or **Days** and enter a positive whole number. The server accepts up to 429,496,729 seconds so the Classic realm multiplier can safely scale the delay. Historical configured values outside that range are displayed as stored. Enter a supported value to use that template for a new placement. Reset restores the starting value for the catalog entry. Cancel restores the last confirmed choice for that entry, or the starting value if you have yet to save a spawn.
 
-To check it in-game, place two spawns of the same creature with distinct delays, such as **1 Minute** and **2 Hours**. Target each and use `.npc info` to see the configured delay. Kill the shorter-delay spawn and watch it respawn, accounting for modifiers and corpse decay. Check the configured delays again after leaving the grid and after restarting the worldserver.
+Respawn Time uses `creature.spawntimesecs` on the new spawn. The addon reads back the exact saved spawn ID and keeps its confirmed delay ready for your next placement. This feature uses the existing schema and works independently of the optional stat override migration.
+
+### Live respawn check
+
+1. Create two test spawns of the same creature using **Preview NPC** and **Save**. Set one to **1 Second** and the other to **5 Seconds**. Record each spawn ID from the save notice.
+2. In the world database, query both IDs and expect `spawntimesecs` to be `1` and `5`, respectively. Target each spawn in turn and run `.npc info`. Verify the printed spawn ID and configured delay. The command also shows any scheduled time remaining.
+3. Kill a test spawn on a loaded outdoor grid and note when it dies, when the corpse disappears, and when the creature returns. Try a longer delay if both short settings appear alike. From death, ordinary world spawns can count down while the corpse is still present. An outstanding corpse can then hold a due respawn until a later check. Compatibility-mode spawns schedule corpse decay as part of their timer. Realm modifiers and polling can also affect the observed return.
+4. Leave the grid long enough for it to unload, return, and check `.npc info` again. Restart worldserver and repeat the SQL and live checks for both IDs.
+
+```sql
+SELECT guid, id, spawntimesecs
+FROM creature
+WHERE guid IN (YOUR_ONE_SECOND_SPAWN_ID, YOUR_FIVE_SECOND_SPAWN_ID);
+```
 
 ## Install the update
 
@@ -30,7 +43,7 @@ To check it in-game, place two spawns of the same creature with distinct delays,
 
 The addon detects `NPC_STATS` through `GET_EDITOR_CAPABILITIES`. `NPC_STATS|entry|level|health|mana|armor` previews the result of a draft. The four override positions use a whole number or `-` to inherit. The reply identifies the entry and gives a minimum and maximum for each stat, with `-|-` for an unavailable value. `SPAWN_SAVE|token|positionRevision` accepts the same four optional suffix fields. The server validates them again against the preview's template before writing. Older addons can continue submitting the original save request.
 
-The `RSP` capability allows a configured respawn duration in seconds after the four stat fields, for example `SPAWN_SAVE|token|positionRevision|-|-|-|-|7200`. The server applies the delay before preparing the spawn insert and verifies it against the saved row. Retrying an unconfirmed save uses the same duration, position revision, and stat fields.
+The `RSP` capability allows a configured respawn duration in seconds after the four stat fields, for example `SPAWN_SAVE|token|positionRevision|-|-|-|-|5`. The server applies the delay before preparing the spawn insert and verifies it against the saved row. Retrying an unconfirmed save uses the same duration, position revision, and stat fields. Module version 0.2.1 adds `NPC_RESPAWN|entry` for the indexed catalog summary and `SPAWN_RESPAWN|spawnId` for exact saved-spawn readback. These queries use the existing creature table.
 
 ## In-game acceptance checks
 

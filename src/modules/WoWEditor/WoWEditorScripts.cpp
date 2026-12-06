@@ -16,6 +16,27 @@
 
 namespace
 {
+bool IsEnabled()
+{
+    return sConfigMgr->GetBoolDefault("WoWEditor.Enable", false, true);
+}
+
+bool IsAuthorized(WorldSession& session)
+{
+    return session.GetSecurity() >= SEC_GAMEMASTER && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD);
+}
+
+void SendReply(Player& player, WorldSession& session, WoWEditor::Request const& request, WoWEditor::CatalogReply const& reply)
+{
+    std::string const response = WoWEditor::FormatReply(request, { reply.Ok, reply.Value });
+    TC_LOG_DEBUG("scripts.woweditor", "WoWEditor request {} operation {} status {}", request.Id, request.Operation,
+        reply.Ok ? "OK" : std::string_view(reply.Value).substr(0, reply.Value.find('|')));
+
+    WorldPackets::Chat::Chat packet;
+    packet.Initialize(CHAT_MSG_WHISPER, LANG_ADDON, &player, &player, response, 0, "", DEFAULT_LOCALE, WoWEditor::Prefix);
+    session.SendPacket(packet.Write());
+}
+
 class WoWEditorAddonScript final : public PlayerScript
 {
 public:
@@ -34,17 +55,14 @@ public:
         if (!request)
             return;
 
-        bool const enabled = sConfigMgr->GetBoolDefault("WoWEditor.Enable", false, true);
-        bool const authorized = enabled && session->GetSecurity() >= SEC_GAMEMASTER && session->HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD);
-        WoWEditor::CatalogReply const reply = Dispatch(*player, *session, *request, enabled, authorized);
-        std::string const response = WoWEditor::FormatReply(*request, { reply.Ok, reply.Value });
-
-        TC_LOG_DEBUG("scripts.woweditor", "WoWEditor request {} operation {} status {}", request->Id, request->Operation,
-            reply.Ok ? "OK" : std::string_view(reply.Value).substr(0, reply.Value.find('|')));
-
-        WorldPackets::Chat::Chat packet;
-        packet.Initialize(CHAT_MSG_WHISPER, LANG_ADDON, player, player, response, 0, "", DEFAULT_LOCALE, WoWEditor::Prefix);
-        session->SendPacket(packet.Write());
+        bool const enabled = IsEnabled();
+        bool const authorized = enabled && IsAuthorized(*session);
+        if (authorized && request->Error.empty() && (request->Operation == "NPC_RESPAWN" || request->Operation == "SPAWN_RESPAWN"))
+        {
+            ReadRespawn(*player, *session, *request);
+            return;
+        }
+        SendReply(*player, *session, *request, Dispatch(*player, *session, *request, enabled, authorized));
     }
 
     void OnLogout(Player* player) override
@@ -66,7 +84,34 @@ private:
         Clock::time_point NextSearch;
         Clock::time_point NextPlacement;
         Clock::time_point NextStats;
+        Clock::time_point NextRespawn;
     };
+
+    void ReadRespawn(Player& player, WorldSession& session, WoWEditor::Request const& request)
+    {
+        Clock::time_point& next = _limits[session.GetAccountId()].NextRespawn;
+        Clock::time_point const now = Clock::now();
+        if (now < next)
+        {
+            SendReply(player, session, request, { false, "RATE_LIMITED" });
+            return;
+        }
+        next = now + std::chrono::milliseconds(60);
+
+        WoWEditor::Inspector::ReadRespawn(session, request.Operation, request.Arguments,
+            [&session, owner = player.GetGUID(), id = std::string(request.Id), operation = std::string(request.Operation)](WoWEditor::CatalogReply reply)
+            {
+                // The query processor belongs to the session. It may finish after a character swap.
+                Player* current = session.GetPlayer();
+                if (!current || current->GetGUID() != owner || !session.IsAddonRegistered(WoWEditor::Prefix))
+                    return;
+                if (!IsEnabled())
+                    reply = { false, "DISABLED" };
+                else if (!IsAuthorized(session))
+                    reply = { false, "FORBIDDEN" };
+                SendReply(*current, session, { id, operation, {} }, reply);
+            });
+    }
 
     WoWEditor::CatalogReply Dispatch(Player& player, WorldSession& session, WoWEditor::Request const& request, bool enabled, bool authorized)
     {

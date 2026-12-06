@@ -39,10 +39,12 @@ struct WorldSession
     unsigned PermissionChecks = 0;
     unsigned Sent = 0;
     std::string LastReply;
+    Player* CurrentPlayer = nullptr;
 
     bool IsAddonRegistered(std::string_view prefix) const { return IsRegistered && prefix == "WoWEditor"; }
     uint32 GetSecurity() const { return Security; }
     uint32 GetAccountId() const { return 123; }
+    Player* GetPlayer() const { return CurrentPlayer; }
     bool HasPermission(uint32 perm)
     {
         if (perm == rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP)
@@ -61,7 +63,9 @@ struct WorldSession
 struct Player
 {
     WorldSession* Session;
+    uint64 Guid = 1;
     WorldSession* GetSession() const { return Session; }
+    uint64 GetGUID() const { return Guid; }
 };
 
 struct PlayerScript
