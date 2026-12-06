@@ -504,10 +504,21 @@ local function UpdateDisplay()
     view.showModel(displays[math.max(1, displayIndex)], "No model preview")
 end
 
+local function SetCreatureName(name, classification)
+    local heading = name or "Select an NPC"
+    if classification == 1 or classification == 2 then
+        local star = C_Texture.GetAtlasExists("PetJournal-FavoritesIcon")
+            and "|A:PetJournal-FavoritesIcon:13:13:0:0|a" or "|cffffcf56★|r"
+        heading = heading .. " " .. star
+    end
+    view.name:SetText(heading)
+    view.modelPanel:SetTitle(name or "Model Preview")
+end
+
 local function ClearSelection()
     selected, detail = nil, nil
     displays, nextDisplay, displayIndex = {}, 0, 0
-    view.name:SetText("Select an NPC")
+    SetCreatureName()
     view.subtitle:SetText("")
     view.identity:SetText("")
     view.entry:SetText("")
@@ -854,7 +865,7 @@ local function SelectRow(index)
         ClearSelection()
         selected, detail = row.entry, { displayCount = displayCount }
         UpdateRows()
-        view.name:SetText(name ~= "" and name or row.name)
+        SetCreatureName(name ~= "" and name or row.name, classification)
         view.subtitle:SetText(subtitle)
         local typeName = creatureTypes[creatureType] or "Creature"
         view.identity:SetText(classification == 0 and typeName or (classifications[classification] or "Creature") .. " " .. typeName)
@@ -1069,12 +1080,16 @@ end
 
 local function CreateModelPreview()
     local panel = CreateFrame("Frame", "WoWEditorModelPreview", UIParent, "ButtonFrameTemplate")
+    view.modelPanel = panel
     panel:SetFrameStrata("DIALOG")
     panel:SetClampedToScreen(true)
     panel:EnableMouse(true)
     panel:SetMovable(true)
-    panel:SetTitle("Model Preview")
     ButtonFrameTemplate_HidePortrait(panel)
+    panel:SetTitleOffsets(32, -32)
+    local titleText = panel:GetTitleText()
+    titleText:SetWordWrap(false)
+    titleText:SetMaxLines(1)
     panel:Hide()
     panel.CloseButton:SetScript("OnClick", ToggleModelPreview)
 

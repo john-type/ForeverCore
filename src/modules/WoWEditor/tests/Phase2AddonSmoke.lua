@@ -52,7 +52,7 @@ local function NewRegion(kind, name, owner)
         "EnableMouse", "RegisterForDrag", "SetUserPlaced",
         "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetHighlightTexture", "SetVerticalScroll",
         "SetTextColor", "SetAutoFocus", "SetMaxLetters", "SetAlpha",
-        "SetTitle", "SetWordWrap", "SetSpacing", "SetObeyStepOnDrag", "SetStepsPerPage",
+        "SetSpacing", "SetObeyStepOnDrag", "SetStepsPerPage",
         "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture",
     }) do
         widget[method] = Noop
@@ -82,6 +82,15 @@ local function NewRegion(kind, name, owner)
     function widget:SetID(id) self.id = id end
     function widget:GetID() return self.id end
     function widget:GetName() return self.name end
+    function widget:SetTitle(title) self.title = title end
+    function widget:GetTitleText() return self.TitleContainer.TitleText end
+    function widget:SetTitleOffsets(left, right)
+        self.TitleContainer:ClearAllPoints()
+        self.TitleContainer:SetPoint("TOPLEFT", self, "TOPLEFT", left, -1)
+        self.TitleContainer:SetPoint("TOPRIGHT", self, "TOPRIGHT", right, -1)
+    end
+    function widget:SetWordWrap(enabled) self.wordWrap = enabled end
+    function widget:SetMaxLines(lines) self.maxLines = lines end
     function widget:SetText(text)
         self.text = text
         if self.scripts.OnTextChanged then
@@ -227,6 +236,8 @@ local function ResetClient()
         frame.template = template
         if template == "ButtonFrameTemplate" then
             frame.CloseButton = NewRegion("Button", nil, frame)
+            frame.TitleContainer = NewRegion("Frame", nil, frame)
+            frame.TitleContainer.TitleText = NewRegion("FontString", nil, frame.TitleContainer)
         elseif template == "SearchBoxTemplate" then
             frame.clearButton = NewRegion("Button", nil, frame)
             frame.clearButton:Hide()
@@ -1157,6 +1168,7 @@ do
     assert(#messages == beforeInvalidQuery and HasText("cannot contain control characters"))
     input:SetText("Wind")
     Click(Button("Search"))
+    assert(WoWEditorModelPreview.title == "Model Preview", "Clearing the selection must restore the companion title.")
     local filteredFirst = LastRequest("NPC_CATALOG_SCROLL|0|0|Wind")
     Reply(filteredFirst, "OK", CatalogSlice(0, catalogTotal, revision))
     PumpCatalog(#messages, catalogTotal, revision, "Wind")
@@ -1213,9 +1225,19 @@ do
     Reply(LastRequest("HELLO"), "OK", "HELLO")
     Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", inspectorCapabilities)
     Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|2|37|101,Raven|202,Harbor Wolf")
+    local companion = NamedWidget("Frame", "WoWEditorModelPreview")
+    assert(companion.title == "Model Preview", "An empty companion needs its default window title.")
+    local leftPoint, leftTarget, _, leftInset = companion.TitleContainer:GetPoint(1)
+    local rightPoint, rightTarget, _, rightInset = companion.TitleContainer:GetPoint(2)
+    assert(leftPoint == "TOPLEFT" and leftTarget == companion and leftInset == 32
+        and rightPoint == "TOPRIGHT" and rightTarget == companion and rightInset == -32
+        and companion:GetTitleText().maxLines == 1 and companion:GetTitleText().wordWrap == false,
+        "The companion title must fit between its side margins on one line.")
     Click(Row("Raven"))
-    Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
+    Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|1|14|1")
     Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+    assert(HasText("Raven |A:PetJournal-FavoritesIcon:13:13:0:0|a") and companion.title == "Raven",
+        "The elite star belongs after the inspector name, with the plain name in the companion title.")
 
     local general = NamedWidget("Button", "WoWEditorInspectorGeneral")
     local position = NamedWidget("Button", "WoWEditorInspectorPosition")
@@ -1320,7 +1342,6 @@ do
 
     Event("ZONE_CHANGED")
     local abandoned = LastRequest("NPC_INSPECT|101|COMBAT|0")
-    local companion = NamedWidget("Frame", "WoWEditorModelPreview")
     Click(companion.CloseButton)
     assert(not companion:IsVisible() and WoWEditorWorkspace:IsVisible(), "Closing the preview must leave the editor open.")
     Click(Row("Harbor Wolf"))
@@ -1332,7 +1353,9 @@ do
     Reply(secondStats, "OK", "0|202|Spawn level,14|Health,288|Armor,329|Max power (raw),100")
     assert(HasStat("Level", "14") and HasStat("Health", "288") and HasStat("Mana", "None") and HasStat("Armor", "329"),
         "A different power resource is not presented as mana.")
-    assert(not companion:IsVisible(), "Selecting a creature must respect the hidden preview preference.")
+    assert(not companion:IsVisible() and companion.title == "Harbor Wolf",
+        "Changing the creature must update the title without reopening the companion.")
+    assert(not HasText("PetJournal-FavoritesIcon"), "Selecting a normal creature must clear the elite star.")
     local beforeReopen = #messages
     Click(Button("Model Preview"))
     assert(FindWidget("PlayerModel", function(frame) return frame.display == 88 end))
@@ -1427,12 +1450,14 @@ Reply(LastRequest("NPC_SEARCH|0|"), "OK", "102|101,Raven|102,Swallow")
 Reply(LastRequest("NPC_SEARCH|102|"), "OK", "0|203,Heron")
 assert(Row("Raven") and Row("Swallow") and Row("Heron"), "Legacy entry-ID cursors must also populate the virtual list.")
 Click(Row("Raven"))
-Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
+Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|2|14|1")
 local beforeLegacyDisplay = #messages
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
 Advance(0.26)
 assert(#messages == beforeLegacyDisplay, "Older servers must keep basic details without sending unsupported inspector requests.")
 assert(WoWEditorWorkspace:IsVisible() and HasText("Model preview unavailable") and HasEntry(101))
+assert(HasText("Raven |cffffcf56★|r") and WoWEditorModelPreview.title == "Raven",
+    "Rare elites need the gold star fallback when the atlas is absent.")
 assert(Button("Preview NPC"):IsEnabled() and not HasAtlas("spellbook-Page-Left-C60"))
 Click(Button("Preview NPC"))
 Reply(LastRequest("PREVIEW_START|101|0"), "OK", "legacy_preview|1|101|77|103.25|200.01|12.75|45.0")
