@@ -37,7 +37,9 @@ inline std::string_view Validate(Overrides const& overrides)
         return "INVALID_HEALTH";
     if (!Overrides{ {}, {}, overrides.Mana, {} }.IsValid())
         return "INVALID_MANA";
-    return "INVALID_ARMOR";
+    if (!Overrides{ {}, {}, {}, overrides.Armor }.IsValid())
+        return "INVALID_ARMOR";
+    return !overrides.IsValidMeleeDamage() ? "INVALID_MELEE_DAMAGE" : "INVALID_ATTACK_SPEED";
 }
 
 Evaluation Evaluate(Player const& player, std::uint32_t entry, Overrides const& overrides);

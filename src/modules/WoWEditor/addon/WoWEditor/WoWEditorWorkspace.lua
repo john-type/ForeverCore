@@ -27,6 +27,7 @@ local displays, nextDisplay, displayIndex = {}, 0, 0
 local errors = {
     BAD_REQUEST = "The server rejected the request.",
     BUSY = "The server is still finishing an editor operation. Try again shortly.",
+    COMBAT_UNAVAILABLE = "This server is not accepting melee stat overrides.",
     CORPSE_UNAVAILABLE = "This server is not accepting Corpse Decay Time overrides.",
     DATABASE_ERROR = "The database operation did not finish cleanly. Check the server before starting a new operation.",
     DELETE_COMBAT = "Wait for the targeted creature to leave combat and try again.",
@@ -50,9 +51,11 @@ local errors = {
     DELETE_VEHICLE = "This creature is a vehicle.",
     DISABLED = "The world editor is disabled on this server.",
     FORBIDDEN = "This account no longer has world editor permission.",
+    INVALID_ATTACK_SPEED = "Enter an attack speed from 0.10 to 60.00 seconds.",
     INVALID_CONTEXT = "This operation is unavailable at your current location or in your current state.",
     INVALID_CORPSE_DECAY = "Enter a positive corpse decay time within the allowed range.",
     INVALID_DISPLAY = "That display is unavailable for this template.",
+    INVALID_MELEE_DAMAGE = "Enter a melee damage range from 0 to 100,000 with the minimum first.",
     INVALID_RESPAWN_TIME = "Enter a positive respawn time within the allowed range.",
     INVALID_TEMPLATE = "That NPC template is unavailable for placement.",
     NO_SAFE_POSITION = "No suitable position was found. Try from another spot.",
@@ -334,7 +337,7 @@ local function UpdateControls()
     view.inspector:Update(Supported("NPC_INSPECT"), Supported("NPC_STATS"), view.activeTab == "GENERAL",
         not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
         not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed),
-        Supported("RSP"), Supported("NPC_RESPAWN"), Supported("NPC_CORPSE"))
+        Supported("RSP"), Supported("NPC_RESPAWN"), Supported("NPC_CORPSE"), Supported("NPC_COMBAT_DEFAULTS"))
     view.save:SetEnabled(CanSavePlacement() or false)
     view.cancel:SetEnabled((not busy and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
 end
@@ -360,7 +363,7 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         Notice("Delete unconfirmed for spawn " .. spawnID .. ". Check the server before trying again.")
     elseif code == "DISABLED" or (code == "FORBIDDEN"
         and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS"
-            or operation == "NPC_INSPECT" or operation == "NPC_STATS"
+            or operation == "NPC_INSPECT" or operation == "NPC_STATS" or operation == "NPC_COMBAT_DEFAULTS"
             or operation == "NPC_RESPAWN" or operation == "SPAWN_RESPAWN" or operation == "NPC_CORPSE")) then
         local shown = view.frame:IsShown() or editor.IsConnectionShown()
         capabilities, catalog = nil, nil
@@ -1057,14 +1060,18 @@ local function SaveSpawn()
     local entry = selected
     local respawn = view.inspector:SaveRespawnSeconds()
     local corpseDecay = view.inspector:SaveCorpseDecaySeconds()
+    local combat = view.inspector:SaveCombatArguments()
     local draftRevision = view.inspector:RespawnDraftRevision()
     local stats = view.inspector:SaveArguments()
-    if (respawn or corpseDecay) and not stats then stats = { "-", "-", "-", "-" } end
+    if (respawn or corpseDecay or combat) and not stats then stats = { "-", "-", "-", "-" } end
     for _, value in ipairs(stats or {}) do
         args[#args + 1] = value
     end
-    if respawn or corpseDecay then args[#args + 1] = respawn or "-" end
-    if corpseDecay then args[#args + 1] = corpseDecay end
+    if respawn or corpseDecay or combat then args[#args + 1] = respawn or "-" end
+    if corpseDecay or combat then args[#args + 1] = corpseDecay or "-" end
+    for _, value in ipairs(combat or {}) do
+        args[#args + 1] = value
+    end
 
     local function Saved(spawnID, extra)
         preview = nil
@@ -1270,8 +1277,9 @@ local function CreateCreaturePortrait(parent)
 end
 
 local function CreateWorkspace()
+    local combatHeight = Supported("NPC_COMBAT_DEFAULTS") and 54 or 0
     local frame = CreateFrame("Frame", "WoWEditorWorkspace", UIParent, "ButtonFrameTemplate")
-    frame:SetSize(workspaceWidth, workspaceHeight)
+    frame:SetSize(workspaceWidth, workspaceHeight + combatHeight)
     frame:SetPoint("CENTER")
     frame:SetFrameStrata("DIALOG")
     frame:SetClampedToScreen(true)
@@ -1291,11 +1299,11 @@ local function CreateWorkspace()
 
     local left = CreateFrame("Frame", nil, frame, "InsetFrameTemplate")
     left:SetPoint("TOPLEFT", 12, -53)
-    left:SetSize(303, 385)
+    left:SetSize(303, 385 + combatHeight)
     Texture(left, "BACKGROUND", "spellbook-Page-Left-C60", 0.78, 0.65, 0.45, 1)
     local right = CreateFrame("Frame", nil, frame, "InsetFrameTemplate")
     right:SetPoint("TOPLEFT", 323, -53)
-    right:SetSize(477, 385)
+    right:SetSize(477, 385 + combatHeight)
     Texture(right, "BACKGROUND", "QuestBG-Parchment", 0.79, 0.66, 0.47, 1)
 
     view = { frame = frame, rows = {}, activeTab = "GENERAL" }
@@ -1305,8 +1313,8 @@ local function CreateWorkspace()
         editor.AbandonBackgroundRequest()
         editor.ShowConnection(true)
     end)
-    view.notice = AddLabel(frame, "GameFontHighlight", 19, -449, "")
-    view.notice:SetPoint("TOPRIGHT", -19, -449)
+    view.notice = AddLabel(frame, "GameFontHighlight", 19, -449 - combatHeight, "")
+    view.notice:SetPoint("TOPRIGHT", -19, -449 - combatHeight)
     view.notice:SetWordWrap(true)
 
     AddLabel(left, "GameFontNormalLarge", 16, -13, "NPC Templates", true)
@@ -1390,7 +1398,7 @@ local function CreateWorkspace()
 
     local properties = CreateFrame("Frame", "WoWEditorCreatureProperties", right)
     properties:SetPoint("TOPLEFT", view.subtitle, "BOTTOMLEFT", 0, -13)
-    properties:SetSize(443, 200)
+    properties:SetSize(443, 200 + combatHeight)
     properties.minTabWidth = 92
 
     local generalPanel = CreateFrame("Frame", "WoWEditorGeneralPanel", properties)
@@ -1419,7 +1427,7 @@ local function CreateWorkspace()
     properties.Tabs = {}
     for index, section in ipairs(sections) do
         section.panel:SetPoint("TOPLEFT", 0, -32)
-        section.panel:SetSize(443, 168)
+        section.panel:SetSize(443, 168 + (section.key == "GENERAL" and combatHeight or 0))
         section.panel:SetShown(section.key == view.activeTab)
         local tab = CreateFrame("Button", "WoWEditorInspector" .. section.label, properties, "PanelTopTabButtonTemplate")
         local previous = properties.Tabs[index - 1]
@@ -1523,6 +1531,7 @@ function editor.CheckCapabilities()
             if major > 0 or minor > 2 or (minor == 2 and patch >= 1) then
                 discovered.NPC_RESPAWN, discovered.SPAWN_RESPAWN = true, true
                 discovered.NPC_CORPSE = major > 0 or minor > 2 or patch >= 2
+                discovered.NPC_COMBAT_DEFAULTS = major > 0 or minor > 2 or patch >= 3
             end
         end
         if not ((discovered.NPC_CATALOG_SCROLL or discovered.NPC_CATALOG or discovered.NPC_SEARCH)

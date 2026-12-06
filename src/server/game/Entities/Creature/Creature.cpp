@@ -25,6 +25,7 @@
 #include "CreatureAI.h"
 #include "CreatureAISelector.h"
 #include "CreatureGroups.h"
+#include "CreatureMeleeMath.h"
 #include "DB2Stores.h"
 #include "DatabaseEnv.h"
 #include "Formulas.h"
@@ -591,6 +592,30 @@ bool Creature::InitEntry(uint32 entry, CreatureData const* data /*= nullptr*/)
     return true;
 }
 
+namespace
+{
+std::pair<uint32, uint32> GetDefaultAttackTimes(CreatureTemplate const& creature)
+{
+    // Classic 1.60 (vanilla) creatures use the imported VMaNGOS swing times where supplied.
+    if (ObjectMgr::CreatureClassicMelee const* melee = sObjectMgr->GetCreatureClassicMelee(creature.Entry))
+        return { melee->AttackMs ? melee->AttackMs : creature.BaseAttackTime,
+            melee->RangedAttackMs ? melee->RangedAttackMs : creature.RangeAttackTime };
+
+    return { creature.BaseAttackTime, creature.RangeAttackTime };
+}
+
+float ExpectedDamagePerSecond(CreatureTemplate const& creature, CreatureDifficulty const& difficulty, uint8 level, int32 contentTuningId)
+{
+    return sDB2Manager.EvaluateExpectedStat(ExpectedStatType::CreatureAutoAttackDps, level, difficulty.GetHealthScalingExpansion(),
+        contentTuningId, Classes(creature.unit_class), 0);
+}
+}
+
+uint32 Creature::GetDefaultMeleeAttackTime(CreatureTemplate const& creature)
+{
+    return GetDefaultAttackTimes(creature).first;
+}
+
 bool Creature::UpdateEntry(uint32 entry, CreatureData const* data /*= nullptr*/, bool updateLevel /* = true */)
 {
     if (!InitEntry(entry, data))
@@ -641,20 +666,13 @@ bool Creature::UpdateEntry(uint32 entry, CreatureData const* data /*= nullptr*/,
 
     SetCanDualWield(cInfo->flags_extra & CREATURE_FLAG_EXTRA_USE_OFFHAND_ATTACK);
 
-    SetBaseAttackTime(BASE_ATTACK,   cInfo->BaseAttackTime);
-    SetBaseAttackTime(OFF_ATTACK,    cInfo->BaseAttackTime);
-    SetBaseAttackTime(RANGED_ATTACK, cInfo->RangeAttackTime);
-    // Classic 1.60 (vanilla): the VMaNGOS swing times
-    if (ObjectMgr::CreatureClassicMelee const* classicMelee = IsPet() || IsGuardian() ? nullptr : sObjectMgr->GetCreatureClassicMelee(GetEntry()))
-    {
-        if (classicMelee->AttackMs)
-        {
-            SetBaseAttackTime(BASE_ATTACK, classicMelee->AttackMs);
-            SetBaseAttackTime(OFF_ATTACK, classicMelee->AttackMs);
-        }
-        if (classicMelee->RangedAttackMs)
-            SetBaseAttackTime(RANGED_ATTACK, classicMelee->RangedAttackMs);
-    }
+    auto [meleeMs, rangedMs] = IsPet() || IsGuardian() ? std::pair{ cInfo->BaseAttackTime, cInfo->RangeAttackTime } : GetDefaultAttackTimes(*cInfo);
+    if (m_creatureData && m_creatureData->StatOverrides.MeleeAttackTimeMs)
+        meleeMs = *m_creatureData->StatOverrides.MeleeAttackTimeMs;
+
+    SetBaseAttackTime(BASE_ATTACK, meleeMs);
+    SetBaseAttackTime(OFF_ATTACK, meleeMs);
+    SetBaseAttackTime(RANGED_ATTACK, rangedMs);
 
     if (updateLevel)
         SelectLevel();
@@ -1743,16 +1761,16 @@ void Creature::UpdateLevelDependantStats()
             // damage per hit, not scaled by attack time (Creature::CalculateMinMaxDamage); off hand half
             float const damageMod = GetDamageMod(classification);
             float const meleeAverage = classicBase->MeleeDamage * classicStats->DamageMultiplier * damageMod;
-            float const meleeVariance = meleeAverage * classicStats->DamageVariance;
             float const rangedAverage = classicBase->RangedDamage * classicStats->DamageMultiplier * damageMod;
-            float const rangedVariance = rangedAverage * classicStats->DamageVariance;
+            auto const [meleeMin, meleeMax] = CreatureMeleeMath::ClassicWeaponRange(meleeAverage, classicStats->DamageVariance);
+            auto const [rangedMin, rangedMax] = CreatureMeleeMath::ClassicWeaponRange(rangedAverage, classicStats->DamageVariance);
 
-            SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, meleeAverage - meleeVariance);
-            SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, meleeAverage + meleeVariance);
-            SetBaseWeaponDamage(OFF_ATTACK, MINDAMAGE, (meleeAverage - meleeVariance) / 2.0f);
-            SetBaseWeaponDamage(OFF_ATTACK, MAXDAMAGE, (meleeAverage + meleeVariance) / 2.0f);
-            SetBaseWeaponDamage(RANGED_ATTACK, MINDAMAGE, rangedAverage - rangedVariance);
-            SetBaseWeaponDamage(RANGED_ATTACK, MAXDAMAGE, rangedAverage + rangedVariance);
+            SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, meleeMin);
+            SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, meleeMax);
+            SetBaseWeaponDamage(OFF_ATTACK, MINDAMAGE, meleeMin / 2.0f);
+            SetBaseWeaponDamage(OFF_ATTACK, MAXDAMAGE, meleeMax / 2.0f);
+            SetBaseWeaponDamage(RANGED_ATTACK, MINDAMAGE, rangedMin);
+            SetBaseWeaponDamage(RANGED_ATTACK, MAXDAMAGE, rangedMax);
 
             m_baseAttackPower       = stats->AttackPower;
             m_baseRangedAttackPower = stats->RangedAttackPower;
@@ -1774,13 +1792,10 @@ void Creature::UpdateLevelDependantStats()
     initializePower(stats->BaseMana, GetCreatureDifficulty()->ManaModifier);
 
     // damage
-    float basedamage = GetBaseDamageForLevel(level);
-
     // Classic 1.60 (vanilla): the client's ExpectedStat CreatureAutoAttackDps is the whole average damage per second (x 2 s =
     // VMaNGOS melee_damage at every level); hits vary by 14% around it (VMaNGOS damage_variance). Retail: dps to 1.5 x dps,
     // plus attack power on top.
-    float weaponBaseMinDamage = basedamage * 0.86f;
-    float weaponBaseMaxDamage = basedamage * 1.14f;
+    auto const [weaponBaseMinDamage, weaponBaseMaxDamage] = CreatureMeleeMath::ExpectedWeaponRange(GetBaseDamageForLevel(level));
 
     SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, weaponBaseMinDamage);
     SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, weaponBaseMaxDamage);
@@ -2494,7 +2509,15 @@ void Creature::Respawn(bool force)
             if (m_originalEntry != GetEntry())
                 UpdateEntry(m_originalEntry);
 
+            CreatureSpawnStatOverrides const* overrides = m_creatureData ? &m_creatureData->StatOverrides : nullptr;
+            if (overrides && overrides->MeleeAttackTimeMs)
+            {
+                SetBaseAttackTime(BASE_ATTACK, *overrides->MeleeAttackTimeMs);
+                SetBaseAttackTime(OFF_ATTACK, *overrides->MeleeAttackTimeMs);
+            }
             SelectLevel();
+            if (overrides && overrides->HasMeleeOverrides())
+                UpdateAttackPowerAndDamage();
 
             setDeathState(JUST_RESPAWNED);
 
@@ -3411,9 +3434,37 @@ float Creature::GetHealthMultiplierForTarget(WorldObject const* target) const
 
 float Creature::GetBaseDamageForLevel(uint8 level) const
 {
-    CreatureTemplate const* cInfo = GetCreatureTemplate();
-    CreatureDifficulty const* creatureDifficulty = GetCreatureDifficulty();
-    return sDB2Manager.EvaluateExpectedStat(ExpectedStatType::CreatureAutoAttackDps, level, creatureDifficulty->GetHealthScalingExpansion(), m_unitData->ContentTuningID, Classes(cInfo->unit_class), 0);
+    return ExpectedDamagePerSecond(*GetCreatureTemplate(), *GetCreatureDifficulty(), level, m_unitData->ContentTuningID);
+}
+
+Optional<std::pair<float, float>> Creature::GetClassicMeleeTableRange(uint32 entry)
+{
+    if (ObjectMgr::CreatureClassicMelee const* classic = sObjectMgr->GetCreatureClassicMelee(entry); classic && classic->DamageMax > 0.0f)
+        return std::pair{ classic->DamageMin, classic->DamageMax };
+
+    return std::nullopt;
+}
+
+std::pair<float, float> Creature::GetUnbuffedMeleeDamage(CreatureTemplate const& creature, CreatureDifficulty const& difficulty,
+    uint8 level, int32 contentTuningId, bool inheritClassicTableHit, uint32 attackTimeMs)
+{
+    if (inheritClassicTableHit)
+        if (auto const melee = GetClassicMeleeTableRange(creature.Entry))
+            return *melee;
+
+    ClassicCreatureStats const* classic = sObjectMgr->GetCreatureClassicStats(creature.Entry);
+    if (classic)
+        if (ClassicCreatureClassLevelStats const* base = sObjectMgr->GetCreatureClassicClassLevelStats(level, creature.unit_class))
+            return CreatureMeleeMath::ClassicWeaponRange(base->MeleeDamage * classic->DamageMultiplier * GetDamageMod(creature.Classification),
+                classic->DamageVariance);
+
+    auto const [minimum, maximum] = CreatureMeleeMath::ExpectedWeaponRange(ExpectedDamagePerSecond(creature, difficulty, level, contentTuningId));
+    if (classic)
+        return { minimum, maximum };
+
+    float const swingSeconds = float(attackTimeMs) / 1000.0f;
+    return { CreatureMeleeMath::ScaleExpectedHit(minimum, difficulty.DamageModifier, swingSeconds),
+        CreatureMeleeMath::ScaleExpectedHit(maximum, difficulty.DamageModifier, swingSeconds) };
 }
 
 float Creature::GetDamageMultiplierForTarget(WorldObject const* target) const

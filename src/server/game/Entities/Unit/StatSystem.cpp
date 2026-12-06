@@ -21,6 +21,7 @@
 #include "Player.h"
 #include "ClassicManaRegen.h"
 #include "ClassicSpellValue.h"
+#include "CreatureMeleeMath.h"
 #include "Pet.h"
 #include "GameTables.h"
 #include "GameTime.h"
@@ -1370,10 +1371,20 @@ void Creature::CalculateMinMaxDamage(WeaponAttackType attType, bool normalized, 
     float weaponMinDamage = GetWeaponDamageRange(attType, MINDAMAGE);
     float weaponMaxDamage = GetWeaponDamageRange(attType, MAXDAMAGE);
 
-    if (!CanUseAttackType(attType)) // disarm case
+    bool const canUseAttack = CanUseAttackType(attType);
+    if (!canUseAttack) // disarm case
     {
         weaponMinDamage = 0.0f;
         weaponMaxDamage = 0.0f;
+    }
+
+    Optional<std::pair<float, float>> overrideDamage;
+    if (canUseAttack && attType == BASE_ATTACK && m_creatureData)
+    {
+        CreatureSpawnStatOverrides const& overrides = m_creatureData->StatOverrides;
+        if (overrides.MeleeDamageMinHundredths && overrides.MeleeDamageMaxHundredths)
+            overrideDamage.emplace(float(*overrides.MeleeDamageMinHundredths) / 100.0f,
+                float(*overrides.MeleeDamageMaxHundredths) / 100.0f);
     }
 
     float attackPower      = GetTotalAttackPowerValue(attType, false);
@@ -1392,25 +1403,37 @@ void Creature::CalculateMinMaxDamage(WeaponAttackType attType, bool normalized, 
     // is not at the vanilla level that hit belongs to: it hits for its class and level below.
     if (attType != RANGED_ATTACK && !IsPet() && !IsGuardian() && !(m_creatureData && m_creatureData->StatOverrides.Level)
         && !sObjectMgr->GetCreatureClassicSpawnLevel(GetSpawnId()))
-        if (ObjectMgr::CreatureClassicMelee const* classic = sObjectMgr->GetCreatureClassicMelee(GetEntry()); classic && classic->DamageMax > 0.0f)
+        if (auto const classic = GetClassicMeleeTableRange(GetEntry()))
         {
-            float const mainHand = CanUseAttackType(attType) ? 1.0f : 0.0f;
+            auto const [baseMin, baseMax] = overrideDamage.value_or(*classic);
+            float const usable = canUseAttack ? 1.0f : 0.0f;
             float const auraAttackPower = attackPower - baseAttackPower;
             float const swingMs = float(GetBaseAttackTime(attType));
             float const flat = GetFlatModifierValue(unitMod, BASE_VALUE);
             float const pct = GetPctModifierValue(unitMod, BASE_PCT);
-            minDamage = ClassicSpellValue::CreatureClassicHit(classic->DamageMin * mainHand, auraAttackPower, variance, swingMs, flat, pct, totalValue, totalPct);
-            maxDamage = ClassicSpellValue::CreatureClassicHit(classic->DamageMax * mainHand, auraAttackPower, variance, swingMs, flat, pct, totalValue, totalPct);
+            minDamage = ClassicSpellValue::CreatureClassicHit(baseMin * usable, auraAttackPower, variance, swingMs, flat, pct, totalValue, totalPct);
+            maxDamage = ClassicSpellValue::CreatureClassicHit(baseMax * usable, auraAttackPower, variance, swingMs, flat, pct, totalValue, totalPct);
             return;
         }
 
     // Classic 1.60: vanilla creatures (creature_classic_stats) hit for their per-hit weapon damage, which already holds their
     // damage multiplier (Creature::UpdateLevelDependantStats); only attack power changes from auras scale with attack time
-    if (!IsPet() && sObjectMgr->GetCreatureClassicStats(GetEntry()))
+    bool const classicStats = !IsPet() && sObjectMgr->GetCreatureClassicStats(GetEntry());
+    if (classicStats)
     {
         baseValue     = GetFlatModifierValue(unitMod, BASE_VALUE) + ((attackPower - baseAttackPower) / 14.0f) * attackSpeedMulti;
         basePct       = GetPctModifierValue(unitMod, BASE_PCT);
         dmgMultiplier = 1.0f;
+    }
+
+    if (overrideDamage)
+    {
+        // The editor specifies the base hit. The native difficulty and swing still scale additive bonuses where applicable.
+        float const bonusSwing = classicStats ? 1.0f : attackSpeedMulti;
+        float const pct = GetPctModifierValue(unitMod, BASE_PCT);
+        minDamage = CreatureMeleeMath::ApplyOverride(overrideDamage->first, baseValue, dmgMultiplier, bonusSwing, pct, totalValue, totalPct);
+        maxDamage = CreatureMeleeMath::ApplyOverride(overrideDamage->second, baseValue, dmgMultiplier, bonusSwing, pct, totalValue, totalPct);
+        return;
     }
 
     minDamage = ((weaponMinDamage + baseValue) * dmgMultiplier * basePct + totalValue) * totalPct;

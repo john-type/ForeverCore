@@ -721,11 +721,15 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
         return Error("NO_SAFE_POSITION");
     if (options->CorpseDecaySeconds && !Persistence::CanSaveCorpseDecay())
         return Error("CORPSE_UNAVAILABLE");
+    if (options->Overrides.HasMeleeOverrides() && !Persistence::CanSaveCombat())
+        return Error("COMBAT_UNAVAILABLE");
 
     uint32 const entry = preview.Entry;
     uint32 const display = preview.RequestedDisplay;
     Position const position = preview.Current.Point;
-    if (options->Overrides.HasAny())
+    if (std::string_view error = Stats::Validate(options->Overrides); !error.empty())
+        return Error(error);
+    if (options->Overrides.Level || options->Overrides.Health || options->Overrides.Mana || options->Overrides.Armor)
     {
         if (!Persistence::CanSaveStats())
             return Error("STATS_UNAVAILABLE");

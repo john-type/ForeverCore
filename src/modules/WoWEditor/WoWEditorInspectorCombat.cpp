@@ -9,6 +9,7 @@
 #include "StringFormat.h"
 #include "World.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 
@@ -30,8 +31,12 @@ struct LevelContext
     std::string_view Source;
 };
 
-std::optional<LevelContext> ResolveLevels(Map const* map, uint32 areaId, CreatureTemplate const& creature, CreatureDifficulty const& difficulty)
+std::optional<LevelContext> ResolveLevels(Map const* map, uint32 areaId, CreatureTemplate const& creature, CreatureDifficulty const& difficulty,
+    std::optional<uint32> selectedLevel = std::nullopt)
 {
+    if (selectedLevel)
+        return LevelContext{ { *selectedLevel, *selectedLevel, true }, 0, "Spawn level override" };
+
     auto clampLevel = [](int32 level) -> unsigned { return std::clamp<int32>(level, 1, STRONG_MAX_LEVEL); };
     if (auto const* levels = sObjectMgr->GetCreatureClassicLevel(creature.Entry))
         return LevelContext{ { clampLevel(levels->first), clampLevel(levels->second), true }, 0, "Classic template range" };
@@ -266,8 +271,11 @@ void AddLevelStats(CombatRanges& ranges, uint8 level, StatContext const& context
         ranges.Power.Add(*values.Power);
 
     auto const* classic = context.Classic;
-    Hit melee;
-    Hit offHand;
+    auto const [meleeMin, meleeMax] = Creature::GetUnbuffedMeleeDamage(context.Template, context.Difficulty, level,
+        context.ContentTuning, true, meleeMs);
+    Hit const melee{ meleeMin, meleeMax };
+    bool const tableHit = classicMelee && classicMelee->DamageMax > 0.0f;
+    Hit const offHand = melee.Scale(values.ClassicClass && !tableHit ? 0.25f : 0.5f);
     Hit ranged;
 
     if (auto const* classicClass = values.ClassicClass)
@@ -277,8 +285,6 @@ void AddLevelStats(CombatRanges& ranges, uint8 level, StatContext const& context
         ranges.UsedVanillaHealth |= !values.ForeverHealth;
         ranges.ClassicHealthScale.Add(values.ClassicBoost);
         float const damageRate = Creature::GetDamageMod(context.Template.Classification);
-        melee = RandomHit(classicClass->MeleeDamage * classic->DamageMultiplier * damageRate, classic->DamageVariance);
-        offHand = melee.Scale(0.5f);
         ranged = RandomHit(classicClass->RangedDamage * classic->DamageMultiplier * damageRate, classic->DamageVariance);
     }
     else
@@ -287,18 +293,10 @@ void AddLevelStats(CombatRanges& ranges, uint8 level, StatContext const& context
         float const baseDamage = context.Expected(ExpectedStatType::CreatureAutoAttackDps, level);
         Hit const baseHit = { baseDamage * 0.86f, baseDamage * 1.14f };
         // A missing class-level row uses ExpectedStats, but a Classic template still uses per-hit rules.
-        melee = classic ? baseHit : baseHit.Scale(context.Difficulty.DamageModifier).Scale(float(meleeMs) / 1000.0f);
-        offHand = melee;
         ranged = classic ? baseHit : baseHit.Scale(context.Difficulty.DamageModifier).Scale(float(rangedMs) / 1000.0f);
     }
-
-    if (classicMelee && classicMelee->DamageMax > 0.0f)
-    {
-        melee = { classicMelee->DamageMin, classicMelee->DamageMax };
-        offHand = melee;
-    }
     ranges.Melee.Add(melee);
-    ranges.OffHand.Add(offHand.Scale(0.5f));
+    ranges.OffHand.Add(offHand);
     ranges.Ranged.Add(ranged);
 }
 
@@ -325,10 +323,78 @@ struct StatBounds
     Stats::Range Values{ std::numeric_limits<uint32>::max(), 0 };
     bool Complete = true;
 };
+
+std::optional<uint32> ParseUInt(std::string_view text)
+{
+    if (text.empty())
+        return std::nullopt;
+    uint32 value;
+    auto const [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (error != std::errc{} || end != text.data() + text.size())
+        return std::nullopt;
+    return value;
+}
+
+std::optional<uint32> HitHundredths(float damage)
+{
+    if (!std::isfinite(damage))
+        return std::nullopt;
+    // The swing roll clamps negative damage to zero. Keep fractional endpoints for editing.
+    return CheckedStat(std::round(100.0 * std::max(0.0, double(damage))), std::numeric_limits<uint32>::max());
+}
 }
 
 namespace Inspector
 {
+CatalogReply ReadCombatDefaults(Player const& player, std::string_view arguments, bool editablePermission)
+{
+    std::size_t const entryEnd = arguments.find('|');
+    if (entryEnd == std::string_view::npos)
+        return { false, "BAD_REQUEST" };
+    std::optional<uint32> const entry = ParseUInt(arguments.substr(0, entryEnd));
+    arguments.remove_prefix(entryEnd + 1);
+    std::size_t const levelEnd = arguments.find('|');
+    if (!entry || !*entry || levelEnd == std::string_view::npos)
+        return { false, "BAD_REQUEST" };
+
+    std::string_view const levelText = arguments.substr(0, levelEnd);
+    std::string_view const attackTimeText = arguments.substr(levelEnd + 1);
+    std::optional<uint32> const level = ParseUInt(levelText);
+    std::optional<uint32> const attackTime = ParseUInt(attackTimeText);
+    if ((!level && levelText != "-") || (!attackTime && attackTimeText != "-"))
+        return { false, "BAD_REQUEST" };
+    if (level && (!*level || *level > Stats::Overrides::MaxLevel))
+        return { false, "INVALID_LEVEL" };
+    Stats::Overrides speedOverride;
+    speedOverride.MeleeAttackTimeMs = attackTime;
+    if (!speedOverride.IsValidMeleeAttackTime())
+        return { false, "INVALID_ATTACK_SPEED" };
+
+    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(*entry);
+    if (!creature)
+        return { false, "NOT_FOUND" };
+
+    Map const* map = player.FindMap();
+    auto const& difficulty = *creature->GetDifficulty(map ? map->GetDifficultyID() : DIFFICULTY_NONE);
+    auto const levels = ResolveLevels(map, player.GetAreaId(), *creature, difficulty, level);
+    uint32 const naturalAttackTime = Creature::GetDefaultMeleeAttackTime(*creature);
+    uint32 const effectiveAttackTime = attackTime.value_or(naturalAttackTime);
+    StatBounds hits;
+    if (levels)
+        for (unsigned current = levels->Range.Minimum; current <= levels->Range.Maximum; ++current)
+        {
+            auto const [minimum, maximum] = Creature::GetUnbuffedMeleeDamage(*creature, difficulty, static_cast<uint8>(current),
+                levels->ContentTuning, !level, effectiveAttackTime);
+            hits.Add(HitHundredths(minimum));
+            hits.Add(HitHundredths(maximum));
+        }
+    auto const damage = hits.Get();
+    bool const editable = editablePermission && map && sObjectMgr->HasCreatureSpawnMeleeOverrideColumns();
+    return { true, Trinity::StringFormat("{}|{}|{}|{}|{}", *entry,
+        damage ? std::to_string(damage->Minimum) : "-", damage ? std::to_string(damage->Maximum) : "-",
+        naturalAttackTime, editable ? 1 : 0) };
+}
+
 std::optional<LevelRange> GetTemplateLevelRange(Player const& player, CreatureTemplate const& creature)
 {
     Map const* map = player.FindMap();
@@ -359,7 +425,7 @@ void AddCombatRows(Rows& rows, Player const& player, CreatureTemplate const& cre
 
     auto const* classic = sObjectMgr->GetCreatureClassicStats(creature.Entry);
     auto const* classicMelee = sObjectMgr->GetCreatureClassicMelee(creature.Entry);
-    uint32 const meleeMs = classicMelee && classicMelee->AttackMs ? classicMelee->AttackMs : creature.BaseAttackTime;
+    uint32 const meleeMs = Creature::GetDefaultMeleeAttackTime(creature);
     uint32 const rangedMs = classicMelee && classicMelee->RangedAttackMs ? classicMelee->RangedAttackMs : creature.RangeAttackTime;
     auto const power = ResolvePower(creature);
     std::string const powerName = EnumUtils::ToString(power.Displayed).Title;
@@ -426,9 +492,7 @@ Evaluation Evaluate(Player const& player, std::uint32_t entry, Overrides const& 
 
     Map const* map = player.FindMap();
     auto const& difficulty = *creature->GetDifficulty(map ? map->GetDifficultyID() : DIFFICULTY_NONE);
-    auto const levels = overrides.Level
-        ? std::optional<LevelContext>{ LevelContext{ { *overrides.Level, *overrides.Level, true }, 0, "Spawn level override" } }
-        : ResolveLevels(map, player.GetAreaId(), *creature, difficulty);
+    auto const levels = ResolveLevels(map, player.GetAreaId(), *creature, difficulty, overrides.Level);
     if (!levels)
         return { "STATS_UNAVAILABLE", {}, {}, {}, {} };
 

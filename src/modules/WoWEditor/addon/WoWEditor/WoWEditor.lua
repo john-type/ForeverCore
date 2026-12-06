@@ -258,7 +258,7 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
         return
     end
     local rapidUpdate = request.operation == "PREVIEW_SET" or request.operation == "NPC_STATS"
-        or request.operation == "NPC_RESPAWN" or request.operation == "SPAWN_RESPAWN"
+        or request.operation == "NPC_RESPAWN" or request.operation == "SPAWN_RESPAWN" or request.operation == "NPC_COMBAT_DEFAULTS"
     local retryable = result == "ERR" and (detail == "PENDING" or (rapidUpdate and detail == "RATE_LIMITED"))
     if request.retryScheduled and retryable then
         return
@@ -320,7 +320,8 @@ if editor then
         local request = activeRequest
         if request and (request.operation == "NPC_SEARCH" or request.operation == "NPC_CATALOG"
             or request.operation == "NPC_CATALOG_SCROLL" or request.operation == "NPC_INSPECT"
-            or request.operation == "NPC_STATS" or request.operation == "NPC_RESPAWN" or request.operation == "NPC_CORPSE") then
+            or request.operation == "NPC_STATS" or request.operation == "NPC_RESPAWN" or request.operation == "NPC_CORPSE"
+            or request.operation == "NPC_COMBAT_DEFAULTS") then
             FinishRequest(request, "LOCAL", "CANCELED")
         end
     end

@@ -8,13 +8,13 @@ namespace WoWEditor
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.2.2";
+constexpr std::string_view ModuleVersion = "0.2.3";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
-constexpr std::array<std::string_view, 10> CatalogOperations =
+constexpr std::array<std::string_view, 11> CatalogOperations =
 {
     "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS", "NPC_INSPECT", "SPAWN_INSPECT",
-    "NPC_RESPAWN", "SPAWN_RESPAWN", "NPC_CORPSE"
+    "NPC_RESPAWN", "SPAWN_RESPAWN", "NPC_CORPSE", "NPC_COMBAT_DEFAULTS"
 };
 constexpr std::array<std::string_view, 8> PlacementOperations =
 {
@@ -82,6 +82,21 @@ int ReadHex(char c)
     if (c >= 'a' && c <= 'f')
         return c - 'a' + 10;
     return -1;
+}
+
+bool ParseOptionalNumber(std::string_view field, bool allowDash, std::optional<std::uint32_t>& result)
+{
+    if (field == "-")
+        return allowDash;
+    if (field.empty())
+        return false;
+
+    std::uint32_t value;
+    auto const [end, error] = std::from_chars(field.data(), field.data() + field.size(), value);
+    if (error != std::errc{} || end != field.data() + field.size())
+        return false;
+    result = value;
+    return true;
 }
 }
 
@@ -174,17 +189,8 @@ std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments)
         std::size_t const delimiter = arguments.find('|');
         if ((delimiter == std::string_view::npos) != (index == fields.size() - 1))
             return std::nullopt;
-        std::string_view const field = arguments.substr(0, delimiter);
-        if (field.empty())
+        if (!ParseOptionalNumber(arguments.substr(0, delimiter), true, *fields[index]))
             return std::nullopt;
-        if (field != "-")
-        {
-            std::uint32_t value;
-            auto const [end, error] = std::from_chars(field.data(), field.data() + field.size(), value);
-            if (error != std::errc{} || end != field.data() + field.size())
-                return std::nullopt;
-            *fields[index] = value;
-        }
         if (delimiter != std::string_view::npos)
             arguments.remove_prefix(delimiter + 1);
     }
@@ -202,35 +208,27 @@ std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments
         return std::nullopt;
 
     SpawnSaveOptions options{ *overrides, std::nullopt, std::nullopt };
-    if (respawnSeparator != std::string_view::npos)
-    {
-        auto parseSeconds = [](std::string_view field) -> std::optional<std::uint32_t>
-        {
-            if (field.empty())
-                return std::nullopt;
-            std::uint32_t seconds;
-            auto const [end, error] = std::from_chars(field.data(), field.data() + field.size(), seconds);
-            if (error != std::errc{} || end != field.data() + field.size())
-                return std::nullopt;
-            return seconds;
-        };
+    if (respawnSeparator == std::string_view::npos)
+        return options;
 
-        std::string_view const timings = arguments.substr(respawnSeparator + 1);
-        std::size_t const corpseSeparator = timings.find('|');
-        std::string_view const respawn = timings.substr(0, corpseSeparator);
-        // A dash can preserve the native respawn delay when a corpse override follows it.
-        if (respawn != "-" || corpseSeparator == std::string_view::npos)
-        {
-            options.RespawnSeconds = parseSeconds(respawn);
-            if (!options.RespawnSeconds)
-                return std::nullopt;
-        }
-        if (corpseSeparator != std::string_view::npos)
-        {
-            options.CorpseDecaySeconds = parseSeconds(timings.substr(corpseSeparator + 1));
-            if (!options.CorpseDecaySeconds)
-                return std::nullopt;
-        }
+    std::string_view suffix = arguments.substr(respawnSeparator + 1);
+    std::array fields{ &options.RespawnSeconds, &options.CorpseDecaySeconds,
+        &options.Overrides.MeleeDamageMinHundredths, &options.Overrides.MeleeDamageMaxHundredths,
+        &options.Overrides.MeleeAttackTimeMs };
+    std::size_t const count = 1 + std::ranges::count(suffix, '|');
+    bool const hasCombatFields = count == fields.size();
+    if (count != 1 && count != 2 && !hasCombatFields)
+        return std::nullopt;
+
+    for (std::size_t index = 0; index < count; ++index)
+    {
+        std::size_t const delimiter = suffix.find('|');
+        // The legacy corpse form already allows preserving the native respawn delay.
+        bool const allowDash = hasCombatFields || (index == 0 && count == 2);
+        if (!ParseOptionalNumber(suffix.substr(0, delimiter), allowDash, *fields[index]))
+            return std::nullopt;
+        if (delimiter != std::string_view::npos)
+            suffix.remove_prefix(delimiter + 1);
     }
     return options;
 }

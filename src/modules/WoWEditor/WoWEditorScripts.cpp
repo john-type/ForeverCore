@@ -126,8 +126,8 @@ private:
 
         bool const search = request.Operation == "NPC_SEARCH" || request.Operation == "NPC_CATALOG" ||
             request.Operation == "NPC_CATALOG_SCROLL";
-        bool const stats = request.Operation == "NPC_STATS";
-        if (search || route == WoWEditor::Route::Placement)
+        bool const stats = request.Operation == "NPC_STATS" || request.Operation == "NPC_COMBAT_DEFAULTS";
+        if (search || stats || route == WoWEditor::Route::Placement)
         {
             Limits& limits = _limits[session.GetAccountId()];
             Clock::time_point& next = search ? limits.NextSearch : (stats ? limits.NextStats : limits.NextPlacement);
@@ -140,6 +140,8 @@ private:
         if (request.Operation == "NPC_CORPSE")
             return WoWEditor::Inspector::ReadCorpseDecay(request.Arguments, WoWEditor::Persistence::CanSaveCorpseDecay() &&
                 session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP));
+        if (request.Operation == "NPC_COMBAT_DEFAULTS")
+            return WoWEditor::Inspector::ReadCombatDefaults(player, request.Arguments, session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP));
         if (request.Operation == "NPC_INSPECT" || request.Operation == "SPAWN_INSPECT")
             return WoWEditor::Inspector::Handle(player, request.Operation, request.Arguments);
         if (route == WoWEditor::Route::Catalog)

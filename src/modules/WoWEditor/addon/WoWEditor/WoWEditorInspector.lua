@@ -21,6 +21,8 @@ local maxOffset = 64
 local durationUnits = { { "Seconds", 1 }, { "Minutes", 60 }, { "Hours", 3600 }, { "Days", 86400 } }
 local maxRespawnSeconds = 429496729
 local maxCorpseSeconds = 16777216
+local maxMeleeHundredths = 10000000
+local minAttackMs, maxAttackMs = 100, 60000
 local unknownDuration = { unit = 1 }
 local respawnStatusText = { VARIES = "Varies by spawn", UNAVAILABLE = "Unavailable" }
 local respawnSourceText = {
@@ -58,6 +60,28 @@ end
 local function DurationError(label, unit, maxSeconds)
     return ("Enter a whole number from 1 to %d for %s %s.")
         :format(math.floor(maxSeconds / durationUnits[unit][2]), label, durationUnits[unit][1]:lower())
+end
+
+local function ReadFixedPoint(input, places)
+    local text = input:GetText():match("^%s*(.-)%s*$")
+    local whole, fraction = text:match("^(%d+)%.?(%d*)$")
+    if not whole then
+        whole, fraction = "0", text:match("^%.(%d+)$")
+    end
+    if not fraction or #fraction > places then return end
+    return tonumber(whole) * 10 ^ places + (tonumber(fraction) or 0) * 10 ^ (places - #fraction)
+end
+
+local function FormatDamage(hundredths)
+    if hundredths == nil then return "—" end
+    if hundredths % 100 == 0 then return tostring(hundredths / 100) end
+    return ("%.2f"):format(hundredths / 100)
+end
+
+local function FormatAttackSpeed(milliseconds)
+    if milliseconds == nil then return "—" end
+    if milliseconds % 10 == 0 then return ("%.2f"):format(milliseconds / 1000) end
+    return ("%.3f"):format(milliseconds / 1000)
 end
 
 function editor.GetCreatureStatError(code)
@@ -140,7 +164,7 @@ end
 
 local function LayoutRow(row, index, count)
     local top, spacing, height = 8, 39, 36
-    if count == 6 then
+    if count >= 6 then
         top, spacing, height = 4, 27, 26
     elseif count == 5 then
         top, spacing, height = 5, 32, 30
@@ -217,6 +241,14 @@ local function AddDivider(row)
     return rule
 end
 
+local function AddCombatRow(parent, title, name, index)
+    local row, _, marker = AddLabeledRow(parent, title, index, #stats + 4)
+    local reset = AddButton(row, name .. "Reset", "Reset", 61)
+    reset:SetPoint("RIGHT", -5, 0)
+    row:Hide()
+    return { row = row, marker = marker, reset = reset, rule = AddDivider(row) }
+end
+
 local function AddDurationRow(parent, title, name, index)
     local row, label, marker = AddLabeledRow(parent, title, index, #stats + 1)
     row:EnableMouse(true)
@@ -248,8 +280,8 @@ local function LayoutDurationRow(field, index, count)
     if background then
         -- Keep the native holder centered with room for its decorative edge on compact rows.
         background:ClearAllPoints()
-        background:SetPoint("TOPLEFT", -9, count == 6 and 3 or 8)
-        background:SetPoint("BOTTOMRIGHT", 8, count == 6 and -3 or -9)
+        background:SetPoint("TOPLEFT", -9, count >= 6 and 3 or 8)
+        background:SetPoint("BOTTOMRIGHT", 8, count >= 6 and -3 or -9)
     end
 end
 
@@ -295,6 +327,17 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         rows[stat] = { frame = row, value = value, input = input, reset = reset, marker = marker, rule = rule }
     end
 
+    local meleeField = AddCombatRow(parent, "Melee Damage", "WoWEditorMeleeDamage", #stats + 1)
+    meleeField.min = AddNumberInput(meleeField.row, "WoWEditorMeleeDamageMin", 86, -187, 14)
+    meleeField.max = AddNumberInput(meleeField.row, "WoWEditorMeleeDamageMax", 86, -81, 14)
+    local dash = meleeField.row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    dash:SetPoint("RIGHT", meleeField.max, "LEFT", -5, 0)
+    dash:SetTextColor(0.25, 0.13, 0.055)
+    dash:SetText("–")
+
+    local attackField = AddCombatRow(parent, "Attack Speed", "WoWEditorAttackSpeed", #stats + 2)
+    attackField.input = AddNumberInput(attackField.row, "WoWEditorAttackSpeed", 192, -81, 12)
+
     local respawnField = AddDurationRow(parent, "Respawn Time", "WoWEditorRespawn", #stats + 1)
     local respawnDivider = AddDivider(respawnField.row)
     local corpseField = AddDurationRow(parent, "Corpse Decay Time", "WoWEditorCorpseDecay", #stats + 2)
@@ -307,7 +350,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     local statMode, canEdit, unavailable = false, false, false
     local showRespawn, canEditRespawn, canReadRespawn = false, false, false
     local showCorpse, canEditCorpse = false, false
-    local respawn, corpse
+    local showCombat, canEditCombat = false, false
+    local respawn, corpse, combat
     local inspector = {}
 
     local function RespawnTooltipText()
@@ -343,6 +387,48 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
 
     local function CorpseDraft()
         return corpse and (corpse.override or corpse.baseline) or unknownDuration
+    end
+
+    local function CombatEditable()
+        return canEditCombat and combat and combat.editable == true or false
+    end
+
+    local function CombatReadKey()
+        return statMode and state and state.confirmed.Level or "-", combat.speed or "-"
+    end
+
+    local function MeleeDraft()
+        if not combat then return end
+        if combat.damage then return combat.damage end
+        local level, speed = CombatReadKey()
+        if combat.baseline and combat.readLevel == level and combat.readSpeed == speed then
+            return combat.baseline
+        end
+    end
+
+    local function DrawCombat()
+        meleeField.row:SetShown(showCombat)
+        attackField.row:SetShown(showCombat)
+        local editable = CombatEditable()
+        local damage, speed = MeleeDraft(), combat and (combat.speed or combat.naturalSpeed)
+        local dirty = combat and combat.dirty or {}
+        meleeField.min:SetEnabled(editable)
+        meleeField.max:SetEnabled(editable)
+        attackField.input:SetEnabled(editable)
+
+        local minText, maxText = FormatDamage(damage and damage.min), FormatDamage(damage and damage.max)
+        if not dirty.min and meleeField.min:GetText() ~= minText then meleeField.min:SetText(minText) end
+        if not dirty.max and meleeField.max:GetText() ~= maxText then meleeField.max:SetText(maxText) end
+        local speedText = FormatAttackSpeed(speed)
+        if not dirty.speed and attackField.input:GetText() ~= speedText then attackField.input:SetText(speedText) end
+
+        local customMelee = combat and combat.damage ~= nil
+        local customAttack = combat and combat.speed ~= nil
+        meleeField.marker:SetShown(showCombat and not not customMelee)
+        attackField.marker:SetShown(showCombat and not not customAttack)
+        meleeField.reset:SetEnabled(canEditCombat and not not (customMelee or dirty.min or dirty.max))
+        attackField.reset:SetEnabled(canEditCombat and not not (customAttack or dirty.speed))
+        return canEditCombat and (customMelee or customAttack or next(dirty) ~= nil)
     end
 
     local function HasUncommittedInput()
@@ -395,9 +481,10 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         DrawDurationRow(corpseField, showCorpse, CorpseEditable(), CorpseDraft(), corpse and corpse.dirty, corpseChanged, corpseStatus)
         corpseField.marker:SetShown(showCorpse and corpse ~= nil and corpse.override ~= nil)
 
-        resetAll:SetShown(showEditing or showRespawn or showCorpse)
+        local combatChanged = DrawCombat()
+        resetAll:SetShown(showEditing or showRespawn or showCorpse or showCombat)
         resetAll:SetEnabled((canEdit and not not changed) or (canEditRespawn and not not respawnChanged)
-            or (CorpseEditable() and not not corpseChanged))
+            or (CorpseEditable() and not not corpseChanged) or not not combatChanged)
     end
 
     local function NewState(draft)
@@ -593,6 +680,85 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         onInteraction()
     end)
 
+    local combatInputs = { min = meleeField.min, max = meleeField.max, speed = attackField.input }
+
+    local function ValidMeleePair(damage)
+        return damage.min and damage.max and damage.min <= damage.max and damage.max <= maxMeleeHundredths
+    end
+
+    local function CommitCombat(field)
+        if not combat or not combat.dirty[field] or not CombatEditable() then return end
+        combat.dirty[field] = nil
+        local isSpeed = field == "speed"
+        local value = ReadFixedPoint(combatInputs[field], isSpeed and 3 or 2)
+        local minimum, maximum = isSpeed and minAttackMs or 0, isSpeed and maxAttackMs or maxMeleeHundredths
+        if not value or value < minimum or value > maximum then
+            notice(isSpeed and "Enter an attack speed from 0.10 to 60.00 seconds, with up to three decimal places."
+                or "Enter melee damage from 0 to 100,000, with up to two decimal places.")
+        elseif isSpeed then
+            combat.speed = value
+        else
+            local current = MeleeDraft() or {}
+            local damage = { min = current.min, max = current.max }
+            damage[field] = value
+            combat.damage = damage
+            if not damage.min or not damage.max then
+                notice("Enter both melee damage values before saving.")
+            elseif damage.min > damage.max then
+                notice("Minimum melee damage must be no higher than maximum melee damage.")
+            elseif not ValidMeleePair(damage) then
+                notice("Enter both melee damage values within the supported range before saving.")
+            end
+        end
+        Draw()
+        onInteraction()
+    end
+
+    local function ResetMelee()
+        combat.damage, combat.dirty.min, combat.dirty.max = nil, nil, nil
+        meleeField.min:ClearFocus()
+        meleeField.max:ClearFocus()
+    end
+
+    local function ResetAttack()
+        combat.speed, combat.dirty.speed = nil, nil
+        attackField.input:ClearFocus()
+    end
+
+    for field, input in pairs(combatInputs) do
+        input:HookScript("OnTextChanged", function(_, fromUser)
+            if fromUser and CombatEditable() and not combat.dirty[field] then
+                combat.dirty[field] = true
+                Draw()
+                onInteraction()
+            end
+        end)
+        input:HookScript("OnEditFocusGained", function(box) box:HighlightText() end)
+        input:HookScript("OnEditFocusLost", function() CommitCombat(field) end)
+        input:SetScript("OnEnterPressed", function(box)
+            CommitCombat(field)
+            box:ClearFocus()
+        end)
+        input:SetScript("OnEscapePressed", function(box)
+            if combat then combat.dirty[field] = nil end
+            Draw()
+            box:ClearFocus()
+            onInteraction()
+        end)
+    end
+    meleeField.reset:SetScript("OnClick", function()
+        if not canEditCombat or not combat then return end
+        ResetMelee()
+        Draw()
+        onInteraction()
+    end)
+    attackField.reset:SetScript("OnClick", function()
+        if not canEditCombat or not combat then return end
+        ResetAttack()
+        Draw()
+        onInteraction()
+    end)
+
     for _, stat in ipairs(stats) do
         local row = rows[stat]
         row.input:HookScript("OnTextChanged", function(_, fromUser)
@@ -623,7 +789,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     end
 
     resetAll:SetScript("OnClick", function()
-        if not canEdit and not canEditRespawn and not CorpseEditable() then return end
+        if not canEdit and not canEditRespawn and not CorpseEditable() and not canEditCombat then return end
         if canEdit and (next(state.draft) or HasUncommittedInput()) then
             DiscardInput()
             state.draft, state.failed = {}, nil
@@ -636,6 +802,10 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         if CorpseEditable() then
             SetCorpseOverride(nil)
             corpseField.input:ClearFocus()
+        end
+        if canEditCombat and combat then
+            ResetMelee()
+            ResetAttack()
         end
         Draw()
         onInteraction()
@@ -650,11 +820,18 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         respawnInput:ClearFocus()
         CommitCorpse()
         corpseField.input:ClearFocus()
+        for field, input in pairs(combatInputs) do
+            CommitCombat(field)
+            input:ClearFocus()
+        end
     end
 
     function inspector:RememberSavedStats()
         savedDraft = statMode and state and state.confirmed or {}
         if corpse and showCorpse then corpse.saved = corpse.override end
+        if combat and showCombat then
+            combat.savedDamage, combat.savedSpeed = combat.damage, combat.speed
+        end
     end
 
     function inspector:RespawnDraftRevision()
@@ -690,14 +867,23 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             SetCorpseOverride(corpse.saved)
             corpseField.input:ClearFocus()
         end
+        if combat then
+            ResetMelee()
+            ResetAttack()
+            combat.damage, combat.speed = combat.savedDamage, combat.savedSpeed
+        end
         Draw()
     end
 
     function inspector:HasUnsavedChanges()
+        local changeCombat = combat and (next(combat.dirty) ~= nil or combat.speed ~= combat.savedSpeed
+            or (combat.damage ~= combat.savedDamage and (not combat.damage or not combat.savedDamage
+                or combat.damage.min ~= combat.savedDamage.min or combat.damage.max ~= combat.savedDamage.max)))
         return state and ((statMode and (not SameDraft(state.draft, savedDraft) or HasUncommittedInput()))
             or (showRespawn and respawn and (respawn.dirty
                 or not SameDuration(respawn.draft, respawn.saved or respawn.baseline or unknownDuration)))
-            or (showCorpse and corpse and (corpse.dirty or not SameDuration(corpse.override, corpse.saved))))
+            or (showCorpse and corpse and (corpse.dirty or not SameDuration(corpse.override, corpse.saved)))
+            or (showCombat and changeCombat))
     end
 
     function inspector:CanSave()
@@ -709,6 +895,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             end
         end
         if showCorpse and corpse and corpse.dirty then return false end
+        if showCombat and combat and (next(combat.dirty) or (combat.damage and not ValidMeleePair(combat.damage))
+            or ((combat.damage or combat.speed) and not combat.editable)) then return false end
         if not statMode or not state then return true end
         return not state.waiting and not state.blocked and not HasUncommittedInput() and SameDraft(state.draft, state.confirmed)
     end
@@ -727,9 +915,19 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         if showCorpse and corpse then return DurationSeconds(corpse.override) end
     end
 
+    function inspector:SaveCombatArguments()
+        if not showCombat or not combat or not (combat.damage or combat.speed) then return end
+        return { combat.damage and combat.damage.min and tostring(combat.damage.min) or "-",
+            combat.damage and combat.damage.max and tostring(combat.damage.max) or "-",
+            combat.speed and tostring(combat.speed) or "-" }
+    end
+
     function inspector:ContextChanged()
         if not entry then return end
         state = NewState(state.draft)
+        if combat then
+            combat.baseline, combat.readLevel, combat.readSpeed, combat.waiting = nil, nil, nil, nil
+        end
         Draw()
     end
 
@@ -740,14 +938,17 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             savedDraft = {}
             if respawn then respawn.dirty = false end
             if corpse then corpse.dirty = false end
+            if combat then combat.dirty = {} end
             respawnInput:ClearFocus()
             corpseField.input:ClearFocus()
+            for _, input in pairs(combatInputs) do input:ClearFocus() end
             respawn = entry and { draft = unknownDuration, source = not canReadRespawn and "UNAVAILABLE" or nil }
             corpse = entry and {}
+            combat = entry and { dirty = {} }
             respawnUnitButton:GenerateMenu()
             corpseField.unit:GenerateMenu()
             state = entry and NewState()
-            canEdit, canEditRespawn, canEditCorpse = false, false, false
+            canEdit, canEditRespawn, canEditCorpse, canEditCombat = false, false, false, false
             Draw()
         end
     end
@@ -807,6 +1008,43 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         return false
     end
 
+    local function UpdateCombat(ready)
+        if not ready or not showCombat or not combat or combat.waiting then return false end
+        if statMode and state.draft.Level ~= state.confirmed.Level then return false end
+        local level, speed = CombatReadKey()
+        if combat.readLevel == level and combat.readSpeed == speed then return false end
+
+        local current, template, ticket = combat, entry, {}
+        current.waiting = ticket
+        if request("NPC_COMBAT_DEFAULTS", { template, level, speed }, function(result, payload)
+            if current ~= combat or current.waiting ~= ticket then return end
+            current.waiting = nil
+            if result == "LOCAL" and payload == "CANCELED" then return end
+            local currentLevel, currentSpeed = CombatReadKey()
+            if currentLevel ~= level or currentSpeed ~= speed then return end
+
+            current.readLevel, current.readSpeed = level, speed
+            current.baseline, current.naturalSpeed = nil, nil
+            if result == "OK" and type(payload) == "string" and #payload <= 200 then
+                local subject, minText, maxText, attackText, editable = payload:match("^(%d+)|([%d-]+)|([%d-]+)|(%d+)|([01])$")
+                local minDamage, maxDamage, naturalSpeed = tonumber(minText), tonumber(maxText), tonumber(attackText)
+                local validDamage = minDamage and maxDamage and minDamage >= 0 and minDamage <= maxDamage and maxDamage <= 4294967295
+                if subject == tostring(template) and naturalSpeed and naturalSpeed <= 4294967295
+                    and (validDamage or (minText == "-" and maxText == "-")) then
+                    current.editable, current.naturalSpeed = editable == "1", naturalSpeed
+                    if validDamage then current.baseline = { min = minDamage, max = maxDamage } end
+                end
+            elseif payload == "COMBAT_UNAVAILABLE" then
+                current.editable = false
+            end
+            Draw()
+        end) then
+            return true
+        end
+        current.waiting = nil
+        return false
+    end
+
     local function UpdateStats(active, ready)
         if not ready or not state or state.waiting then return end
         if state.failed and (not state.blocked or next(state.draft) or HasUncommittedInput()) then return end
@@ -847,7 +1085,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         end
     end
 
-    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported, respawnReadsSupported, corpseSupported)
+    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported, respawnReadsSupported, corpseSupported, combatSupported)
         if not statsSupported then unavailable = false end
         local newMode = not not (statsSupported and not unavailable)
         if statMode ~= newMode and state then
@@ -861,6 +1099,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         local newReadRespawn = not not (newShowRespawn and respawnReadsSupported)
         local newShowCorpse = not not corpseSupported
         local newEditCorpse = not not (newShowCorpse and state and editable)
+        local newShowCombat = not not combatSupported
+        local newEditCombat = not not (newShowCombat and state and editable)
         local readChanged = canReadRespawn ~= newReadRespawn
         if readChanged and respawn then
             if newReadRespawn and respawn.source == "UNAVAILABLE" then
@@ -869,24 +1109,29 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
                 respawn.source = "UNAVAILABLE"
             end
         end
-        local visibilityChanged = showRespawn ~= newShowRespawn or showCorpse ~= newShowCorpse
+        local visibilityChanged = showRespawn ~= newShowRespawn or showCorpse ~= newShowCorpse or showCombat ~= newShowCombat
         if visibilityChanged then
-            local count = #stats + (newShowRespawn and 1 or 0) + (newShowCorpse and 1 or 0)
+            local statCount = #stats + (newShowCombat and 2 or 0)
+            local count = statCount + (newShowRespawn and 1 or 0) + (newShowCorpse and 1 or 0)
             for index, stat in ipairs(stats) do LayoutRow(rows[stat].frame, index, count) end
-            rows.Armor.rule:SetShown(newShowRespawn or newShowCorpse)
+            rows.Armor.rule:SetShown(newShowRespawn or newShowCorpse or newShowCombat)
+            LayoutRow(meleeField.row, #stats + 1, count)
+            LayoutRow(attackField.row, #stats + 2, count)
+            attackField.rule:SetShown(newShowRespawn or newShowCorpse)
             respawnDivider:SetShown(newShowRespawn and newShowCorpse)
-            LayoutDurationRow(respawnField, #stats + 1, count)
+            LayoutDurationRow(respawnField, statCount + 1, count)
             LayoutDurationRow(corpseField, count, count)
         end
         if statMode ~= newMode or canEdit ~= newEditable or visibilityChanged or canEditRespawn ~= newEditRespawn
-            or canEditCorpse ~= newEditCorpse or readChanged then
+            or canEditCorpse ~= newEditCorpse or canEditCombat ~= newEditCombat or readChanged then
             statMode, canEdit = newMode, newEditable
             showRespawn, canEditRespawn = newShowRespawn, newEditRespawn
             canReadRespawn = newReadRespawn
             showCorpse, canEditCorpse = newShowCorpse, newEditCorpse
+            showCombat, canEditCombat = newShowCombat, newEditCombat
             Draw()
         end
-        if UpdateRespawn(ready) or UpdateCorpse(ready) then return end
+        if UpdateRespawn(ready) or UpdateCorpse(ready) or UpdateCombat(ready) then return end
         if statMode then
             UpdateStats(active, ready)
             return

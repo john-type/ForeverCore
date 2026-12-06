@@ -8,6 +8,7 @@ local realm, normalizedRealm = "Test Realm", "TestRealm"
 local registerResult, sendResult = 0, 0
 local secret = {}
 local cannedResponse
+local lastTimerDelay
 local unpack = table.unpack or unpack
 
 local function MatchStartsWith(value, expected)
@@ -45,7 +46,8 @@ C_ChatInfo = {
     SendAddonMessage = function(prefix, message, distribution, target)
         assert(prefix == "WoWEditor" and distribution == "WHISPER")
         assert(target == "Aster")
-        local id = assert(message:match("^Q|1|([0-9a-f]+)|HELLO$"))
+        local id, payload = message:match("^Q|1|([0-9a-f]+)|(.+)$")
+        assert(payload == "HELLO" or payload == "NPC_COMBAT_DEFAULTS|448|-|1750")
         assert(#id == 8)
         sentMessages[#sentMessages + 1] = { id = id, text = message, target = target }
         if cannedResponse then
@@ -56,7 +58,8 @@ C_ChatInfo = {
 }
 C_Timer = {
     After = function(seconds, callback)
-        assert(seconds == 5)
+        assert(seconds == 5 or seconds == 0.16)
+        lastTimerDelay = seconds
         pendingTimers[#pendingTimers + 1] = callback
     end,
 }
@@ -91,7 +94,8 @@ function CreateFrame(kind, name, parent, template)
     return frame
 end
 
-assert(loadfile(assert(arg[1])))("WoWEditor")
+local editor = {}
+assert(loadfile(assert(arg[1])))("WoWEditor", editor)
 local panel, _, button, events = unpack(frames)
 local _, version, _, _, moduleStatus, authorization, _, log = unpack(strings)
 
@@ -186,9 +190,9 @@ end
 local protocolBridge = assert(arg[2], "Pass the compiled protocol bridge as the second argument.")
 local capture = protocolBridge .. ".reply"
 for _, scenario in ipairs({
-    { "enabled", "gm", "Available (0.2.2)", "Authorized" },
-    { "enabled", "player", "Available (0.2.2)", "Forbidden" },
-    { "disabled", "gm", "Disabled (0.2.2)", "Unknown" },
+    { "enabled", "gm", "Available (0.2.3)", "Authorized" },
+    { "enabled", "player", "Available (0.2.3)", "Forbidden" },
+    { "disabled", "gm", "Disabled (0.2.3)", "Unknown" },
 }) do
     Click()
     local command = table.concat({
@@ -238,3 +242,34 @@ assert(#sentMessages == sendCount)
 assert(button.enabled)
 
 print("Passed: UI, both slash commands, manual self-whisper, response filtering, server errors, timeout, prefix/send failures, and bounded log")
+
+firstName = "Aster"
+local combatReplies = {}
+local function ReadCombatDefaults()
+    assert(editor.Request("NPC_COMBAT_DEFAULTS", { "448", "-", "1750" }, function(result, detail)
+        combatReplies[#combatReplies + 1] = { result, detail }
+    end))
+    return sentMessages[#sentMessages]
+end
+
+local combat = ReadCombatDefaults()
+local firstTimeout = LatestTimer()
+Reply(FormatReply(combat.id, "ERR", "RATE_LIMITED"), "Aster")
+assert(lastTimerDelay == 0.16)
+firstTimeout()
+assert(#combatReplies == 0)
+sendCount = #sentMessages
+LatestTimer()()
+assert(#sentMessages == sendCount + 1 and sentMessages[#sentMessages].text == combat.text)
+Reply(FormatReply(combat.id, "OK", "448|100|400|2000|1"), "Aster")
+assert(#combatReplies == 1 and combatReplies[1][1] == "OK" and combatReplies[1][2] == "448|100|400|2000|1")
+
+combat = ReadCombatDefaults()
+Reply(FormatReply(combat.id, "ERR", "RATE_LIMITED"), "Aster")
+local cancelledRetry = LatestTimer()
+sendCount = #sentMessages
+editor.AbandonBackgroundRequest()
+cancelledRetry()
+Reply(FormatReply(combat.id, "OK", "448|100|400|2000|1"), "Aster")
+assert(#sentMessages == sendCount and #combatReplies == 2 and combatReplies[2][1] == "LOCAL" and combatReplies[2][2] == "CANCELED")
+print("Passed: melee defaults rate-limited retry and background cancellation")

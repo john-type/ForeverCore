@@ -760,15 +760,21 @@ void ObjectMgr::LoadCreatureSpawnStatOverrides()
         "AND (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() "
         "AND table_name IN ('creature', 'woweditor_creature_stat_override') AND engine = 'InnoDB') = 2 AS hasStatOverrides, "
         "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() "
-        "AND table_name = 'woweditor_creature_stat_override' AND column_name = 'corpseDecaySeconds') AS hasCorpseDecay");
+        "AND table_name = 'woweditor_creature_stat_override' AND column_name = 'corpseDecaySeconds') AS hasCorpseDecay, "
+        "(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
+        "AND table_name = 'woweditor_creature_stat_override' AND column_name IN ('meleeDamageMinX100', 'meleeDamageMaxX100', 'meleeAttackTimeMs')) = 3 AS hasMeleeOverrides");
     _hasCreatureSpawnStatOverridesTable = schema && schema->Fetch()[0].GetUInt64() != 0;
     _hasCreatureSpawnCorpseDecayColumn = _hasCreatureSpawnStatOverridesTable && schema->Fetch()[1].GetUInt64() != 0;
+    _hasCreatureSpawnMeleeOverrideColumns = _hasCreatureSpawnStatOverridesTable && schema->Fetch()[2].GetUInt64() != 0;
     if (!_hasCreatureSpawnStatOverridesTable)
         return;
 
-    QueryResult rows = _hasCreatureSpawnCorpseDecayColumn
-        ? WorldDatabase.Query("SELECT guid, `level`, maxHealth, maxMana, armor, corpseDecaySeconds FROM woweditor_creature_stat_override")
-        : WorldDatabase.Query("SELECT guid, `level`, maxHealth, maxMana, armor, NULL AS corpseDecaySeconds FROM woweditor_creature_stat_override");
+    std::string const query = Trinity::StringFormat(
+        "SELECT guid, `level`, maxHealth, maxMana, armor, {}, {} FROM woweditor_creature_stat_override",
+        _hasCreatureSpawnCorpseDecayColumn ? "corpseDecaySeconds" : "NULL AS corpseDecaySeconds",
+        _hasCreatureSpawnMeleeOverrideColumns ? "meleeDamageMinX100, meleeDamageMaxX100, meleeAttackTimeMs"
+            : "NULL AS meleeDamageMinX100, NULL AS meleeDamageMaxX100, NULL AS meleeAttackTimeMs");
+    QueryResult rows = WorldDatabase.Query(query.c_str());
     if (!rows)
         return;
 
@@ -792,6 +798,21 @@ void ObjectMgr::LoadCreatureSpawnStatOverrides()
             spawn->second.StatOverrides = overrides;
         else
             TC_LOG_ERROR("sql.sql", "Ignoring invalid stat overrides for creature spawn {}", spawnId);
+
+        overrides.MeleeDamageMinHundredths = value(fields[6]);
+        overrides.MeleeDamageMaxHundredths = value(fields[7]);
+        overrides.MeleeAttackTimeMs = value(fields[8]);
+        if (overrides.IsValidMeleeDamage())
+        {
+            spawn->second.StatOverrides.MeleeDamageMinHundredths = overrides.MeleeDamageMinHundredths;
+            spawn->second.StatOverrides.MeleeDamageMaxHundredths = overrides.MeleeDamageMaxHundredths;
+        }
+        else
+            TC_LOG_ERROR("sql.sql", "Ignoring invalid melee damage range for creature spawn {}", spawnId);
+        if (overrides.IsValidMeleeAttackTime())
+            spawn->second.StatOverrides.MeleeAttackTimeMs = overrides.MeleeAttackTimeMs;
+        else
+            TC_LOG_ERROR("sql.sql", "Ignoring invalid melee attack time for creature spawn {}", spawnId);
 
         if (auto const corpseDecaySeconds = value(fields[5]))
         {

@@ -2125,6 +2125,8 @@ do
     local corpseRead = OpenCorpseFixture("OK", "101|UNIFORM|120")
     local respawn, respawnUnits, SelectRespawnUnit, CheckRespawn = DurationControls("Respawn")
     local corpse, corpseUnits, SelectCorpseUnit, CheckCorpse = DurationControls("CorpseDecay")
+    assert(not FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorAttackSpeed" end),
+        "A 0.2.2 server must keep its existing General controls without sending unsupported melee requests.")
     assert(corpse.template == respawn.template and HasText("Corpse Decay Time"))
     for _, dropdown in ipairs({ respawnUnits, corpseUnits }) do
         assert(dropdown:GetHeight() == 24)
@@ -2246,6 +2248,149 @@ do
 end
 
 do
+    local function ReplyCombat(request, status, value)
+        Reply(request, status, value, "0.2.3")
+    end
+
+    local function ReplyGeneralReads(before, expected)
+        while next(expected) do
+            if #messages == before then Advance(0.26) end
+            assert(#messages == before + 1, "Expected one outstanding General read.")
+            local request = messages[before + 1]
+            local value = assert(expected[request.command], "Unexpected General read " .. request.command)
+            expected[request.command] = nil
+            before = before + 1
+            ReplyCombat(request, "OK", value)
+        end
+        assert(#messages == before, "Unexpected additional General read.")
+    end
+
+    local function OpenCombatFixture(editable)
+        LoadAddon(true)
+        ReplyCombat(LastRequest("HELLO"), "OK", "HELLO")
+        ReplyCombat(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", editable and respawnCapabilities or ("RSP," .. sliderCapabilities))
+        ReplyCombat(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
+        Click(Row("Raven"))
+        ReplyCombat(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven||1|0|14|1")
+        local before = #messages
+        ReplyCombat(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+        local schemaFlag = editable and "1" or "0"
+        local reads = {
+            ["NPC_RESPAWN|101"] = "101|UNIFORM|125",
+            ["NPC_CORPSE|101"] = "101|60|" .. schemaFlag,
+            ["NPC_COMBAT_DEFAULTS|101|-|-"] = "101|1250|2800|2500|" .. schemaFlag,
+        }
+        if editable then reads["NPC_STATS|101|-|-|-|-"] = "101|12|14|210|280|0|15|180|220" end
+        ReplyGeneralReads(before, reads)
+        return NamedWidget("EditBox", "WoWEditorMeleeDamageMin"), NamedWidget("EditBox", "WoWEditorMeleeDamageMax"),
+            NamedWidget("EditBox", "WoWEditorAttackSpeed")
+    end
+
+    local function Start(token)
+        Click(Button("Preview NPC"))
+        ReplyCombat(LastRequest("PREVIEW_START|101|0"), "OK", token .. "|1|101|77|103.25|200.01|12.75|45.0")
+    end
+
+    local function Save(token, suffix, spawnID)
+        Click(Button("Save"))
+        ReplyCombat(LastRequest("SPAWN_SAVE|" .. token .. "|1|" .. suffix), "OK", spawnID)
+        ReplyCombat(LastRequest("SPAWN_RESPAWN|" .. spawnID), "OK", spawnID .. "|101|125")
+        assert(HasText("Saved spawn " .. spawnID))
+    end
+
+    local minimum, maximum, attackSpeed = OpenCombatFixture(true)
+    local function CheckCombat(expectedMin, expectedMax, expectedSpeed, damageEdited, speedEdited)
+        assert(minimum:GetText() == expectedMin and maximum:GetText() == expectedMax and attackSpeed:GetText() == expectedSpeed)
+        CheckPencil(minimum, "Melee Damage", damageEdited)
+        CheckPencil(attackSpeed, "Attack Speed", speedEdited)
+    end
+
+    CheckCombat("12.50", "28", "2.50", false, false)
+    Start("weapon_stats")
+    local beforeLevel = #messages
+    EnterExact(NamedWidget("EditBox", "WoWEditorStatLevel"), "42")
+    ReplyGeneralReads(beforeLevel, {
+        ["NPC_STATS|101|42|-|-|-"] = "101|42|42|670|670|95|95|320|320",
+        ["NPC_COMBAT_DEFAULTS|101|42|-"] = "101|3200|5400|2500|1",
+    })
+    CheckCombat("32", "54", "2.50", false, false)
+
+    local beforeSpeed = #messages
+    EnterExact(attackSpeed, "1.25")
+    local obsoleteSpeed = ExpectNewRequest(beforeSpeed, "NPC_COMBAT_DEFAULTS|101|42|1250")
+    EnterExact(attackSpeed, "1.237")
+    assert(#messages == beforeSpeed + 1, "A later speed edit must wait for the pending defaults read.")
+    local beforeExactSpeed = #messages
+    ReplyCombat(obsoleteSpeed, "OK", "101|9999|10000|2500|1")
+    assert(minimum:GetText() ~= "99.99" and attackSpeed:GetText() == "1.237",
+        "An obsolete damage read must not replace values for the newer attack speed.")
+    ReplyGeneralReads(beforeExactSpeed, { ["NPC_COMBAT_DEFAULTS|101|42|1237"] = "101|2750|4450|2500|1" })
+    CheckCombat("27.50", "44.50", "1.237", false, true)
+    local beforeInvalid = #messages
+    EnterExact(attackSpeed, "1.2375")
+    EnterExact(attackSpeed, "0.099")
+    EnterExact(attackSpeed, "60.001")
+    EnterExact(minimum, "-1")
+    EnterExact(maximum, "100000.01")
+    assert(#messages == beforeInvalid and Button("Save"):IsEnabled(), "Invalid inputs must not replace the valid combat settings.")
+    CheckCombat("27.50", "44.50", "1.237", false, true)
+
+    EnterExact(minimum, "50")
+    CheckCombat("50", "44.50", "1.237", true, true)
+    assert(not Button("Save"):IsEnabled(), "Inverted melee damage must block Save while the pair is corrected.")
+    EnterExact(maximum, "80.25")
+    CheckCombat("50", "80.25", "1.237", true, true)
+    assert(#messages == beforeInvalid and Button("Save"):IsEnabled())
+    Save("weapon_stats", "42|-|-|-|125|-|5000|8025|1237", "890")
+    CheckCombat("50", "80.25", "1.237", true, true)
+
+    Start("cancel_weapon_stats")
+    EnterExact(maximum, "81")
+    local beforeChangedSpeed = #messages
+    EnterExact(attackSpeed, "1.80")
+    ReplyGeneralReads(beforeChangedSpeed, { ["NPC_COMBAT_DEFAULTS|101|42|1800"] = "101|3000|5000|2500|1" })
+    CheckCombat("50", "81", "1.80", true, true)
+    Click(Button("Cancel"))
+    local cancel = LastRequest("PREVIEW_CANCEL|cancel_weapon_stats")
+    local beforeCancel = #messages
+    ReplyCombat(cancel, "OK", "CANCELED")
+    Advance(0.26)
+    if #messages > beforeCancel then
+        ReplyGeneralReads(beforeCancel, { ["NPC_COMBAT_DEFAULTS|101|42|1237"] = "101|2750|4450|2500|1" })
+    end
+    CheckCombat("50", "80.25", "1.237", true, true)
+
+    Click(NamedWidget("Button", "WoWEditorMeleeDamageReset"))
+    CheckCombat("27.50", "44.50", "1.237", false, true)
+    local beforeReset = #messages
+    Click(NamedWidget("Button", "WoWEditorAttackSpeedReset"))
+    ReplyGeneralReads(beforeReset, { ["NPC_COMBAT_DEFAULTS|101|42|-"] = "101|3200|5400|2500|1" })
+    CheckCombat("32", "54", "2.50", false, false)
+    Start("reset_weapon_stats")
+    Save("reset_weapon_stats", "42|-|-|-|125", "891")
+
+    EnterExact(minimum, "40")
+    local beforeResetAllSpeed = #messages
+    EnterExact(attackSpeed, "1.50")
+    ReplyGeneralReads(beforeResetAllSpeed, { ["NPC_COMBAT_DEFAULTS|101|42|1500"] = "101|3000|4500|2500|1" })
+    CheckCombat("40", "54", "1.50", true, true)
+    local beforeResetAll = #messages
+    Click(Button("Reset to Default"))
+    ReplyGeneralReads(beforeResetAll, {
+        ["NPC_STATS|101|-|-|-|-"] = "101|12|14|210|280|0|15|180|220",
+        ["NPC_COMBAT_DEFAULTS|101|-|-"] = "101|1250|2800|2500|1",
+    })
+    CheckCombat("12.50", "28", "2.50", false, false)
+
+    minimum, maximum, attackSpeed = OpenCombatFixture(false)
+    CheckCombat("12.50", "28", "2.50", false, false)
+    assert(not minimum:IsEnabled() and not maximum:IsEnabled() and not attackSpeed:IsEnabled(),
+        "Missing melee migration must keep natural combat values readable without allowing overrides.")
+    Start("read_only_weapon_stats")
+    Save("read_only_weapon_stats", "-|-|-|-|125", "892")
+end
+
+do
     LoadAddon(true)
     UIParent:SetSize(1600, 900)
     Reply(LastRequest("HELLO"), "OK", "HELLO")
@@ -2337,4 +2482,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, catalog, model and layout, General stats and durations, Position, placement, save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, catalog, model and layout, General stats, melee and durations, Position, placement, save and staged deletion in the mocked client")

@@ -38,6 +38,7 @@ using Callback = std::function<void(Result)>;
 bool IsSupportedMap(Map const& map);
 bool CanSaveStats();
 bool CanSaveCorpseDecay();
+bool CanSaveCombat();
 std::string_view GetDeleteRejection(Creature const& creature);
 
 // Run these on the world thread. Validation errors can complete inline.

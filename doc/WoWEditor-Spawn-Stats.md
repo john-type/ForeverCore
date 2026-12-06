@@ -4,6 +4,36 @@ Edit **Level**, **Health**, **Mana**, and **Armor** in **General** before or dur
 
 Health and Mana are maximum values. Armor is the base value before temporary effects. A creature that uses a different resource keeps its native power type. For templates with area-based scaling, inherited values in General reflect your current area. They are recalculated for the saved spawn's location when it loads. The editor uses the same private, inert placement marker throughout, so the draft stats are reflected in General and take effect on the persistent creature created by **Save**. The editor keeps confirmed values for another placement while that creature remains selected. **Cancel** discards subsequent edits. Stats apply to that spawn ID only. Other creatures using the same template keep their own values.
 
+## Melee Damage and Attack Speed
+
+**Melee Damage** shows the base main-hand damage per hit before target scaling, mitigation, critical hits, and temporary effects. It accepts two values from 0 through 100,000 with up to two decimal places. The minimum must be at most the maximum. **Attack Speed** is the base melee swing interval, from 0.10 to 60.00 seconds, with millisecond precision. A lower interval means faster swings. The speed applies to melee hands that the creature normally uses.
+
+The realm's imported `creature_classic_melee` hit range and swing time are used where applicable. An explicit Level bypasses the imported hit range and uses the creature's Classic class/level damage with its template multiplier, variance, and rank rate. For missing Classic damage data, the core falls back to DB2 ExpectedStats. Inherited swing time falls back to `creature_template.BaseAttackTime`. An inherited damage range can span the creature's possible levels. Changing swing time affects inherited DB2 damage where the core treats its base value as damage per second. An explicit range stays fixed when Level or Attack Speed changes. Normal auras, scripts, target scaling, and combat rules can still change the hits players receive.
+
+The two damage fields share one **Reset**. Each **Reset** and **Reset to Default** clear the corresponding override in the draft. **Save** applies the settings to the new spawn and keeps the confirmed draft for another placement. **Cancel** discards unsaved changes. The golden pencil marks a custom value. The placement marker stays inert.
+
+### Install melee editing
+
+1. Pull `woweditor` in the editor worktree with `git pull --ff-only origin woweditor`. Stop worldserver and back up your world database.
+2. Run the [base spawn override migration](../sql/custom/world/2026_12_06_00_world_woweditor_spawn_stat_overrides.sql) if the override table is missing. Run the [melee migration](../sql/custom/world/2026_12_06_02_world_woweditor_melee_overrides.sql) in the same world database. The three nullable columns preserve existing spawns. The [corpse decay migration](../sql/custom/world/2026_12_06_01_world_woweditor_corpse_decay.sql) remains available separately for that feature.
+3. Build and deploy worldserver with `BUILD_WOW_EDITOR=ON` and restart. The module checks the optional columns at startup. Replace the installed WoWEditor addon folder and reload the client. Both should report **0.2.3**. Without the melee migration, the new fields show inherited values as read-only. [Build and addon install instructions](WoWEditor.md#download-and-build-the-module)
+
+### Live melee checks
+
+1. On an outdoor map, select Hogger (448) and compare the defaults with `SELECT dmg_min, dmg_max, attack_ms FROM creature_classic_melee WHERE entry = 448`. The repository seed gives Hogger **35–35** at **2.00 seconds** before any local changes. Also select a catalog creature with no imported melee row. Its attack time should match `creature_template.BaseAttackTime`. Change Level and check its inherited damage where the underlying level data varies. [Classic melee seed data](../sql/custom/world/2026_10_11_01_world_classic_creature_melee.sql)
+2. Place and save one default creature and two custom copies of the same ordinary hostile creature. Give both custom copies the same fixed damage range, such as **42–42**. Use **1.50 seconds** for the first and **2.50 seconds** for the second. Change Level while editing and check that the custom damage stays at **42–42**. Save both custom copies at the same selected Level for the combat comparison. Record the returned spawn IDs.
+3. On a test character without haste or mitigation changes between trials, use `/combatlog` and let each copy attack separately. Compare several consecutive main-hand swing timestamps and ordinary landed noncritical hits. Misses and avoided swings still consume a swing interval, so include those events when measuring cadence. The two custom copies should swing at different rates and deal the same ordinary hits under the same target conditions. Observed hit values can differ from the base range because of armor and other combat rules.
+4. Use the individual **Reset** buttons and **Reset to Default** and check that both pencils clear and the defaults return. Cancel one edited preview and confirm that no spawn row was added. Kill a saved copy and repeat the combat check after respawn, grid unload and reload, and a worldserver restart. Delete one saved copy and verify that its override row is gone while the other copies and the template remain.
+
+```sql
+SELECT c.guid, c.id, o.level, o.meleeDamageMinX100, o.meleeDamageMaxX100, o.meleeAttackTimeMs
+FROM creature AS c
+LEFT JOIN woweditor_creature_stat_override AS o ON o.guid = c.guid
+WHERE c.guid IN (YOUR_DEFAULT_SPAWN_ID, YOUR_FIRST_CUSTOM_SPAWN_ID, YOUR_SECOND_CUSTOM_SPAWN_ID);
+```
+
+For the example, the custom endpoints are both `4200` and the intervals are `1500` and `2500`. Inherited fields are `NULL`, including when the optional row is absent. Automated tests cover calculation, input handling, request compatibility, and database round trips. Use the live checks to verify actual combat, timing, and creature lifecycle on your realm.
+
 ## Respawn Time
 
 **Respawn Time** starts at the configured delay when the selected creature's existing spawns all use the same value. **Varies by spawn** means the spawns use different delays, so the new placement starts from the server's creation default. For an entry with no existing spawns, the tooltip explains that the duration comes from the server's new-spawn default. If the server can't supply the data, the row shows **Unavailable**. You can still enter a duration, or leave it blank to use the server's default. Targeting a creature in the world leaves the catalog selection intact.
@@ -103,6 +133,8 @@ The addon detects `NPC_STATS` through `GET_EDITOR_CAPABILITIES`. `NPC_STATS|entr
 The `RSP` capability allows a configured respawn duration in seconds after the four stat fields, for example `SPAWN_SAVE|token|positionRevision|-|-|-|-|5`. The server applies the delay before preparing the spawn insert and verifies it against the saved row. Retrying an unconfirmed save uses the same duration, position revision, and stat fields. Module version 0.2.1 adds `NPC_RESPAWN|entry` for the indexed catalog summary and `SPAWN_RESPAWN|spawnId` for exact saved-spawn readback. These queries use the existing creature table.
 
 Module version 0.2.2 adds `NPC_CORPSE|entry`. Its reply provides the inherited duration and indicates whether the realm can save overrides. An optional final field in `SPAWN_SAVE` carries the corpse delay, for example `SPAWN_SAVE|token|positionRevision|-|-|-|-|10|5`. Use `-` in the respawn position if only the corpse duration is explicit. The save transaction verifies the exact override or inherited `NULL` before publishing the spawn. Older save requests continue to use inherited corpse decay.
+
+Module version 0.2.3 adds `NPC_COMBAT_DEFAULTS|entry|levelOrDash|attackTimeMsOrDash`. It returns the entry, minimum and maximum inherited damage in hundredths, natural attack time in milliseconds, and an editability flag. A `SPAWN_SAVE` request may append both damage endpoints and the swing interval after the existing stat, respawn, and corpse fields. Use `-` for any inherited property in this form. The server validates the pair and interval, writes them in the spawn transaction, and checks the stored values before making the spawn live. The old request forms still work.
 
 ## In-game acceptance checks
 

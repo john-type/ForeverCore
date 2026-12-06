@@ -218,6 +218,9 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
 
         float GetBaseDamageForLevel(uint8 level) const;
         float GetDamageMultiplierForTarget(WorldObject const* target) const override;
+        static uint32 GetDefaultMeleeAttackTime(CreatureTemplate const& creature);
+        static std::pair<float, float> GetUnbuffedMeleeDamage(CreatureTemplate const& creature, CreatureDifficulty const& difficulty,
+            uint8 level, int32 contentTuningId, bool inheritClassicTableHit, uint32 attackTimeMs);
 
         float GetBaseArmorForLevel(uint8 level) const;
         float GetArmorMultiplierForTarget(WorldObject const* target) const override;
@@ -589,6 +592,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         bool CanAlwaysSee(WorldObject const* obj) const override;
 
     private:
+        static Optional<std::pair<float, float>> GetClassicMeleeTableRange(uint32 entry);
         void PrepareSpawnData(CreatureData& data, uint32 mapId, std::vector<Difficulty> const& difficulties, uint32 displayId) const;
         void AppendSpawnInsert(WorldDatabaseTransaction const& transaction, CreatureData const& data, uint32 mapId, std::string_view stringId) const;
 
