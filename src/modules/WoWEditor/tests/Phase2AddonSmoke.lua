@@ -91,6 +91,8 @@ local function NewRegion(kind, name, owner)
     end
     function widget:SetWordWrap(enabled) self.wordWrap = enabled end
     function widget:SetMaxLines(lines) self.maxLines = lines end
+    function widget:SetFontObject(font) self.fontObject = font end
+    function widget:SetFontString(fontString) self.fontString = fontString end
     function widget:SetAlpha(alpha) self.alpha = alpha end
     function widget:SetHighlightTexture(texture, blendMode)
         if type(texture) == "string" then
@@ -103,6 +105,7 @@ local function NewRegion(kind, name, owner)
     function widget:GetHighlightTexture() return self.highlightTexture end
     function widget:SetText(text)
         self.text = text
+        if self.fontString then self.fontString:SetText(text) end
         if self.scripts.OnTextChanged then
             self.scripts.OnTextChanged(self, false)
         end
@@ -228,6 +231,7 @@ local function ResetClient()
         self:SetShown(false)
     end
     GameTooltip:Hide()
+    GameFontNormalLarge = {}
     UISpecialFrames, SlashCmdList = {}, {}
 
     SOUNDKIT = { IG_SPELLBOOK_OPEN = 829, IG_SPELLBOOK_CLOSE = 830, IG_CHARACTER_INFO_TAB = 841 }
@@ -263,6 +267,8 @@ local function ResetClient()
             frame.CloseButton = NewRegion("Button", nil, frame)
             frame.TitleContainer = NewRegion("Frame", nil, frame)
             frame.TitleContainer.TitleText = NewRegion("FontString", nil, frame.TitleContainer)
+        elseif template == "InputBoxTemplate" then
+            frame.Left, frame.Middle, frame.Right = frame:CreateTexture(), frame:CreateTexture(), frame:CreateTexture()
         elseif template == "SearchBoxTemplate" then
             frame.clearButton = NewRegion("Button", nil, frame)
             frame.clearButton:Hide()
@@ -275,6 +281,8 @@ local function ResetClient()
             frame.ScrollDownButton = NewRegion("Button", nil, frame)
             frame.ScrollUpButton:SetScript("OnClick", function() frame:SetValue(frame:GetValue() - 1) end)
             frame.ScrollDownButton:SetScript("OnClick", function() frame:SetValue(frame:GetValue() + 1) end)
+        elseif template == "UISliderTemplate" then
+            frame.Thumb = NewRegion("Texture", nil, frame)
         end
         frames[#frames + 1] = frame
         if name then _G[name] = frame end
@@ -868,23 +876,45 @@ do
     local forwardValue = NamedWidget("EditBox", "WoWEditorPlacementForwardValue")
     local elevationValue = NamedWidget("EditBox", "WoWEditorPlacementElevationValue")
     local rotationValue = NamedWidget("EditBox", "WoWEditorPlacementRotationValue")
-    local range = NamedWidget("Button", "WoWEditorPlacementRange")
     local initialRanges = {
         { lateral, -50, 50, 0.1 }, { forward, -50, 50, 0.1 }, { elevation, 0, 3, 0.1 }, { rotation, 0, 360, 1 },
     }
     for _, axis in ipairs(initialRanges) do
         local slider, lower, upper, step = unpack(axis)
         local minimum, maximum = slider:GetMinMaxValues()
-        assert(slider.orientation == "HORIZONTAL" and slider:IsEnabled())
+        assert(slider.template == "UISliderTemplate" and slider.orientation == "HORIZONTAL" and slider:IsEnabled())
         assert(minimum == lower and maximum == upper and slider.valueStep == step)
+        assert(slider:GetWidth() > 209 and slider:GetHeight() > 15 and slider.Thumb:GetWidth() > 24,
+            "Position should use wider, taller native sliders with larger handles.")
         assert(slider:GetValue() == 0, "A new preview's sliders must start at zero relative to its placement origin.")
     end
-    assert(range:GetText() == "Range ±50 yd" and range:IsEnabled())
+    for _, field in ipairs({ lateralValue, forwardValue, elevationValue, rotationValue }) do
+        assert(field.fontObject == GameFontNormalLarge and field:GetWidth() > 47 and field:GetHeight() > 19,
+            "Exact position inputs should use the large native font and roomier fields.")
+        assert(field.Middle:GetHeight() == field:GetHeight() and field.Middle.alpha < 0.35,
+            "The native input background should let the parchment show through behind the brown text.")
+    end
+    local labels = {}
+    for _, region in ipairs(regions) do
+        if region.kind == "FontString" and region:IsVisible() and IsWithin(region, WoWEditorPositionPanel) then
+            labels[region:GetText()] = true
+        end
+    end
+    assert(labels["Left / Right"] and labels["Forward / Back"] and labels.Elevation and labels.Rotation,
+        "The Position tab should show the four concise axis labels.")
+    assert(not FindWidget("Button", function(frame) return frame:GetName() == "WoWEditorPlacementRange" end),
+        "Position should show fixed horizontal sliders without a range selector.")
+
+    local function CheckHorizontalBounds()
+        for _, slider in ipairs({ lateral, forward }) do
+            local minimum, maximum = slider:GetMinMaxValues()
+            assert(minimum == -50 and maximum == 50, "Both horizontal sliders must keep their 50-yard endpoints.")
+        end
+    end
 
     local beforeDrag = #messages
     leftMouseDown = true
     Fire(lateral, "OnMouseDown", "LeftButton")
-    assert(not range:IsEnabled(), "Changing range during a drag could shift the thumb under the mouse.")
     lateral:SetValue(1.4)
     assert(not Button("Save"):IsEnabled(), "Save must block as soon as the slider departs from its acknowledged position.")
     local interim = ExpectNewRequest(beforeDrag, "PREVIEW_SET|slider_preview|1|14|0|0|0")
@@ -898,22 +928,14 @@ do
     EnterExact(elevationValue, "2.4")
     EnterExact(rotationValue, "270")
     local beforePending = #messages
-    Click(range)
-    local lateralMinimum, lateralMaximum = lateral:GetMinMaxValues()
-    local forwardMinimum, forwardMaximum = forward:GetMinMaxValues()
-    assert(range:GetText() == "Range ±100 yd" and lateralMinimum == -100 and lateralMaximum == 100
-        and forwardMinimum == -100 and forwardMaximum == 100)
-    Click(range)
-    lateralMinimum, lateralMaximum = lateral:GetMinMaxValues()
-    forwardMinimum, forwardMaximum = forward:GetMinMaxValues()
-    assert(range:GetText() == "Range ±5 yd" and lateralMinimum == -5 and lateralMaximum == 5)
-    assert(forwardMinimum == -13 and forwardMaximum == 13 and forward:GetValue() == -12.5 and lateral:GetValue() == 2.3,
-        "Narrowing the preset must retain an out-of-range desired offset on its own axis.")
+    CheckHorizontalBounds()
+    assert(forward:GetValue() == -12.5 and lateral:GetValue() == 2.3,
+        "The visible sliders must retain the latest edits while the previous move is pending.")
     local elevationMinimum, elevationMaximum = elevation:GetMinMaxValues()
     local rotationMinimum, rotationMaximum = rotation:GetMinMaxValues()
     assert(elevationMinimum == 0 and elevationMaximum == 3 and rotationMinimum == 0 and rotationMaximum == 360)
     Advance(0.25)
-    assert(#messages == beforePending, "Range changes must be local while edits collect behind the outstanding update.")
+    assert(#messages == beforePending, "Edits must collect behind the outstanding update.")
     Reply(interim, "ERR", "PENDING")
     Advance(0.2)
     assert(#messages == beforePending + 1 and LastRequest(interim.command).payload == interim.payload,
@@ -934,17 +956,16 @@ do
     assert(not Button("Save"):IsEnabled(), "An intermediate acknowledgment must not enable Save for newer slider intent.")
     Reply(latest, "OK", "slider_preview|3|101|77|96.04|189.55|17.15|315.0")
     assert(HasText("17.15") and HasText("315.0°") and Button("Save"):IsEnabled())
-    assert(forward:GetValue() == -12.5, "The range change must preserve the acknowledged offset.")
+    assert(forward:GetValue() == -12.5, "The slider must preserve the acknowledged offset.")
 
     local beforeInvalid = #messages
     EnterExact(elevationValue, "10.1")
     EnterExact(elevationValue, "-0.1")
     lateralValue:SetFocus()
     lateralValue:TypeText("-26")
-    assert(not Button("Save"):IsEnabled() and not range:IsEnabled(), "Save and Range must wait while an exact value is being edited.")
+    assert(not Button("Save"):IsEnabled(), "Save must wait while an exact value is being edited.")
     Fire(lateralValue, "OnEscapePressed")
     Advance(0.25)
-    assert(range:IsEnabled())
     assert(#messages == beforeInvalid and tonumber(elevationValue:GetText()) == 2.4 and tonumber(lateralValue:GetText()) == 2.3,
         "Invalid or escaped field edits must keep the acknowledged value without sending a request.")
 
@@ -1017,8 +1038,7 @@ do
     local reset = ExpectNewRequest(beforeReset, "PREVIEW_SET|slider_preview|6|0|0|0|0")
     Reply(reset, "OK", "slider_preview|7|101|77|103.25|200.01|12.75|45.0")
     for _, axis in ipairs(initialRanges) do assert(axis[1]:GetValue() == 0) end
-    assert(range:GetText() == "Range ±5 yd" and lateral:GetMinMaxValues() == -5 and forward:GetMinMaxValues() == -5,
-        "Reset must clear only the offsets and any temporary extra travel, preserving the chosen preset.")
+    CheckHorizontalBounds()
     assert(Button("Save"):IsEnabled() and HasText("103.25"))
 
     local beforeNoMotion = #messages
@@ -1033,32 +1053,36 @@ do
 
     do
         Click(Button("Preview NPC"))
-        Reply(LastRequest("PREVIEW_START|101|0"), "OK", "range_preview|1|101|77|103.25|200.01|12.75|45.0")
-        assert(range:GetText() == "Range ±5 yd" and forward:GetMinMaxValues() == -5)
-        local beforeRange = #messages
-        Click(range)
-        assert(range:GetText() == "Range ±25 yd" and lateral:GetMinMaxValues() == -25 and forward:GetMinMaxValues() == -25)
-        Click(range)
-        assert(range:GetText() == "Range ±50 yd" and lateral:GetMinMaxValues() == -50 and forward:GetMinMaxValues() == -50)
+        Reply(LastRequest("PREVIEW_START|101|0"), "OK", "exact_preview|1|101|77|103.25|200.01|12.75|45.0")
+        CheckHorizontalBounds()
+        local beforeExact = #messages
         EnterExact(lateralValue, "100.1")
         EnterExact(forwardValue, "-100.1")
         Advance(0.26)
-        assert(#messages == beforeRange and lateral:GetValue() == 0 and forward:GetValue() == 0,
-            "Preset changes and invalid exact positions must not create movement requests.")
+        assert(#messages == beforeExact and lateral:GetValue() == 0 and forward:GetValue() == 0,
+            "Out-of-bounds exact positions must not create movement requests.")
 
         EnterExact(lateralValue, "100")
-        local maxLateral = ExpectNewRequest(beforeRange, "PREVIEW_SET|range_preview|1|1000|0|0|0")
+        local maxLateral = ExpectNewRequest(beforeExact, "PREVIEW_SET|exact_preview|1|1000|0|0|0")
         EnterExact(forwardValue, "-100")
         local beforeMaxForward = #messages
-        Reply(maxLateral, "OK", "range_preview|2|101|77|173.96|129.30|12.75|45.0")
-        local maxForward = ExpectNewRequest(beforeMaxForward, "PREVIEW_SET|range_preview|2|1000|-1000|0|0")
-        Reply(maxForward, "OK", "range_preview|3|101|77|103.25|58.59|12.75|45.0")
-        local _, maxLateralRange = lateral:GetMinMaxValues()
-        assert(lateral:GetValue() == 100 and forward:GetValue() == -100 and maxLateralRange == 100 and forward:GetMinMaxValues() == -100,
-            "Both exact horizontal bounds must be representable without changing the selected preset.")
-        assert(range:GetText() == "Range ±50 yd" and Button("Save"):IsEnabled())
+        Reply(maxLateral, "OK", "exact_preview|2|101|77|173.96|129.30|12.75|45.0")
+        local maxForward = ExpectNewRequest(beforeMaxForward, "PREVIEW_SET|exact_preview|2|1000|-1000|0|0")
+        assert(not Button("Save"):IsEnabled())
+        Reply(maxForward, "OK", "exact_preview|3|101|77|103.25|58.59|12.75|45.0")
+        CheckHorizontalBounds()
+        assert(lateral:GetValue() == 50 and forward:GetValue() == -50
+            and lateralValue:GetText() == "100.0" and forwardValue:GetText() == "-100.0" and Button("Save"):IsEnabled(),
+            "The thumbs should stop at the slider endpoints while the fields keep the full acknowledged offsets.")
+
+        local beforeReturn = #messages
+        lateral:SetValue(49.9)
+        local returnToRange = ExpectNewRequest(beforeReturn, "PREVIEW_SET|exact_preview|3|499|-1000|0|0")
+        Reply(returnToRange, "OK", "exact_preview|4|101|77|67.82|94.02|12.75|45.0")
+        assert(lateralValue:GetText() == "49.9" and forwardValue:GetText() == "-100.0" and Button("Save"):IsEnabled(),
+            "Dragging one axis back into view must preserve the other axis's exact offset.")
         Click(Button("Cancel"))
-        Reply(LastRequest("PREVIEW_CANCEL|range_preview"), "OK", "CANCELED")
+        Reply(LastRequest("PREVIEW_CANCEL|exact_preview"), "OK", "CANCELED")
     end
 
     do
@@ -1066,9 +1090,11 @@ do
         Reply(LastRequest("PREVIEW_START|101|0"), "OK", "precision_preview|1|101|77|103.25|200.01|12.75|45.0")
         local mode = NamedWidget("Button", "WoWEditorPlacementMode")
         local beforeMode = #messages
-        assert(mode:GetText() == "Precision Buttons" and lateral:IsVisible())
+        assert(mode:GetText() == "Precision Buttons" and lateral:IsVisible()
+            and mode.template ~= "UIPanelButtonTemplate" and mode.fontString and mode.fontString:GetText() == mode:GetText(),
+            "The precision switch should be a subdued text control beside the slider mode.")
         Click(mode)
-        assert(#messages == beforeMode and mode:GetText() == "Sliders" and not lateral:IsVisible() and not range:IsVisible())
+        assert(#messages == beforeMode and mode:GetText() == "Sliders" and not lateral:IsVisible())
         local right = NamedWidget("Button", "WoWEditorNudgeRight")
         local lower = NamedWidget("Button", "WoWEditorNudgeLower")
         assert(not lower:IsEnabled(), "Lower must be disabled at zero terrain-relative elevation.")
@@ -1088,7 +1114,8 @@ do
         Click(NamedWidget("Button", "WoWEditorNudgeClockwise"))
         local beforePrecisionAck = #messages
         Click(mode)
-        assert(#messages == beforePrecisionAck and lateral:IsVisible() and range:IsVisible() and not Button("Save"):IsEnabled())
+        assert(#messages == beforePrecisionAck and lateral:IsVisible() and not Button("Save"):IsEnabled())
+        CheckHorizontalBounds()
         assert(lateral:GetValue() == -0.4 and forward:GetValue() == 0.5 and elevation:GetValue() == 0.5 and rotation:GetValue() == 345,
             "Sliders must show the latest precision inputs even while another update is in flight.")
         Reply(nudgeLeft, "OK", "precision_preview|3|101|77|102.97|200.29|12.65|45.0")
@@ -1353,9 +1380,8 @@ do
     CheckToolbar(false, true, true, false)
     local lateral = NamedWidget("Slider", "WoWEditorPlacementLateral")
     local lateralValue = NamedWidget("EditBox", "WoWEditorPlacementLateralValue")
-    local range = NamedWidget("Button", "WoWEditorPlacementRange")
-    assert(lateral:GetValue() == 0 and range:GetText() == "Range ±50 yd")
-    Click(range)
+    local minimum, maximum = lateral:GetMinMaxValues()
+    assert(lateral:GetValue() == 0 and minimum == -50 and maximum == 50)
     local beforeMove = #messages
     EnterExact(lateralValue, "-1.2")
     local moved = ExpectNewRequest(beforeMove, "PREVIEW_SET|tab_preview|1|-12|0|0|0")
@@ -1366,7 +1392,8 @@ do
     Reply(moved, "OK", "tab_preview|2|101|77|103.25|201.21|12.75|45.0")
     CheckToolbar(false, true, true, false)
     Click(position)
-    assert(lateral:GetValue() == -1.2 and lateralValue:GetText() == "-1.2" and range:GetText() == "Range ±100 yd")
+    minimum, maximum = lateral:GetMinMaxValues()
+    assert(lateral:GetValue() == -1.2 and lateralValue:GetText() == "-1.2" and minimum == -50 and maximum == 50)
     local beforeDraft = #messages
     lateralValue:SetFocus()
     lateralValue:TypeText("-1.4")

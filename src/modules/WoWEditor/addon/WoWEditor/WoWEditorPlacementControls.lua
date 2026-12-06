@@ -1,9 +1,9 @@
 local _, editor = ...
 
 local axes = {
-    { name = "Lateral", label = "Lateral (Left / Right)", limit = 100, factor = 10 },
-    { name = "Forward", label = "Forward / Back", limit = 100, factor = 10 },
-    { name = "Elevation", label = "Elevation (Raise / Lower)", reach = 3, limit = 10, factor = 10, minimum = 0 },
+    { name = "Lateral", label = "Left / Right", fixedReach = 50, limit = 100, factor = 10 },
+    { name = "Forward", label = "Forward / Back", fixedReach = 50, limit = 100, factor = 10 },
+    { name = "Elevation", label = "Elevation", reach = 3, limit = 10, factor = 10, minimum = 0 },
     { name = "Rotation", label = "Rotation", reach = 360, limit = 360, factor = 1, minimum = 0 },
 }
 
@@ -16,7 +16,6 @@ local nudges = {
 
 local moveSteps = { 1, 5, 10, 50 }
 local turnSteps = { 1, 5, 15, 45 }
-local horizontalRanges = { 5, 25, 50, 100 }
 
 local function ToTicks(value, factor)
     local magnitude = math.floor(math.abs(value) * factor + 0.5)
@@ -41,21 +40,24 @@ end
 local function SyncSlider(row)
     local axis = row.axis
     local value = (row.ticks or 0) / axis.factor
-    local reach = math.max(row.reach or row.baseReach, math.ceil(math.abs(value)))
+    local reach = axis.fixedReach or math.max(row.reach or axis.reach, math.ceil(math.abs(value)))
+    local minimum = axis.minimum or -reach
     row.painting = true
     if row.reach ~= reach then
-        row.slider:SetMinMaxValues(axis.minimum or -reach, reach)
+        row.slider:SetMinMaxValues(minimum, reach)
         row.reach = reach
     end
-    row.slider:SetValue(value)
+    -- Exact entry and precision buttons can move farther than the horizontal tracks cover.
+    row.slider:SetValue(math.max(minimum, math.min(reach, value)))
     row.painting = false
 end
 
-local function AddLabel(parent, x, y, text)
-    local label = parent:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    label:SetPoint("TOPLEFT", x, y)
-    label:SetTextColor(0.18, 0.09, 0.04)
+local function AddLabel(parent, point, offset, text)
+    local label = parent:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    label:SetPoint(point, offset, 0)
+    label:SetTextColor(0.25, 0.13, 0.055)
     label:SetText(text)
+    return label
 end
 
 local function CreateButton(parent, name, x, y, width, text, onClick)
@@ -74,7 +76,6 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
     local canReset = false
     local buttonMode = false
     local moveStep, turnStep = 1, 1
-    local horizontalRange = 3
     local nudgeButtons = {}
     local sliderPanel = CreateFrame("Frame", "WoWEditorPlacementSliders", parent)
     sliderPanel:SetAllPoints()
@@ -137,33 +138,52 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
     end
 
     for index, axis in ipairs(axes) do
-        local y = -16 - (index - 1) * 29
+        local y = -2 - (index - 1) * 35
         local name = "WoWEditorPlacement" .. axis.name
-        AddLabel(sliderPanel, 9, y - 3, axis.label)
-        AddLabel(sliderPanel, 429, y - 3, axis.factor == 1 and "°" or "yd")
+        local field = CreateFrame("Frame", nil, sliderPanel)
+        field:SetPoint("TOPLEFT", 12, y)
+        field:SetPoint("TOPRIGHT", -12, y)
+        field:SetHeight(34)
+        AddLabel(field, "LEFT", 5, axis.label)
+        AddLabel(field, "RIGHT", -3, axis.factor == 1 and "°" or "yd")
 
-        local slider = CreateFrame("Slider", name, sliderPanel, "UISliderTemplate")
-        slider:SetPoint("TOPLEFT", 156, y)
-        slider:SetSize(209, 15)
+        if index < #axes then
+            local rule = field:CreateTexture(nil, "BORDER")
+            rule:SetPoint("BOTTOMLEFT")
+            rule:SetPoint("BOTTOMRIGHT")
+            rule:SetHeight(1)
+            rule:SetColorTexture(0.42, 0.26, 0.12, 0.23)
+        end
+
+        local slider = CreateFrame("Slider", name, field, "UISliderTemplate")
+        slider:SetPoint("LEFT", 112, 0)
+        slider:SetSize(218, 22)
         slider:SetOrientation("HORIZONTAL")
         slider:SetValueStep(1 / axis.factor)
         slider:SetObeyStepOnDrag(true)
         if slider.SetHitRectInsets then
-            slider:SetHitRectInsets(0, 0, -2, -2)
+            slider:SetHitRectInsets(0, 0, -4, -4)
         end
         if slider.Thumb then
-            slider.Thumb:SetSize(24, 24)
+            slider.Thumb:SetSize(32, 32)
         end
 
-        local input = CreateFrame("EditBox", name .. "Value", sliderPanel, "InputBoxTemplate")
-        input:SetPoint("TOPLEFT", 377, y + 2)
-        input:SetSize(47, 19)
+        local input = CreateFrame("EditBox", name .. "Value", field, "InputBoxTemplate")
+        input:SetPoint("RIGHT", -23, 0)
+        input:SetSize(56, 24)
+        -- Let the parchment show through the native input art behind the brown text.
+        for _, texture in ipairs({ input.Left, input.Middle, input.Right }) do
+            texture:SetHeight(24)
+            texture:SetAlpha(0.28)
+        end
+        input:SetFontObject(GameFontNormalLarge)
+        input:SetTextColor(0.20, 0.095, 0.035)
+        input:SetTextInsets(2, 4, 0, 0)
         input:SetAutoFocus(false)
         input:SetJustifyH("RIGHT")
         input:SetMaxLetters(16)
 
-        local row = { axis = axis, index = index, slider = slider, input = input,
-            baseReach = axis.reach or horizontalRanges[horizontalRange] }
+        local row = { axis = axis, index = index, slider = slider, input = input }
         rows[index] = row
         slider:SetScript("OnValueChanged", function(_, value)
             if not enabled or buttonMode or row.painting then return end
@@ -237,19 +257,6 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         button:SetText(("Turn %d°"):format(turnSteps[turnStep]))
     end)
 
-    local rangeButton = CreateButton(sliderPanel, "WoWEditorPlacementRange", 149, -133, 140,
-        ("Range ±%d yd"):format(horizontalRanges[horizontalRange]), function(button)
-            if not enabled or buttonMode or controls:IsEditing() then return end
-            horizontalRange = horizontalRange % #horizontalRanges + 1
-            local reach = horizontalRanges[horizontalRange]
-            button:SetText(("Range ±%d yd"):format(reach))
-            for index = 1, 2 do
-                local row = rows[index]
-                row.baseReach, row.reach = reach, nil
-                SyncSlider(row)
-            end
-        end)
-
     local function UpdateModeEnabled()
         for _, row in ipairs(rows) do
             row.slider:SetEnabled(enabled and not buttonMode)
@@ -257,11 +264,10 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         end
         moveStepButton:SetEnabled(enabled and buttonMode)
         turnStepButton:SetEnabled(enabled and buttonMode)
-        rangeButton:SetEnabled(enabled and not buttonMode and not controls:IsEditing())
         UpdateNudgeButtons()
     end
 
-    local reset = CreateButton(parent, "WoWEditorPlacementReset", 9, -133, 125, "Reset Position", function()
+    local reset = CreateButton(parent, "WoWEditorPlacementReset", 17, -145, 125, "Reset Position", function()
         if not canReset then return end
         for _, row in ipairs(rows) do
             row.dirty = false
@@ -273,7 +279,15 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         onInteraction()
     end)
 
-    local mode = CreateButton(parent, "WoWEditorPlacementMode", 305, -133, 130, "Precision Buttons", function(button)
+    local mode = CreateFrame("Button", "WoWEditorPlacementMode", parent)
+    mode:SetPoint("TOPRIGHT", -12, -145)
+    mode:SetSize(132, 22)
+    mode:SetFontString(AddLabel(mode, "CENTER", 0, ""))
+    mode:SetText("Precision Buttons")
+    local highlight = mode:CreateTexture(nil, "HIGHLIGHT")
+    highlight:SetAllPoints()
+    highlight:SetColorTexture(0.42, 0.26, 0.12, 0.12)
+    mode:SetScript("OnClick", function(button)
         if not enabled then return end
         for _, row in ipairs(rows) do
             Commit(row)
@@ -307,6 +321,7 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         end
         reset:SetEnabled(canReset)
         mode:SetEnabled(enabled)
+        mode:SetAlpha(enabled and 1 or 0.55)
         UpdateModeEnabled()
     end
 
