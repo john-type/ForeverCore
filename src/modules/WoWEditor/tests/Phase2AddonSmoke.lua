@@ -52,8 +52,8 @@ local function NewRegion(kind, name, owner)
         "EnableMouse", "RegisterForDrag", "SetUserPlaced",
         "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetHighlightTexture", "SetVerticalScroll",
         "SetTextColor", "SetAutoFocus", "SetMaxLetters", "SetAlpha",
-        "SetSpacing", "SetObeyStepOnDrag", "SetStepsPerPage",
-        "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture",
+        "SetSpacing", "SetNonSpaceWrap", "SetObeyStepOnDrag", "SetStepsPerPage",
+        "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture", "SetTexCoord",
     }) do
         widget[method] = Noop
     end
@@ -164,6 +164,8 @@ local function NewRegion(kind, name, owner)
         end
     end
     function widget:SetAtlas(atlas) self.atlas = atlas end
+    function widget:SetTexture(texture) self.texture, self.portraitDisplay = texture, nil end
+    function widget:AddMaskTexture(mask) self.mask = mask end
     function widget:SetScript(event, handler) self.scripts[event] = handler end
     function widget:HookScript(event, handler)
         local original = self.scripts[event]
@@ -175,7 +177,12 @@ local function NewRegion(kind, name, owner)
     function widget:RegisterEvent(event) self.events[event] = true end
     function widget:SetScrollChild(child) self.scrollChild = child end
     function widget:CreateTexture(regionName)
-        return NewRegion("Texture", regionName, self)
+        local texture = NewRegion("Texture", regionName, self)
+        if regionName then _G[regionName] = texture end
+        return texture
+    end
+    function widget:CreateMaskTexture(regionName)
+        return NewRegion("MaskTexture", regionName, self)
     end
     function widget:CreateFontString(regionName)
         return NewRegion("FontString", regionName, self)
@@ -263,6 +270,9 @@ local function ResetClient()
         end,
     }
     C_Texture = { GetAtlasExists = function() return modelSupported end }
+    SetPortraitTextureFromCreatureDisplayID = modelSupported and function(texture, display)
+        texture.portraitDisplay = display
+    end or nil
     Enum = {
         SendAddonMessageResult = { Success = 0, AddonMessageThrottle = 3, AddOnMessageLockdown = 11, TargetOffline = 12 },
         RegisterAddonMessagePrefixResult = { Success = 0, DuplicatePrefix = 1, InvalidPrefix = 2 },
@@ -351,6 +361,20 @@ local function FindWidget(kind, predicate)
             return frame
         end
     end
+end
+
+local function IsWithin(widget, parent)
+    while widget do
+        if widget == parent then return true end
+        widget = widget.owner
+    end
+    return false
+end
+
+local function CompanionModel(display)
+    return FindWidget("PlayerModel", function(frame)
+        return frame.display == display and IsWithin(frame, WoWEditorModelPreview)
+    end)
 end
 
 local function Button(label)
@@ -611,13 +635,20 @@ Click(Row("Raven"))
 Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven%2C wild%7Cclaw%25|Wind%7CHollow|1|0|14|2")
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "1|77")
 assert(HasText("Wind||Hollow") and HasEntry(101) and HasText("Template default"))
+local portrait = NamedWidget("Button", "WoWEditorCreaturePortrait")
+local portraitImage = assert(WoWEditorCreaturePortraitImage)
+assert(portrait:GetWidth() == 64 and portrait:GetHeight() == 64 and IsWithin(portraitImage, portrait)
+    and portraitImage:IsVisible() and portraitImage.portraitDisplay == 77 and portraitImage.mask
+    and portraitImage.mask.texture == "Interface\\CharacterFrame\\TempPortraitAlphaMask",
+    "The framed header portrait should use the default eligible creature display.")
 Click(Button(">"))
 assert(HasText("ID 77"))
 Click(Button(">"))
 Reply(LastRequest("NPC_DISPLAYS|101|1"), "OK", "0|88")
 assert(HasText("ID 88") and not Button(">"):IsEnabled())
+assert(portraitImage:IsVisible() and portraitImage.portraitDisplay == 88, "Paging to another appearance should update the portrait.")
 
-local model = assert(FindWidget("PlayerModel", function(frame) return frame.display == 88 end))
+local model = assert(CompanionModel(88))
 model.modelFile = 501
 model.scripts.OnModelLoaded(model)
 local initialRotation = model.rotation
@@ -636,6 +667,8 @@ assert(model.zoom == 0, "Zoom should be lower-bounded.")
 Click(Button("<"))
 Advance(5.1)
 assert(HasText("Model preview unavailable") and HasEntry(101))
+assert(portraitImage:IsVisible() and portraitImage.portraitDisplay == 77,
+    "A companion model timeout must leave the current still portrait available.")
 Click(Button(">"))
 Click(Button("Position"))
 
@@ -799,7 +832,7 @@ do
     Click(Row("Raven"))
     Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
     Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
-    local defaultModel = assert(FindWidget("PlayerModel", function(frame) return frame.display == 77 end),
+    local defaultModel = assert(CompanionModel(77),
         "The first eligible appearance must load while Template default is selected.")
     defaultModel.modelFile = 501
     defaultModel.scripts.OnModelLoaded(defaultModel)
@@ -1169,6 +1202,9 @@ do
     input:SetText("Wind")
     Click(Button("Search"))
     assert(WoWEditorModelPreview.title == "Model Preview", "Clearing the selection must restore the companion title.")
+    assert(WoWEditorCreaturePortraitImage:IsVisible() and not WoWEditorCreaturePortraitImage.portraitDisplay
+        and WoWEditorCreaturePortraitImage.texture == "Interface\\Icons\\INV_Misc_QuestionMark",
+        "Clearing the selection must replace the prior creature's portrait with the placeholder.")
     local filteredFirst = LastRequest("NPC_CATALOG_SCROLL|0|0|Wind")
     Reply(filteredFirst, "OK", CatalogSlice(0, catalogTotal, revision))
     PumpCatalog(#messages, catalogTotal, revision, "Wind")
@@ -1246,7 +1282,7 @@ do
     local toolbar = NamedWidget("Frame", "WoWEditorCreatureActions")
     assert(general.template == "PanelTopTabButtonTemplate" and position.template == "PanelTopTabButtonTemplate")
     assert(generalPanel:IsVisible() and not positionPanel:IsVisible() and not FindWidget("Button", IsPageButton))
-    assert(HasEntry(101) and HasText("Hollow") and FindWidget("PlayerModel", function(frame) return frame.display == 77 end))
+    assert(HasEntry(101) and HasText("Hollow") and CompanionModel(77))
     for _, label in ipairs({ "Combat", "Move", "Other", "Spawn Target" }) do
         assert(not FindWidget("Button", function(frame) return frame.text == label end))
     end
@@ -1344,6 +1380,8 @@ do
     local abandoned = LastRequest("NPC_INSPECT|101|COMBAT|0")
     Click(companion.CloseButton)
     assert(not companion:IsVisible() and WoWEditorWorkspace:IsVisible(), "Closing the preview must leave the editor open.")
+    local headerImage = assert(WoWEditorCreaturePortraitImage)
+    assert(headerImage:IsVisible() and headerImage.portraitDisplay == 77, "Hiding the companion must leave the portrait visible.")
     Click(Row("Harbor Wolf"))
     Reply(LastRequest("NPC_DETAIL|202"), "OK", "202|Harbor Wolf|Coast|1|0|14|1")
     Reply(LastRequest("NPC_DISPLAYS|202|0"), "OK", "0|88")
@@ -1355,17 +1393,24 @@ do
         "A different power resource is not presented as mana.")
     assert(not companion:IsVisible() and companion.title == "Harbor Wolf",
         "Changing the creature must update the title without reopening the companion.")
+    assert(headerImage:IsVisible() and headerImage.portraitDisplay == 88, "The portrait must update even while the companion is hidden.")
     assert(not HasText("PetJournal-FavoritesIcon"), "Selecting a normal creature must clear the elite star.")
     local beforeReopen = #messages
+    local headerPortrait = NamedWidget("Button", "WoWEditorCreaturePortrait")
+    Click(headerPortrait)
+    assert(companion:IsVisible() and CompanionModel(88), "The portrait should open the companion on the current appearance.")
+    Click(headerPortrait)
+    assert(companion:IsVisible() and #messages == beforeReopen, "Clicking the portrait again must keep the companion open without refetching.")
     Click(Button("Model Preview"))
-    assert(FindWidget("PlayerModel", function(frame) return frame.display == 88 end))
-    assert(not FindWidget("PlayerModel", function(frame) return frame.display == 77 end) and #messages == beforeReopen,
+    assert(not companion:IsVisible(), "The existing Model Preview button still toggles the companion.")
+    Click(Button("Model Preview"))
+    assert(CompanionModel(88))
+    assert(not CompanionModel(77) and #messages == beforeReopen,
         "Reopening must use the current appearance without refetching the previous creature.")
     SlashCmdList.WOWEDITOR()
     assert(not WoWEditorWorkspace:IsVisible() and not companion:IsVisible(), "Closing the main window must also hide the companion.")
     SlashCmdList.WOWEDITOR()
-    assert(WoWEditorWorkspace:IsVisible() and companion:IsVisible()
-        and FindWidget("PlayerModel", function(frame) return frame.display == 88 end),
+    assert(WoWEditorWorkspace:IsVisible() and companion:IsVisible() and CompanionModel(88),
         "Reopening the editor must restore a visible companion with the current appearance.")
 
     local beforeForbidden = #messages
@@ -1458,6 +1503,9 @@ assert(#messages == beforeLegacyDisplay, "Older servers must keep basic details 
 assert(WoWEditorWorkspace:IsVisible() and HasText("Model preview unavailable") and HasEntry(101))
 assert(HasText("Raven |cffffcf56★|r") and WoWEditorModelPreview.title == "Raven",
     "Rare elites need the gold star fallback when the atlas is absent.")
+assert(NamedWidget("Button", "WoWEditorCreaturePortrait"):IsEnabled() and not WoWEditorCreaturePortraitImage.portraitDisplay
+    and WoWEditorCreaturePortraitImage.texture == "Interface\\Icons\\INV_Misc_QuestionMark",
+    "A client without the portrait API should keep the portrait control usable.")
 assert(Button("Preview NPC"):IsEnabled() and not HasAtlas("spellbook-Page-Left-C60"))
 Click(Button("Preview NPC"))
 Reply(LastRequest("PREVIEW_START|101|0"), "OK", "legacy_preview|1|101|77|103.25|200.01|12.75|45.0")
@@ -1465,4 +1513,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, catalog, companion model and saved layout, General and Position tabs, global toolbar, placement, save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, catalog, header portrait, companion model and saved layout, General and Position tabs, global toolbar, placement, save and staged deletion in the mocked client")

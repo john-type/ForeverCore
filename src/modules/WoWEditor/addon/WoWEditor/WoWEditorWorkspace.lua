@@ -491,6 +491,8 @@ local function Request(operation, args, progress, onSuccess)
 end
 
 local function UpdateDisplay()
+    local displayID = detail and displays[math.max(1, displayIndex)]
+    view.showPortrait(displayID)
     if not detail then
         view.displayLabel:SetText("")
         view.showModel(nil, "Select an NPC")
@@ -501,7 +503,7 @@ local function UpdateDisplay()
     else
         view.displayLabel:SetText(("%d of %d  ·  ID %d  ·  Pinned"):format(displayIndex, detail.displayCount, displays[displayIndex]))
     end
-    view.showModel(displays[math.max(1, displayIndex)], "No model preview")
+    view.showModel(displayID, "No model preview")
 end
 
 local function SetCreatureName(name, classification)
@@ -1134,6 +1136,46 @@ local function CreateModelPreview()
     view.layout = editor.CreateWindowLayout(view.frame, panel, title, grip)
 end
 
+local function MaskPortrait(button, texture)
+    local mask = button:CreateMaskTexture()
+    mask:SetTexture("Interface\\CharacterFrame\\TempPortraitAlphaMask", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    mask:SetAllPoints(texture)
+    texture:AddMaskTexture(mask)
+end
+
+local function CreateCreaturePortrait(parent)
+    local button = CreateFrame("Button", "WoWEditorCreaturePortrait", parent)
+    button:SetSize(64, 64)
+    button:SetPoint("TOPRIGHT", -17, -12)
+    button:SetScript("OnClick", function()
+        if not view.modelPanel:IsShown() then ToggleModelPreview() end
+    end)
+
+    local ring = button:CreateTexture(nil, "BACKGROUND")
+    ring:SetAllPoints()
+    ring:SetTexture("Interface\\Common\\Portrait-Ring-WithBG")
+    -- The ring occupies the center of its native texture.
+    ring:SetTexCoord(0.25, 0.75, 0.25, 0.75)
+    MaskPortrait(button, ring)
+
+    local portrait = button:CreateTexture("WoWEditorCreaturePortraitImage", "ARTWORK")
+    portrait:SetSize(50, 50)
+    portrait:SetPoint("CENTER")
+    MaskPortrait(button, portrait)
+
+    local placeholder = "Interface\\Icons\\INV_Misc_QuestionMark"
+    local lastDisplayID
+    portrait:SetTexture(placeholder)
+    return function(displayID)
+        if lastDisplayID == displayID then return end
+        lastDisplayID = displayID
+        portrait:SetTexture(placeholder)
+        if displayID and type(SetPortraitTextureFromCreatureDisplayID) == "function" then
+            pcall(SetPortraitTextureFromCreatureDisplayID, portrait, displayID)
+        end
+    end
+end
+
 local function CreateWorkspace()
     local frame = CreateFrame("Frame", "WoWEditorWorkspace", UIParent, "ButtonFrameTemplate")
     frame:SetSize(workspaceWidth, workspaceHeight)
@@ -1236,9 +1278,12 @@ local function CreateWorkspace()
     view.catalogStatus:SetWidth(271)
     view.catalogStatus:SetJustifyH("CENTER")
 
+    view.showPortrait = CreateCreaturePortrait(right)
+    local headerTextWidth = 367
     view.name = AddLabel(right, "GameFontNormalLarge", 17, -17, "", true)
-    view.name:SetWidth(443)
+    view.name:SetWidth(headerTextWidth)
     view.name:SetWordWrap(true)
+    view.name:SetNonSpaceWrap(true)
     view.identity = AddLabel(right, "GameFontNormal", 17, -51, "", true)
     view.identity:ClearAllPoints()
     view.identity:SetPoint("TOPLEFT", view.name, "BOTTOMLEFT", 0, -10)
@@ -1251,8 +1296,9 @@ local function CreateWorkspace()
     view.subtitle = AddLabel(right, "GameFontNormalSmall", 17, -102, "", true)
     view.subtitle:ClearAllPoints()
     view.subtitle:SetPoint("TOPLEFT", view.identity, "BOTTOMLEFT", 0, -8)
-    view.subtitle:SetWidth(443)
+    view.subtitle:SetWidth(headerTextWidth)
     view.subtitle:SetWordWrap(true)
+    view.subtitle:SetNonSpaceWrap(true)
 
     local properties = CreateFrame("Frame", "WoWEditorCreatureProperties", right)
     properties:SetPoint("TOPLEFT", view.subtitle, "BOTTOMLEFT", 0, -13)
