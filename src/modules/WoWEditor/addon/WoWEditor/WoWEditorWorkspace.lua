@@ -1143,13 +1143,29 @@ local function MaskPortrait(button, texture)
     texture:AddMaskTexture(mask)
 end
 
+local function ShowPortraitTooltip()
+    GameTooltip:SetText(view.modelPanel:IsShown() and "Hide Model Preview" or "Show Model Preview")
+    GameTooltip:Show()
+end
+
+local function HidePortraitTooltip(button)
+    if GameTooltip:IsOwned(button) then GameTooltip:Hide() end
+end
+
 local function CreateCreaturePortrait(parent)
     local button = CreateFrame("Button", "WoWEditorCreaturePortrait", parent)
     button:SetSize(64, 64)
     button:SetPoint("TOPRIGHT", -17, -12)
-    button:SetScript("OnClick", function()
-        if not view.modelPanel:IsShown() then ToggleModelPreview() end
+    button:SetScript("OnClick", function(self)
+        ToggleModelPreview()
+        if GameTooltip:IsOwned(self) and GameTooltip:IsShown() then ShowPortraitTooltip() end
     end)
+    button:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        ShowPortraitTooltip()
+    end)
+    button:SetScript("OnLeave", HidePortraitTooltip)
+    button:SetScript("OnHide", HidePortraitTooltip)
 
     local ring = button:CreateTexture(nil, "BACKGROUND")
     ring:SetAllPoints()
@@ -1162,6 +1178,11 @@ local function CreateCreaturePortrait(parent)
     portrait:SetSize(50, 50)
     portrait:SetPoint("CENTER")
     MaskPortrait(button, portrait)
+
+    button:SetHighlightTexture("Interface\\Common\\Portrait-Ring-WithBG-Highlight", "ADD")
+    local highlight = button:GetHighlightTexture()
+    highlight:SetTexCoord(0.25, 0.75, 0.25, 0.75)
+    highlight:SetAlpha(0.16)
 
     local placeholder = "Interface\\Icons\\INV_Misc_QuestionMark"
     local lastDisplayID
@@ -1207,7 +1228,6 @@ local function CreateWorkspace()
 
     view = { frame = frame, rows = {}, activeTab = "GENERAL" }
     CreateModelPreview()
-    Button(frame, 550, -27, 126, "Model Preview", ToggleModelPreview)
     view.connection = Button(frame, 684, -27, 108, "Connection", function()
         frame:Hide()
         editor.AbandonBackgroundRequest()

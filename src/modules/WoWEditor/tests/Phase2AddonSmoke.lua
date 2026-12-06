@@ -50,8 +50,8 @@ local function NewRegion(kind, name, owner)
     for _, method in ipairs({
         "SetAllPoints", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
         "EnableMouse", "RegisterForDrag", "SetUserPlaced",
-        "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetHighlightTexture", "SetVerticalScroll",
-        "SetTextColor", "SetAutoFocus", "SetMaxLetters", "SetAlpha",
+        "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetVerticalScroll",
+        "SetTextColor", "SetAutoFocus", "SetMaxLetters",
         "SetSpacing", "SetNonSpaceWrap", "SetObeyStepOnDrag", "SetStepsPerPage",
         "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture", "SetTexCoord",
     }) do
@@ -91,6 +91,16 @@ local function NewRegion(kind, name, owner)
     end
     function widget:SetWordWrap(enabled) self.wordWrap = enabled end
     function widget:SetMaxLines(lines) self.maxLines = lines end
+    function widget:SetAlpha(alpha) self.alpha = alpha end
+    function widget:SetHighlightTexture(texture, blendMode)
+        if type(texture) == "string" then
+            local layer = self:CreateTexture()
+            layer:SetTexture(texture)
+            texture = layer
+        end
+        self.highlightTexture, self.highlightBlendMode = texture, blendMode
+    end
+    function widget:GetHighlightTexture() return self.highlightTexture end
     function widget:SetText(text)
         self.text = text
         if self.scripts.OnTextChanged then
@@ -210,6 +220,14 @@ local function ResetClient()
     WoWEditorTemplateScroll, WoWEditorTemplateScrollBar = nil, nil
     UIParent = NewRegion("Frame", "UIParent")
     UIParent:SetSize(800, 620)
+    GameTooltip = NewRegion("GameTooltip", "GameTooltip", UIParent)
+    function GameTooltip:SetOwner(owner, anchor) self.anchorOwner, self.anchor = owner, anchor end
+    function GameTooltip:IsOwned(owner) return self.anchorOwner == owner end
+    function GameTooltip:Hide()
+        self.anchorOwner = nil
+        self:SetShown(false)
+    end
+    GameTooltip:Hide()
     UISpecialFrames, SlashCmdList = {}, {}
 
     SOUNDKIT = { IG_SPELLBOOK_OPEN = 829, IG_SPELLBOOK_CLOSE = 830, IG_CHARACTER_INFO_TAB = 841 }
@@ -1397,15 +1415,27 @@ do
     assert(not HasText("PetJournal-FavoritesIcon"), "Selecting a normal creature must clear the elite star.")
     local beforeReopen = #messages
     local headerPortrait = NamedWidget("Button", "WoWEditorCreaturePortrait")
+    local highlight = assert(headerPortrait:GetHighlightTexture(), "The portrait should have a native hover highlight.")
+    assert(highlight.texture == "Interface\\Common\\Portrait-Ring-WithBG-Highlight"
+        and headerPortrait.highlightBlendMode == "ADD" and highlight.alpha > 0 and highlight.alpha < 0.5,
+        "The portrait hover highlight should use the subtle native gold ring.")
+    assert(not FindWidget("Button", function(frame) return frame.text == "Model Preview" end),
+        "The portrait should be the sole Model Preview control in the main window.")
+    Fire(headerPortrait, "OnEnter")
+    assert(GameTooltip:IsVisible() and GameTooltip:IsOwned(headerPortrait) and GameTooltip:GetText() == "Show Model Preview",
+        "Hovering the portrait should describe opening the hidden companion.")
     Click(headerPortrait)
     assert(companion:IsVisible() and CompanionModel(88), "The portrait should open the companion on the current appearance.")
+    assert(GameTooltip:IsVisible() and GameTooltip:GetText() == "Hide Model Preview", "The tooltip should update when the companion opens.")
     Click(headerPortrait)
-    assert(companion:IsVisible() and #messages == beforeReopen, "Clicking the portrait again must keep the companion open without refetching.")
-    Click(Button("Model Preview"))
-    assert(not companion:IsVisible(), "The existing Model Preview button still toggles the companion.")
-    Click(Button("Model Preview"))
+    assert(not companion:IsVisible() and headerImage:IsVisible() and WoWEditorLayout.model.hidden
+        and GameTooltip:GetText() == "Show Model Preview" and #messages == beforeReopen,
+        "Clicking again should hide the companion, preserve the portrait, and update the tooltip.")
+    Fire(headerPortrait, "OnLeave")
+    assert(not GameTooltip:IsVisible(), "Leaving the portrait should dismiss its tooltip.")
+    Click(headerPortrait)
     assert(CompanionModel(88))
-    assert(not CompanionModel(77) and #messages == beforeReopen,
+    assert(not CompanionModel(77) and not WoWEditorLayout.model.hidden and #messages == beforeReopen,
         "Reopening must use the current appearance without refetching the previous creature.")
     SlashCmdList.WOWEDITOR()
     assert(not WoWEditorWorkspace:IsVisible() and not companion:IsVisible(), "Closing the main window must also hide the companion.")
@@ -1471,7 +1501,7 @@ do
     Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
     assert(WoWEditorWorkspace:GetLeft() == mainLeft and WoWEditorWorkspace:GetTop() == mainTop
         and not WoWEditorModelPreview:IsVisible(), "The editor must restore its position and the companion visibility preference.")
-    Click(Button("Model Preview"))
+    Click(NamedWidget("Button", "WoWEditorCreaturePortrait"))
     preview = NamedWidget("Frame", "WoWEditorModelPreview")
     assert(preview:GetLeft() == previewLeft and preview:GetTop() == previewTop
         and preview:GetWidth() == 310 and preview:GetHeight() == 420,
