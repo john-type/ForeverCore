@@ -498,7 +498,7 @@ local function CheckPencil(field, title, shown)
         assert(pencil.kind == "FontString" and pencil.fontTemplate == "GameFontNormal")
         color = pencil.textColor
     end
-    assert(color and color[1] == 140 / 255 and color[2] == 92 / 255 and color[3] == 52 / 255 and color[4] == 1)
+    assert(color and color[1] == 160 / 255 and color[2] == 111 / 255 and color[3] == 49 / 255 and color[4] == 1)
 end
 
 local function IsPageButton(frame)
