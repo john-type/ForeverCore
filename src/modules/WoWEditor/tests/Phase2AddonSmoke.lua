@@ -442,15 +442,6 @@ local function HasText(fragment)
     return false
 end
 
-local function HasEntry(entry)
-    for _, region in ipairs(regions) do
-        if region:IsVisible() and type(region.text) == "string" and region.text:find("^Entry[^%d]*" .. entry .. "%f[%D]") then
-            return true
-        end
-    end
-    return false
-end
-
 local function HasStat(label, value)
     for _, name in ipairs(regions) do
         if name.kind == "FontString" and name:IsVisible() and name.text == label then
@@ -660,7 +651,9 @@ assert(HasText("1 match"))
 Click(Row("Raven"))
 Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven%2C wild%7Cclaw%25|Wind%7CHollow|1|0|14|2")
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "1|77")
-assert(HasText("Wind||Hollow") and HasEntry(101) and HasText("Template default"))
+assert(HasText("Wind||Hollow") and HasText("Template default"))
+assert(not HasText("Entry 101") and Row("Raven").id:GetText() == "101",
+    "Display the entry ID in the catalog row only.")
 local portrait = NamedWidget("Button", "WoWEditorCreaturePortrait")
 local portraitImage = assert(WoWEditorCreaturePortraitImage)
 assert(portrait:GetWidth() == 64 and portrait:GetHeight() == 64 and IsWithin(portraitImage, portrait)
@@ -692,7 +685,7 @@ model.scripts.OnMouseWheel(model, -10)
 assert(model.zoom == 0, "Zoom should be lower-bounded.")
 Click(Button("<"))
 Advance(5.1)
-assert(HasText("Model preview unavailable") and HasEntry(101))
+assert(HasText("Model preview unavailable"))
 assert(portraitImage:IsVisible() and portraitImage.portraitDisplay == 77,
     "A companion model timeout must leave the current still portrait available.")
 Click(Button(">"))
@@ -1227,7 +1220,7 @@ do
     Reply(LastRequest("NPC_DETAIL|" .. selectedEntry), "OK",
         ("%d|%s|Hollow|1|0|14|1"):format(selectedEntry, CatalogName(visibleOffset)))
     Reply(LastRequest("NPC_DISPLAYS|" .. selectedEntry .. "|0"), "OK", "0|77")
-    assert(HasEntry(selectedEntry), "Foreground details must complete ahead of subsequent prefetch.")
+    assert(WoWEditorModelPreview.title == CatalogName(visibleOffset), "Foreground details must complete ahead of subsequent prefetch.")
     PumpCatalog(#messages, catalogTotal, revision)
 
     local beforeEnd = #messages
@@ -1327,7 +1320,7 @@ do
     local toolbar = NamedWidget("Frame", "WoWEditorCreatureActions")
     assert(general.template == "PanelTopTabButtonTemplate" and position.template == "PanelTopTabButtonTemplate")
     assert(generalPanel:IsVisible() and not positionPanel:IsVisible() and not FindWidget("Button", IsPageButton))
-    assert(HasEntry(101) and HasText("Hollow") and CompanionModel(77))
+    assert(HasText("Hollow") and CompanionModel(77))
     for _, label in ipairs({ "Combat", "Move", "Other", "Spawn Target" }) do
         assert(not FindWidget("Button", function(frame) return frame.text == label end))
     end
@@ -1557,7 +1550,7 @@ local beforeLegacyDisplay = #messages
 Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
 Advance(0.26)
 assert(#messages == beforeLegacyDisplay, "Older servers must keep basic details without sending unsupported inspector requests.")
-assert(WoWEditorWorkspace:IsVisible() and HasText("Model preview unavailable") and HasEntry(101))
+assert(WoWEditorWorkspace:IsVisible() and HasText("Model preview unavailable"))
 assert(HasText("Raven |cffffcf56★|r") and WoWEditorModelPreview.title == "Raven",
     "Rare elites need the gold star fallback when the atlas is absent.")
 assert(NamedWidget("Button", "WoWEditorCreaturePortrait"):IsEnabled() and not WoWEditorCreaturePortraitImage.portraitDisplay
