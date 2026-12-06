@@ -51,10 +51,10 @@ local function NewRegion(kind, name, owner)
     }
     -- Record window geometry and interaction without rendering the client.
     for _, method in ipairs({
-        "SetAllPoints", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
+        "SetFrameStrata", "SetClampedToScreen", "SetMovable",
         "EnableMouse", "RegisterForDrag", "SetUserPlaced",
-        "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetVerticalScroll",
-        "SetTextColor", "SetAutoFocus", "SetMaxLetters",
+        "SetJustifyH", "SetJustifyV", "SetVerticalScroll",
+        "SetAutoFocus", "SetMaxLetters",
         "SetSpacing", "SetNonSpaceWrap", "SetObeyStepOnDrag", "SetStepsPerPage",
         "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture", "SetTexCoord", "GenerateMenu",
     }) do
@@ -66,6 +66,7 @@ local function NewRegion(kind, name, owner)
     end
     function widget:ClearAllPoints() self.points = nil end
     function widget:GetPoint(index) return unpack(self.points and self.points[index or 1] or {}) end
+    function widget:SetAllPoints(target) self.allPointsTarget = target end
     function widget:SetSize(width, height)
         local changed = self.width ~= width or self.height ~= height
         self.width, self.height = width, height
@@ -95,6 +96,7 @@ local function NewRegion(kind, name, owner)
     function widget:SetWordWrap(enabled) self.wordWrap = enabled end
     function widget:SetMaxLines(lines) self.maxLines = lines end
     function widget:SetFontObject(font) self.fontObject = font end
+    function widget:SetTextColor(...) self.textColor = { ... } end
     function widget:SetFontString(fontString) self.fontString = fontString end
     function widget:SetAlpha(alpha) self.alpha = alpha end
     function widget:SetHighlightTexture(texture, blendMode)
@@ -180,9 +182,8 @@ local function NewRegion(kind, name, owner)
         end
     end
     function widget:SetAtlas(atlas) self.atlas = atlas end
-    function widget:SetDesaturated(desaturated) self.desaturated = desaturated end
-    function widget:SetVertexColor(...) self.vertexColor = { ... } end
     function widget:SetTexture(texture) self.texture, self.portraitDisplay = texture, nil end
+    function widget:SetColorTexture(...) self.colorTexture = { ... } end
     function widget:AddMaskTexture(mask) self.mask = mask end
     function widget:SetScript(event, handler) self.scripts[event] = handler end
     function widget:HookScript(event, handler)
@@ -203,8 +204,10 @@ local function NewRegion(kind, name, owner)
     function widget:CreateMaskTexture(regionName)
         return NewRegion("MaskTexture", regionName, self)
     end
-    function widget:CreateFontString(regionName)
-        return NewRegion("FontString", regionName, self)
+    function widget:CreateFontString(regionName, _, template)
+        local fontString = NewRegion("FontString", regionName, self)
+        fontString.fontTemplate = template
+        return fontString
     end
     function widget:SetDisplayInfo(id)
         self.display = id
@@ -467,7 +470,7 @@ local function HasStat(label, value)
 end
 
 local function IsPencil(region)
-    return (region.kind == "Texture" and region.atlas == "Pencil-Icon")
+    return (region.kind == "Texture" and region.mask and region.mask.atlas == "Pencil-Icon")
         or (region.kind == "FontString" and region.text == "✎")
 end
 
@@ -482,15 +485,20 @@ local function CheckPencil(field, title, shown)
     assert(pencil and pencil:IsVisible() == shown, "Incorrect edit marker visibility for " .. title)
     local point, label, relativePoint, gap, y = pencil:GetPoint(1)
     assert(point == "LEFT" and label.owner == field.owner and label:GetText() == title
-        and relativePoint == "RIGHT" and gap == 4 and y == 0,
+        and relativePoint == "RIGHT" and gap == 6 and y == 0,
         "The edit marker must follow the property label directly.")
+    local color
     if modelSupported then
-        assert(pencil.kind == "Texture" and pencil:GetWidth() == 12 and pencil:GetHeight() == 12 and pencil.desaturated)
-        local color = pencil.vertexColor
-        assert(color and color[1] == 121 / 255 and color[2] == 85 / 255 and color[3] == 54 / 255)
+        assert(pencil.kind == "Texture" and pencil:GetWidth() == 14 and pencil:GetHeight() == 14)
+        assert(pencil.mask.kind == "MaskTexture" and pencil.mask.allPointsTarget == pencil,
+            "The native pencil mask must cover the solid marker at its normalized size.")
+        color = pencil.colorTexture
+        assert(color and color[4] == 1)
     else
-        assert(pencil.kind == "FontString")
+        assert(pencil.kind == "FontString" and pencil.fontTemplate == "GameFontNormal")
+        color = pencil.textColor
     end
+    assert(color and color[1] == 160 / 255 and color[2] == 110 / 255 and color[3] == 66 / 255)
 end
 
 local function IsPageButton(frame)
