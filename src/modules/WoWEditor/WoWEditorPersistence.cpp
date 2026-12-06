@@ -2,15 +2,21 @@
 #include "WoWEditorProtocol.h"
 #include "AsyncCallbackProcessor.h"
 #include "Creature.h"
+#include "CreatureSpawnName.h"
+#include "DB2Stores.h"
 #include "DatabaseEnv.h"
 #include "Log.h"
 #include "Map.h"
 #include "MapManager.h"
 #include "ObjectMgr.h"
 #include "StringFormat.h"
+#include "Util.h"
+#include <chrono>
+#include <deque>
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <span>
 #include <unordered_set>
 #include <utility>
 
@@ -22,6 +28,31 @@ AsyncCallbackProcessor<TransactionCallback> Transactions;
 AsyncCallbackProcessor<QueryCallback> Queries;
 std::unordered_set<uint64> PendingDeletions;
 
+using Clock = std::chrono::steady_clock;
+
+struct SpawnReadback
+{
+    bool Stats;
+    bool CorpseDecay;
+    bool Melee;
+    bool Name;
+};
+
+struct SpawnName
+{
+    uint32 UniqueId;
+    std::string Text;
+};
+
+struct DeferredSpawn
+{
+    Clock::time_point Ready;
+    CreatureData Data;
+    Callback Complete;
+};
+
+std::deque<DeferredSpawn> DeferredSpawns;
+
 QueryCallback ReadWorldSpawn(uint64 spawnId)
 {
     WorldDatabasePreparedStatement* statement = WorldDatabase.GetPreparedStatement(WORLD_SEL_CREATURE_SPAWN_BY_GUID);
@@ -29,17 +60,23 @@ QueryCallback ReadWorldSpawn(uint64 spawnId)
     return WorldDatabase.AsyncQuery(statement);
 }
 
-QueryCallback ReadWorldSpawnWithStats(uint64 spawnId, bool readCorpseDecay, bool readMelee)
+QueryCallback ReadWorldSpawnWithExtras(uint64 spawnId, SpawnReadback read)
 {
-    // Read both rows in one snapshot. CAST preserves the stored FLOAT precision in text protocol results.
+    // Read the full save in one snapshot. CAST preserves the stored FLOAT precision in text protocol results.
     std::string const query = Trinity::StringFormat(
         "SELECT c.guid, c.id, c.map, c.modelid, CAST(c.position_x AS DOUBLE) AS position_x, CAST(c.position_y AS DOUBLE) AS position_y, "
         "CAST(c.position_z AS DOUBLE) AS position_z, CAST(c.orientation AS DOUBLE) AS orientation, c.StringId, c.spawntimesecs, "
-        "o.guid AS overrideGuid, o.`level`, o.maxHealth, o.maxMana, o.armor, {} AS overrideCorpseDecay, {} "
-        "FROM (SELECT CAST({} AS UNSIGNED) AS guid) requested LEFT JOIN creature c ON c.guid = requested.guid "
-        "LEFT JOIN woweditor_creature_stat_override o ON o.guid = requested.guid", readCorpseDecay ? "o.corpseDecaySeconds" : "NULL",
-        readMelee ? "o.meleeDamageMinX100, o.meleeDamageMaxX100, o.meleeAttackTimeMs"
-            : "NULL AS meleeDamageMinX100, NULL AS meleeDamageMaxX100, NULL AS meleeAttackTimeMs", spawnId);
+        "{}, {} AS overrideCorpseDecay, {}, {} "
+        "FROM (SELECT CAST({} AS UNSIGNED) AS guid) requested LEFT JOIN creature c ON c.guid = requested.guid{}{}",
+        read.Stats ? "o.guid AS overrideGuid, o.`level`, o.maxHealth, o.maxMana, o.armor"
+            : "NULL AS overrideGuid, NULL AS overrideLevel, NULL AS maxHealth, NULL AS maxMana, NULL AS armor",
+        read.CorpseDecay ? "o.corpseDecaySeconds" : "NULL",
+        read.Melee ? "o.meleeDamageMinX100, o.meleeDamageMaxX100, o.meleeAttackTimeMs"
+            : "NULL AS meleeDamageMinX100, NULL AS meleeDamageMaxX100, NULL AS meleeAttackTimeMs",
+        read.Name ? "n.guid AS nameGuid, n.recordId, n.uniqueId, n.entry AS nameEntry, n.name AS nameText"
+            : "NULL AS nameGuid, NULL AS recordId, NULL AS uniqueId, NULL AS nameEntry, NULL AS nameText", spawnId,
+        read.Stats ? " LEFT JOIN woweditor_creature_stat_override o ON o.guid = requested.guid" : "",
+        read.Name ? " LEFT JOIN woweditor_spawn_name n ON n.guid = requested.guid" : "");
     return WorldDatabase.AsyncQuery(query.c_str());
 }
 
@@ -74,6 +111,16 @@ bool MatchesSavedStats(Field const* fields, CreatureData const& expected)
         && matches(fields[17], overrides.MeleeDamageMaxHundredths) && matches(fields[18], overrides.MeleeAttackTimeMs);
 }
 
+bool MatchesSavedName(Field const* fields, CreatureData const& expected, std::optional<SpawnName> const& name)
+{
+    if (!name)
+        return fields[19].IsNull();
+
+    return fields[19].GetUInt64() == expected.spawnId && fields[20].GetInt32() == expected.NameRecordId
+        && fields[21].GetUInt32() == name->UniqueId && fields[22].GetUInt32() == expected.id
+        && fields[23].GetStringView() == name->Text;
+}
+
 Status RegisterSavedSpawn(CreatureData data)
 {
     uint64 const spawnId = data.spawnId;
@@ -91,18 +138,34 @@ Status RegisterSavedSpawn(CreatureData data)
     return Creature::CreateCreatureFromDB(spawnId, map) ? Status::Success : Status::SavedWithoutLiveSpawn;
 }
 
-void ConfirmSavedSpawn(Field const* fields, CreatureData const& data, bool readStats, Callback const& callback)
+void ConfirmSavedSpawn(Field const* fields, CreatureData const& data, SpawnReadback read, std::optional<SpawnName> const& name, Callback const& callback)
 {
     uint64 const spawnId = data.spawnId;
-    if (fields && fields[0].IsNull() && (!readStats || fields[10].IsNull()))
+    if (fields && fields[0].IsNull() && (!read.Stats || fields[10].IsNull()) && (!read.Name || fields[19].IsNull()))
     {
         callback({ Status::DatabaseError, spawnId });
         return;
     }
-    if (!fields || !MatchesSavedSpawn(fields, data) || (readStats && !MatchesSavedStats(fields, data)))
+    if (!fields || !MatchesSavedSpawn(fields, data) || (read.Stats && !MatchesSavedStats(fields, data))
+        || (read.Name && !MatchesSavedName(fields, data, name)))
     {
         TC_LOG_ERROR("scripts.woweditor", "Could not confirm saved spawn {} in the world database", spawnId);
         callback({ Status::SaveUnconfirmed, spawnId });
+        return;
+    }
+
+    if (name)
+    {
+        if (!sObjectMgr->RegisterCreatureSpawnName(data.NameRecordId, name->UniqueId, name->Text))
+        {
+            TC_LOG_ERROR("scripts.woweditor", "Could not register verified name record {} for saved creature spawn {}", data.NameRecordId, spawnId);
+            callback({ Status::SavedWithoutLiveSpawn, spawnId });
+            return;
+        }
+
+        sDB2Manager.NotifyCreatureSpawnNameHotfix(data.NameRecordId);
+        // Offer the hotfix before exposing the creature to grid loads and nearby sessions.
+        DeferredSpawns.push_back({ Clock::now() + std::chrono::milliseconds(750), data, callback });
         return;
     }
 
@@ -129,6 +192,19 @@ void AppendSpawnStats(WorldDatabaseTransaction const& transaction, CreatureData 
     transaction->PAppend("INSERT INTO woweditor_creature_stat_override (guid, `level`, maxHealth, maxMana, armor{}{}) "
         "VALUES ({}, {}, {}, {}, {}{}{})", corpseColumn, meleeColumns, data.spawnId, sqlValue(overrides.Level),
         sqlValue(overrides.Health), sqlValue(overrides.Mana), sqlValue(overrides.Armor), corpseValue, meleeValues);
+}
+
+void AppendSpawnName(WorldDatabaseTransaction const& transaction, CreatureData const& data, std::optional<SpawnName> const& name)
+{
+    transaction->RequireAtomicExecution();
+    // The parent INSERT already reserved this GUID. An old unbound row cannot name the new creature.
+    transaction->PAppend("UPDATE woweditor_spawn_name SET guid = NULL, entry = NULL, name = NULL WHERE guid = {}", data.spawnId);
+    if (!name)
+        return;
+
+    std::string const hex = ByteArrayToHexStr(std::span(reinterpret_cast<uint8 const*>(name->Text.data()), name->Text.size()));
+    transaction->PAppend("INSERT INTO woweditor_spawn_name (recordId, uniqueId, guid, entry, name) VALUES ({}, {}, {}, {}, X'{}')",
+        data.NameRecordId, name->UniqueId, data.spawnId, data.id, hex);
 }
 
 Creature const* GetSingleLiveCreature(Map const& map, uint64 spawnId)
@@ -233,15 +309,18 @@ std::string SpawnOwnedRows(std::string_view guid)
         " LEFT JOIN creature_classic_level_spawn v ON v.guid = {0}", guid);
     if (CanSaveStats())
         rows += Trinity::StringFormat(" LEFT JOIN woweditor_creature_stat_override o ON o.guid = {}", guid);
+    if (CanSaveName())
+        rows += Trinity::StringFormat(" LEFT JOIN woweditor_spawn_name n ON n.guid = {}", guid);
     return rows;
 }
 
 QueryCallback ReadDeleteState(uint64 spawnId, std::string_view eligibility)
 {
     std::string const query = Trinity::StringFormat(
-        "SELECT c.guid IS NOT NULL, {}, a.guid IS NULL AND m.SpawnId IS NULL AND s.SpawnId IS NULL AND v.guid IS NULL{} "
+        "SELECT c.guid IS NOT NULL, {}, a.guid IS NULL AND m.SpawnId IS NULL AND s.SpawnId IS NULL AND v.guid IS NULL{}{} "
         "FROM (SELECT CAST({} AS UNSIGNED) AS guid) requested LEFT JOIN creature c ON c.guid = requested.guid {} LIMIT 1",
-        eligibility, CanSaveStats() ? " AND o.guid IS NULL" : "", spawnId, SpawnOwnedRows("requested.guid"));
+        eligibility, CanSaveStats() ? " AND o.guid IS NULL" : "", CanSaveName() ? " AND n.guid IS NULL" : "",
+        spawnId, SpawnOwnedRows("requested.guid"));
     return WorldDatabase.AsyncQuery(query.c_str());
 }
 
@@ -251,6 +330,9 @@ void SubmitDelete(uint64 spawnId, uint32 mapId, std::string eligibility, Callbac
     transaction->RequireAtomicExecution();
     transaction->PAppend("DELETE c, a, m, s, v{} FROM creature c {} WHERE c.guid = {} AND ({}) = 'OK'",
         CanSaveStats() ? ", o" : "", SpawnOwnedRows("c.guid"), spawnId, eligibility);
+    if (CanSaveName())
+        transaction->PAppend("UPDATE woweditor_spawn_name n LEFT JOIN creature c ON c.guid = n.guid "
+            "SET n.guid = NULL, n.entry = NULL, n.name = NULL WHERE n.guid = {} AND c.guid IS NULL", spawnId);
     Transactions.AddCallback(WorldDatabase.AsyncCommitTransaction(transaction)).AfterComplete(
         [spawnId, mapId, eligibility = std::move(eligibility), callback = std::move(callback)](bool)
         {
@@ -288,6 +370,11 @@ bool IsSupportedMap(Map const& map)
 bool CanSaveStats()
 {
     return sObjectMgr->HasCreatureSpawnStatOverridesTable();
+}
+
+bool CanSaveName()
+{
+    return sObjectMgr->HasCreatureSpawnNameTable();
 }
 
 bool CanSaveCorpseDecay()
@@ -337,7 +424,7 @@ std::string_view GetDeleteRejection(Creature const& creature)
 }
 
 void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stats::Overrides const& overrides,
-    std::optional<uint32> respawnSeconds, std::optional<uint32> corpseDecaySeconds, Callback callback)
+    std::optional<uint32> respawnSeconds, std::optional<uint32> corpseDecaySeconds, std::optional<std::string> const& name, Callback callback)
 {
     if (std::string_view error = Stats::Validate(overrides); !error.empty())
     {
@@ -354,22 +441,30 @@ void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stat
         callback({ Status::Invalid, 0, "INVALID_CORPSE_DECAY" });
         return;
     }
-    bool const readStats = CanSaveStats();
-    bool const readCorpseDecay = CanSaveCorpseDecay();
-    bool const readMelee = CanSaveCombat();
-    if (overrides.HasAny() && !readStats)
+    if (name && !CreatureSpawnName::IsValid(*name))
+    {
+        callback({ Status::Invalid, 0, "INVALID_NAME" });
+        return;
+    }
+    SpawnReadback const read{ CanSaveStats(), CanSaveCorpseDecay(), CanSaveCombat(), CanSaveName() };
+    if (overrides.HasAny() && !read.Stats)
     {
         callback({ Status::Invalid, 0, "STATS_UNAVAILABLE" });
         return;
     }
-    if (corpseDecaySeconds && !readCorpseDecay)
+    if (corpseDecaySeconds && !read.CorpseDecay)
     {
         callback({ Status::Invalid, 0, "CORPSE_UNAVAILABLE" });
         return;
     }
-    if (overrides.HasMeleeOverrides() && !readMelee)
+    if (overrides.HasMeleeOverrides() && !read.Melee)
     {
         callback({ Status::Invalid, 0, "COMBAT_UNAVAILABLE" });
+        return;
+    }
+    if (name && !read.Name)
+    {
+        callback({ Status::Invalid, 0, "NAME_UNAVAILABLE" });
         return;
     }
 
@@ -404,22 +499,42 @@ void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stat
     }
     data.StatOverrides = overrides;
     data.CorpseDecaySeconds = corpseDecaySeconds;
-    if (readStats)
+    std::optional<SpawnName> nameRecord;
+    if (name)
+    {
+        auto const id = sObjectMgr->AllocateCreatureSpawnName();
+        if (!id)
+        {
+            callback({ Status::Invalid, 0, "NAME_ID_EXHAUSTED" });
+            return;
+        }
+        data.NameRecordId = id->first;
+        nameRecord = SpawnName{ id->second, *name };
+    }
+    if (read.Stats)
         AppendSpawnStats(transaction, data);
+    if (read.Name)
+        AppendSpawnName(transaction, data, nameRecord);
 
     // Confirm the committed row with another connection before publishing it. A
     // lost COMMIT response is ambiguous, so a transaction result alone is insufficient.
     Transactions.AddCallback(WorldDatabase.AsyncCommitTransaction(transaction)).AfterComplete(
-        [data = std::move(data), readStats, readCorpseDecay, readMelee, callback = std::move(callback)](bool)
+        [data = std::move(data), read, nameRecord = std::move(nameRecord), callback = std::move(callback)](bool)
         {
-            if (readStats)
+            if (read.Stats || read.Name)
             {
-                Queries.AddCallback(ReadWorldSpawnWithStats(data.spawnId, readCorpseDecay, readMelee).WithCallback(
-                    [data, callback](QueryResult result) { ConfirmSavedSpawn(result ? result->Fetch() : nullptr, data, true, callback); }));
+                Queries.AddCallback(ReadWorldSpawnWithExtras(data.spawnId, read).WithCallback(
+                    [data, read, nameRecord, callback](QueryResult result)
+                    {
+                        ConfirmSavedSpawn(result ? result->Fetch() : nullptr, data, read, nameRecord, callback);
+                    }));
                 return;
             }
             Queries.AddCallback(ReadWorldSpawn(data.spawnId).WithPreparedCallback(
-                [data, callback](PreparedQueryResult result) { ConfirmSavedSpawn(result ? result->Fetch() : nullptr, data, false, callback); }));
+                [data, read, callback](PreparedQueryResult result)
+                {
+                    ConfirmSavedSpawn(result ? result->Fetch() : nullptr, data, read, std::nullopt, callback);
+                }));
         });
 }
 
@@ -482,5 +597,15 @@ void Update()
 {
     Transactions.ProcessReadyCallbacks();
     Queries.ProcessReadyCallbacks();
+    sDB2Manager.FlushCreatureSpawnNameHotfixNotifications();
+
+    Clock::time_point const now = Clock::now();
+    while (!DeferredSpawns.empty() && DeferredSpawns.front().Ready <= now)
+    {
+        DeferredSpawn deferred = std::move(DeferredSpawns.front());
+        DeferredSpawns.pop_front();
+        uint64 const spawnId = deferred.Data.spawnId;
+        deferred.Complete({ RegisterSavedSpawn(std::move(deferred.Data)), spawnId });
+    }
 }
 }

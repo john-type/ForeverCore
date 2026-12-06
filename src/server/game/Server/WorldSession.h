@@ -1045,6 +1045,7 @@ class TC_GAME_API WorldSession
         void SendAuthResponse(uint32 code, bool queued, uint32 queuePos = 0);
         void SendClientCacheVersion(uint32 version);
         void SendAvailableHotfixes();
+        bool HasSentAvailableHotfixes() const { return _hasSentAvailableHotfixes; }
 
         void InitializeSession();
         void InitializeSessionCallback(LoginDatabaseQueryHolder const& holder, CharacterDatabaseQueryHolder const& realmHolder);
@@ -2133,6 +2134,7 @@ class TC_GAME_API WorldSession
 
         time_t _logoutTime;
         bool m_inQueue;                                     // session wait in auth.queue
+        bool _hasSentAvailableHotfixes = false;
         ObjectGuid m_playerLoading;                         // code processed in LoginPlayer
         bool m_playerLogout;                                // code processed in LogoutPlayer
         bool m_playerRecentlyLogout;

@@ -49,12 +49,13 @@ struct SpawnSaveOptions
     Stats::Overrides Overrides;
     std::optional<std::uint32_t> RespawnSeconds;
     std::optional<std::uint32_t> CorpseDecaySeconds;
+    std::optional<std::string> Name;
 };
 
 // Returned views refer to the caller's payload or to fixed protocol strings.
 std::optional<Request> ParseRequest(std::string_view payload);
 Route GetRoute(std::string_view operation);
-Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable = false);
+Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable = false, bool spawnNameAvailable = false);
 std::string FormatReply(Request const& request, Reply const& reply);
 std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments);
 std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments);

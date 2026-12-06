@@ -27,6 +27,8 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -467,6 +469,10 @@ public:
     std::vector<HotfixOptionalData> const* GetHotfixOptionalData(uint32 tableHash, int32 recordId, LocaleConstant locale) const;
     // World thread only. Registers a new client-only record for this process without notifying sessions.
     std::optional<HotfixId> RegisterRuntimeHotfixBlob(uint32 tableHash, int32 recordId, std::span<uint8 const> content, uint32 localeMask);
+    // World thread only. Spawn names use stable hotfix identities across process restarts.
+    bool RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId, std::string_view name, uint32 localeMask);
+    void NotifyCreatureSpawnNameHotfix(int32 recordId);
+    void FlushCreatureSpawnNameHotfixNotifications();
 
     uint32 GetEmptyAnimStateID() const;
     std::vector<uint32> GetAreasForGroup(uint32 areaGroupId) const;
@@ -577,8 +583,12 @@ public:
 
 private:
     friend class DB2HotfixGeneratorBase;
+    enum class CreatureNameHotfixState : uint8 { Other, Spawn, Offered };
     static constexpr uint32 AllHotfixLocales = ((1u << TOTAL_LOCALES) - 1) & ~(1u << LOCALE_none);
+    HotfixId InsertHotfixRecord(HotfixRecord const& record);
     HotfixId InsertNewHotfix(uint32 tableHash, uint32 recordId, uint32 localeMask = AllHotfixLocales);
+    std::unordered_map<int32, CreatureNameHotfixState> _creatureNameHotfixes;
+    uint32 _pendingCreatureNameLocales = 0;
     int32 _maxHotfixId = 0;
 };
 

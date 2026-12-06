@@ -23,6 +23,7 @@ local maxRespawnSeconds = 429496729
 local maxCorpseSeconds = 16777216
 local maxMeleeHundredths = 10000000
 local minAttackMs, maxAttackMs = 100, 60000
+local maxNameBytes = 48
 local unknownDuration = { unit = 1 }
 local respawnStatusText = { VARIES = "Varies by spawn", UNAVAILABLE = "Unavailable" }
 local respawnSourceText = {
@@ -232,6 +233,34 @@ local function AddNumberInput(parent, name, width, rightOffset, maxLetters)
     return input
 end
 
+local function CreateNameEditor(heading)
+    local click = CreateFrame("Button", "WoWEditorCreatureNameHeading", heading.parent)
+    click:SetPoint("TOPLEFT", heading.label, "TOPLEFT", 0, 3)
+    click:SetPoint("BOTTOMRIGHT", heading.label, "BOTTOMRIGHT", 0, -3)
+    local input = CreateFrame("EditBox", "WoWEditorCreatureNameEdit", heading.parent, "InputBoxTemplate")
+    input:SetPoint("TOPLEFT", heading.label, "TOPLEFT", 0, 3)
+    input:SetSize(heading.width, 24)
+    for _, texture in ipairs({ input.Left, input.Middle, input.Right }) do
+        texture:SetHeight(24)
+        texture:SetAlpha(0.28)
+    end
+    input:SetFontObject(GameFontNormalLarge)
+    input:SetTextColor(0.18, 0.09, 0.04)
+    input:SetTextInsets(4, 4, 0, 0)
+    input:SetAutoFocus(false)
+    input:SetJustifyH("LEFT")
+    if input.SetMaxBytes then input:SetMaxBytes(maxNameBytes) end
+    if input.SetMultiLine then input:SetMultiLine(false) end
+    input:Hide()
+    click:Hide()
+    return click, input, AddCustomizationMarker(heading.parent, heading.label)
+end
+
+local function ValidSpawnName(text)
+    return #text <= maxNameBytes and text:find("[A-Za-z]") and not text:find("[^A-Za-z '%-]")
+        and text:sub(1, 1) ~= " " and text:sub(-1) ~= " "
+end
+
 local function AddDivider(row)
     local rule = row:CreateTexture(nil, "BORDER")
     rule:SetPoint("BOTTOMLEFT")
@@ -309,7 +338,7 @@ local function AddDurationTooltip(control, text)
     control:HookScript("OnHide", HideTooltip)
 end
 
-function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
+function editor.CreateCreatureInspector(parent, request, onInteraction, notice, heading)
     local rows = {}
     for index, stat in ipairs(stats) do
         local row, _, marker = AddLabeledRow(parent, stat, index, #stats)
@@ -348,14 +377,35 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
 
     local resetAll = AddButton(parent, "WoWEditorStatsReset", "Reset to Default", 130)
     resetAll:SetPoint("TOPRIGHT", -12, 27)
+    local nameClick, nameInput, nameMarker = CreateNameEditor(heading)
     local entry, state
     local savedDraft = {}
     local statMode, canEdit, unavailable = false, false, false
     local showRespawn, canEditRespawn, canReadRespawn = false, false, false
     local showCorpse, canEditCorpse = false, false
     local showCombat, canEditCombat = false, false
-    local respawn, corpse, combat
+    local showName, canEditName = false, false
+    local respawn, corpse, combat, name
     local inspector = {}
+
+    local function DrawName()
+        local editing = name and name.editing and canEditName
+        local custom = name and showName and name.draft ~= nil
+        local title = name and ((custom and name.draft) or name.template)
+        local width = heading.width - (custom and 20 or 0)
+        heading.label:SetWidth(width)
+        heading.render(title, name and name.classification)
+        heading.label:SetShown(not editing)
+        nameClick:SetShown(not not (showName and name and name.template and not editing))
+        nameClick:SetEnabled(canEditName)
+        nameInput:SetShown(not not editing)
+        nameMarker:SetShown(not not (custom and not editing))
+        if custom then
+            local textWidth = heading.label.GetUnboundedStringWidth and heading.label:GetUnboundedStringWidth() or width
+            nameMarker:ClearAllPoints()
+            nameMarker:SetPoint("TOPLEFT", heading.label, "TOPLEFT", math.min(textWidth, width) + 6, -1)
+        end
+    end
 
     local function RespawnTooltipText()
         local source = respawn and respawnSourceText[respawn.source]
@@ -485,9 +535,11 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         corpseField.marker:SetShown(showCorpse and corpse ~= nil and corpse.override ~= nil)
 
         local combatChanged = DrawCombat()
-        resetAll:SetShown(showEditing or showRespawn or showCorpse or showCombat)
+        DrawName()
+        resetAll:SetShown(showEditing or showRespawn or showCorpse or showCombat or showName)
         resetAll:SetEnabled((canEdit and not not changed) or (canEditRespawn and not not respawnChanged)
-            or (CorpseEditable() and not not corpseChanged) or not not combatChanged)
+            or (CorpseEditable() and not not corpseChanged) or not not combatChanged
+            or (canEditName and (name.dirty == true or name.draft ~= nil)))
     end
 
     local function NewState(draft)
@@ -501,6 +553,47 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             row.input:ClearFocus()
         end
     end
+
+    local function ClearNameInput()
+        if name then name.editing, name.dirty = false, false end
+        nameInput:ClearFocus()
+    end
+
+    local function EndNameEditing(commit)
+        if not name or not name.editing then return end
+        if commit and canEditName and name.dirty then
+            local text = nameInput:GetText()
+            if text == "" or text == name.template then
+                name.draft = nil
+            elseif ValidSpawnName(text) then
+                name.draft = text
+            else
+                notice("Enter a name with 1 to 48 letters, spaces, apostrophes or hyphens. Include at least one letter and keep both ends free of spaces.")
+            end
+        end
+        ClearNameInput()
+        Draw()
+        onInteraction()
+    end
+
+    nameClick:SetScript("OnClick", function()
+        if not canEditName or not name or not name.template then return end
+        name.editing, name.dirty = true, false
+        nameInput:SetText(name.draft or name.template)
+        DrawName()
+        nameInput:SetFocus()
+        nameInput:HighlightText()
+    end)
+    nameInput:HookScript("OnTextChanged", function(_, fromUser)
+        if fromUser and canEditName and name and name.editing and not name.dirty then
+            name.dirty = true
+            Draw()
+            onInteraction()
+        end
+    end)
+    nameInput:HookScript("OnEditFocusLost", function() EndNameEditing(true) end)
+    nameInput:SetScript("OnEnterPressed", function() EndNameEditing(true) end)
+    nameInput:SetScript("OnEscapePressed", function() EndNameEditing(false) end)
 
     local function ChangeStat(stat, value)
         local draft = {}
@@ -792,7 +885,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     end
 
     resetAll:SetScript("OnClick", function()
-        if not canEdit and not canEditRespawn and not CorpseEditable() and not canEditCombat then return end
+        if not canEdit and not canEditRespawn and not CorpseEditable() and not canEditCombat and not canEditName then return end
         if canEdit and (next(state.draft) or HasUncommittedInput()) then
             DiscardInput()
             state.draft, state.failed = {}, nil
@@ -809,6 +902,10 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         if canEditCombat and combat then
             ResetMelee()
             ResetAttack()
+        end
+        if canEditName then
+            name.draft = nil
+            ClearNameInput()
         end
         Draw()
         onInteraction()
@@ -827,6 +924,17 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             CommitCombat(field)
             input:ClearFocus()
         end
+        EndNameEditing(true)
+    end
+
+    function inspector:FinishNameEditing()
+        EndNameEditing(true)
+    end
+
+    function inspector:SetTemplateName(template, classification)
+        if not name then return end
+        name.template, name.classification = template, classification
+        DrawName()
     end
 
     function inspector:RememberSavedStats()
@@ -835,6 +943,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         if combat and showCombat then
             combat.savedDamage, combat.savedSpeed = combat.damage, combat.speed
         end
+        if name and showName then name.saved = name.draft end
     end
 
     function inspector:RespawnDraftRevision()
@@ -875,6 +984,10 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             ResetAttack()
             combat.damage, combat.speed = combat.savedDamage, combat.savedSpeed
         end
+        if name then
+            name.draft = name.saved
+            ClearNameInput()
+        end
         Draw()
     end
 
@@ -886,10 +999,12 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             or (showRespawn and respawn and (respawn.dirty
                 or not SameDuration(respawn.draft, respawn.saved or respawn.baseline or unknownDuration)))
             or (showCorpse and corpse and (corpse.dirty or not SameDuration(corpse.override, corpse.saved)))
-            or (showCombat and changeCombat))
+            or (showCombat and changeCombat)
+            or (showName and name and (name.dirty or name.draft ~= name.saved)))
     end
 
     function inspector:CanSave()
+        if showName and name and name.dirty then return false end
         if showRespawn and respawn then
             local seconds = DurationSeconds(respawn.draft)
             if respawn.dirty or (seconds == nil and canReadRespawn and not respawn.source)
@@ -925,6 +1040,10 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             combat.speed and tostring(combat.speed) or "-" }
     end
 
+    function inspector:SaveName()
+        if showName and name then return name.draft end
+    end
+
     function inspector:ContextChanged()
         if not entry then return end
         state = NewState(state.draft)
@@ -937,6 +1056,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     function inspector:ShowTemplate(newEntry)
         if entry ~= newEntry then
             DiscardInput()
+            ClearNameInput()
             entry = newEntry
             savedDraft = {}
             if respawn then respawn.dirty = false end
@@ -948,10 +1068,11 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             respawn = entry and { draft = unknownDuration, source = not canReadRespawn and "UNAVAILABLE" or nil }
             corpse = entry and {}
             combat = entry and { dirty = {} }
+            name = entry and {}
             respawnUnitButton:GenerateMenu()
             corpseField.unit:GenerateMenu()
             state = entry and NewState()
-            canEdit, canEditRespawn, canEditCorpse, canEditCombat = false, false, false, false
+            canEdit, canEditRespawn, canEditCorpse, canEditCombat, canEditName = false, false, false, false, false
             Draw()
         end
     end
@@ -1088,7 +1209,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         end
     end
 
-    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported, respawnReadsSupported, corpseSupported, combatSupported)
+    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported, respawnReadsSupported, corpseSupported, combatSupported, nameSupported)
         if not statsSupported then unavailable = false end
         local newMode = not not (statsSupported and not unavailable)
         if statMode ~= newMode and state then
@@ -1104,6 +1225,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         local newEditCorpse = not not (newShowCorpse and state and editable)
         local newShowCombat = not not combatSupported
         local newEditCombat = not not (newShowCombat and state and editable)
+        local newShowName = not not nameSupported
+        local newEditName = not not (newShowName and name and name.template and editable)
         local readChanged = canReadRespawn ~= newReadRespawn
         if readChanged and respawn then
             if newReadRespawn and respawn.source == "UNAVAILABLE" then
@@ -1126,12 +1249,15 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             LayoutDurationRow(corpseField, count, count)
         end
         if statMode ~= newMode or canEdit ~= newEditable or visibilityChanged or canEditRespawn ~= newEditRespawn
-            or canEditCorpse ~= newEditCorpse or canEditCombat ~= newEditCombat or readChanged then
+            or canEditCorpse ~= newEditCorpse or canEditCombat ~= newEditCombat or readChanged
+            or showName ~= newShowName or canEditName ~= newEditName then
+            if canEditName and not newEditName then ClearNameInput() end
             statMode, canEdit = newMode, newEditable
             showRespawn, canEditRespawn = newShowRespawn, newEditRespawn
             canReadRespawn = newReadRespawn
             showCorpse, canEditCorpse = newShowCorpse, newEditCorpse
             showCombat, canEditCombat = newShowCombat, newEditCombat
+            showName, canEditName = newShowName, newEditName
             Draw()
         end
         if UpdateRespawn(ready) or UpdateCorpse(ready) or UpdateCombat(ready) then return end

@@ -698,6 +698,8 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
             return Error("SAVE_RESPAWN_CHANGED");
         if (receipt->SaveOptions.CorpseDecaySeconds != options->CorpseDecaySeconds)
             return Error("SAVE_CORPSE_CHANGED");
+        if (receipt->SaveOptions.Name != options->Name)
+            return Error("SAVE_NAME_CHANGED");
         return receipt->Reply.value_or(Error("PENDING"));
     }
     if (!CanPreview(player))
@@ -723,6 +725,8 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
         return Error("CORPSE_UNAVAILABLE");
     if (options->Overrides.HasMeleeOverrides() && !Persistence::CanSaveCombat())
         return Error("COMBAT_UNAVAILABLE");
+    if (options->Name && !Persistence::CanSaveName())
+        return Error("NAME_UNAVAILABLE");
 
     uint32 const entry = preview.Entry;
     uint32 const display = preview.RequestedDisplay;
@@ -738,7 +742,7 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
             return Error(stats.Error);
     }
     Persistence::Save(entry, display, *player.GetMap(), position, options->Overrides, options->RespawnSeconds, options->CorpseDecaySeconds,
-        BeginMutation(player, session, MutationKind::Save, std::string(token), revision, *options));
+        options->Name, BeginMutation(player, session, MutationKind::Save, std::string(token), revision, *options));
     return FindReceipt(session, MutationKind::Save, token, revision)->Reply.value_or(Error("PENDING"));
 }
 

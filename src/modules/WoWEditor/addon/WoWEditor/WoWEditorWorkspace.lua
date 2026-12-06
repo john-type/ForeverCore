@@ -56,8 +56,11 @@ local errors = {
     INVALID_CORPSE_DECAY = "Enter a positive corpse decay time within the allowed range.",
     INVALID_DISPLAY = "That display is unavailable for this template.",
     INVALID_MELEE_DAMAGE = "Enter a melee damage range from 0 to 100,000 with the minimum first.",
+    INVALID_NAME = "Enter a name with 1 to 48 letters, spaces, apostrophes or hyphens. Include at least one letter and keep both ends free of spaces.",
     INVALID_RESPAWN_TIME = "Enter a positive respawn time within the allowed range.",
     INVALID_TEMPLATE = "That NPC template is unavailable for placement.",
+    NAME_ID_EXHAUSTED = "The realm has no space for another custom creature name.",
+    NAME_UNAVAILABLE = "Custom creature names are unavailable on this realm.",
     NO_SAFE_POSITION = "No suitable position was found. Try from another spot.",
     NOT_FOUND = "This NPC template is no longer available.",
     PENDING = "The server is still working. Wait before retrying the same action.",
@@ -70,6 +73,7 @@ local errors = {
     SAVE_STATS_CHANGED = "The save request has different stats from the original attempt. Check the server before trying again.",
     SAVE_RESPAWN_CHANGED = "The save request has a different respawn time from the original attempt. Check the server before trying again.",
     SAVE_CORPSE_CHANGED = "The save request has a different corpse decay time from the original attempt. Check the server before trying again.",
+    SAVE_NAME_CHANGED = "The save request has a different name from the original attempt. Check the server before trying again.",
     SELECT_PERSISTENT_CREATURE = "Target a permanent creature in the world first.",
     STALE_DELETE = "The delete confirmation expired or the spawn changed. Target it again.",
     STALE_PREVIEW = "The preview expired or is no longer available.",
@@ -114,14 +118,15 @@ local function Coordinate(text)
     end
 end
 
-local function DecodeText(text)
+local function DecodeText(text, raw)
     if text:gsub("%%[%da-fA-F][%da-fA-F]", ""):find("%", 1, true) then
         return
     end
     local decoded = text:gsub("%%([%da-fA-F][%da-fA-F])", function(hex)
         return string.char(tonumber(hex, 16))
     end)
-    return (decoded:gsub("[%z\1-\31\127]", " "):gsub("|", "||"))
+    decoded = decoded:gsub("[%z\1-\31\127]", " ")
+    return raw and decoded or (decoded:gsub("|", "||"))
 end
 
 local function EncodeQuery(text)
@@ -337,7 +342,7 @@ local function UpdateControls()
     view.inspector:Update(Supported("NPC_INSPECT"), Supported("NPC_STATS"), view.activeTab == "GENERAL",
         not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
         not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed),
-        Supported("RSP"), Supported("NPC_RESPAWN"), Supported("NPC_CORPSE"), Supported("NPC_COMBAT_DEFAULTS"))
+        Supported("RSP"), Supported("NPC_RESPAWN"), Supported("NPC_CORPSE"), Supported("NPC_COMBAT_DEFAULTS"), Supported("SPAWN_NAME"))
     view.save:SetEnabled(CanSavePlacement() or false)
     view.cancel:SetEnabled((not busy and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
 end
@@ -530,6 +535,7 @@ local function UpdateDisplay()
 end
 
 local function SetCreatureName(name, classification)
+    if name then name = name:gsub("|", "||") end
     local heading = name or "Select an NPC"
     if classification == 1 or classification == 2 then
         local star = C_Texture.GetAtlasExists("PetJournal-FavoritesIcon")
@@ -881,7 +887,7 @@ local function SelectRow(index)
         if #fields ~= 7 or UInt(fields[1]) ~= row.entry then
             return
         end
-        local name, subtitle = DecodeText(fields[2]), DecodeText(fields[3])
+        local name, subtitle = DecodeText(fields[2], true), DecodeText(fields[3])
         local creatureType, classification, faction, displayCount = UInt(fields[4]), UInt(fields[5]), UInt(fields[6]), UInt(fields[7])
         if not name or not subtitle or not creatureType or not classification or not faction or not displayCount then
             return
@@ -889,7 +895,7 @@ local function SelectRow(index)
         ClearSelection(row.entry)
         selected, detail = row.entry, { displayCount = displayCount }
         UpdateRows()
-        SetCreatureName(name ~= "" and name or row.name, classification)
+        view.inspector:SetTemplateName(name ~= "" and name or row.name:gsub("||", "|"), classification)
         view.subtitle:SetText(subtitle)
         local typeName = creatureTypes[creatureType] or "Creature"
         view.identity:SetText(classification == 0 and typeName or (classifications[classification] or "Creature") .. " " .. typeName)
@@ -1061,8 +1067,10 @@ local function SaveSpawn()
     local respawn = view.inspector:SaveRespawnSeconds()
     local corpseDecay = view.inspector:SaveCorpseDecaySeconds()
     local combat = view.inspector:SaveCombatArguments()
+    local name = view.inspector:SaveName()
     local draftRevision = view.inspector:RespawnDraftRevision()
     local stats = view.inspector:SaveArguments()
+    if name and not combat then combat = { "-", "-", "-" } end
     if (respawn or corpseDecay or combat) and not stats then stats = { "-", "-", "-", "-" } end
     for _, value in ipairs(stats or {}) do
         args[#args + 1] = value
@@ -1072,6 +1080,7 @@ local function SaveSpawn()
     for _, value in ipairs(combat or {}) do
         args[#args + 1] = value
     end
+    if name then args[#args + 1] = EncodeQuery(name) end
 
     local function Saved(spawnID, extra)
         preview = nil
@@ -1412,6 +1421,7 @@ local function CreateWorkspace()
         if view.activeTab == section.key then return end
         if view.activeTab == "POSITION" then
             view.placementControls:FinishEditing()
+            view.inspector:FinishNameEditing()
         else
             view.inspector:FinishEditing()
         end
@@ -1443,7 +1453,9 @@ local function CreateWorkspace()
     PanelTemplates_SetNumTabs(properties, #sections)
     PanelTemplates_SetTab(properties, 1)
 
-    view.inspector = editor.CreateCreatureInspector(generalPanel, RequestGeneral, UpdateControls, Notice)
+    view.inspector = editor.CreateCreatureInspector(generalPanel, RequestGeneral, UpdateControls, Notice, {
+        parent = right, label = view.name, width = headerTextWidth, render = SetCreatureName,
+    })
     view.placementControls = editor.CreatePlacementControls(positionPanel, SetPlacementValue, PlacementInteraction, ResetPlacement, Notice)
 
     local toolbar = CreateFrame("Frame", "WoWEditorCreatureActions", right)
@@ -1484,6 +1496,7 @@ local function CreateWorkspace()
         PlayKit(SOUNDKIT.IG_SPELLBOOK_OPEN)
     end)
     frame:HookScript("OnHide", function()
+        view.inspector:FinishNameEditing()
         view.layout:Refresh()
         PlayKit(SOUNDKIT.IG_SPELLBOOK_CLOSE)
     end)
@@ -1526,8 +1539,8 @@ function editor.CheckCapabilities()
             discovered[operation] = true
         end
         local major, minor, patch = moduleVersion:match("^(%d+)%.(%d+)%.(%d+)$")
+        major, minor, patch = tonumber(major), tonumber(minor), tonumber(patch)
         if discovered.RSP and major then
-            major, minor, patch = tonumber(major), tonumber(minor), tonumber(patch)
             if major > 0 or minor > 2 or (minor == 2 and patch >= 1) then
                 discovered.NPC_RESPAWN, discovered.SPAWN_RESPAWN = true, true
                 discovered.NPC_CORPSE = major > 0 or minor > 2 or patch >= 2
@@ -1539,14 +1552,33 @@ function editor.CheckCapabilities()
             editor.Log("The server has no NPC catalogue.")
             return
         end
-        capabilities = discovered
-        if not view then
-            CreateWorkspace()
+        local function OpenWorkspace()
+            capabilities = discovered
+            if not view then
+                CreateWorkspace()
+            end
+            if editor.IsConnectionShown() then
+                editor.ShowConnection(false)
+                ShowCatalog()
+            end
         end
-        if editor.IsConnectionShown() then
-            editor.ShowConnection(false)
-            ShowCatalog()
+
+        if major and (major > 0 or minor > 2 or (minor == 2 and patch >= 4))
+            and editor.Request("GET_NAME_CAPABILITIES", nil, function(nameResult, nameValue, nameVersion)
+                if nameResult == "ERR" and nameValue == "DISABLED" then
+                    editor.ShowDisabled(nameVersion, editor.IsConnectionShown())
+                    return
+                end
+                if nameResult == "ERR" and nameValue == "FORBIDDEN" then
+                    editor.ShowForbidden(nameVersion, editor.IsConnectionShown())
+                    return
+                end
+                if nameResult == "OK" and nameValue == "SPAWN_NAME" then discovered.SPAWN_NAME = true end
+                OpenWorkspace()
+            end) then
+            return
         end
+        OpenWorkspace()
     end)
 end
 

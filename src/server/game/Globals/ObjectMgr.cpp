@@ -24,6 +24,7 @@
 #include "Chat.h"
 #include "Containers.h"
 #include "CreatureAIFactory.h"
+#include "CreatureSpawnName.h"
 #include "CriteriaHandler.h"
 #include "DB2Stores.h"
 #include "DatabaseEnv.h"
@@ -822,6 +823,85 @@ void ObjectMgr::LoadCreatureSpawnStatOverrides()
                 TC_LOG_ERROR("sql.sql", "Ignoring invalid corpse decay duration for creature spawn {}", spawnId);
         }
     } while (rows->NextRow());
+}
+
+void ObjectMgr::LoadCreatureSpawnNames(uint32 localeMask)
+{
+    _creatureSpawnNameLocaleMask = localeMask;
+    _nextCreatureSpawnNameRecordId = CreatureSpawnName::FirstRecordId;
+
+    QueryResult schema = WorldDatabase.Query("SELECT "
+        "(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
+        "AND table_name = 'woweditor_spawn_name' AND column_name IN ('recordId', 'uniqueId', 'guid', 'entry', 'name')) = 5 "
+        "AND (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() "
+        "AND table_name IN ('creature', 'woweditor_spawn_name') AND engine = 'InnoDB') = 2");
+    _hasCreatureSpawnNameTable = schema && schema->Fetch()[0].GetUInt64() != 0;
+    if (!_hasCreatureSpawnNameTable)
+        return;
+
+    QueryResult rows = WorldDatabase.Query("SELECT n.recordId, n.uniqueId, n.guid, n.entry, n.name "
+        "FROM (SELECT 1 AS seed) bootstrap LEFT JOIN woweditor_spawn_name n ON TRUE ORDER BY n.recordId");
+    if (!rows)
+    {
+        _hasCreatureSpawnNameTable = false;
+        TC_LOG_ERROR("sql.sql", "Could not load the WoWEditor creature name ledger");
+        return;
+    }
+
+    do
+    {
+        Field const* fields = rows->Fetch();
+        if (fields[0].IsNull())
+            continue;
+
+        int32 const recordId = fields[0].GetInt32();
+        uint32 const uniqueId = fields[1].GetUInt32();
+        if (recordId >= CreatureSpawnName::FirstRecordId && recordId <= CreatureSpawnName::LastRecordId)
+            _nextCreatureSpawnNameRecordId = std::max(_nextCreatureSpawnNameRecordId, recordId + 1);
+        if (uniqueId)
+            _creatureSpawnNameUniqueIds.insert(uniqueId);
+        if (fields[2].IsNull())
+            continue;
+
+        ObjectGuid::LowType const spawnId = fields[2].GetUInt64();
+        // Reserve even orphaned GUIDs so a later stock spawn cannot take over an old name.
+        if (spawnId < std::numeric_limits<uint64>::max() - 2)
+            _creatureSpawnId = std::max(_creatureSpawnId, spawnId + 1);
+
+        auto spawn = _creatureDataStore.find(spawnId);
+        if (spawn == _creatureDataStore.end() || spawn->second.id != fields[3].GetUInt32())
+        {
+            TC_LOG_ERROR("sql.sql", "Ignoring WoWEditor name record {} for absent or changed creature spawn {}", recordId, spawnId);
+            continue;
+        }
+
+        if (!RegisterCreatureSpawnName(recordId, uniqueId, fields[4].GetStringView()))
+        {
+            TC_LOG_ERROR("sql.sql", "Could not register WoWEditor name record {} for creature spawn {}", recordId, spawnId);
+            continue;
+        }
+
+        spawn->second.NameRecordId = recordId;
+    } while (rows->NextRow());
+}
+
+Optional<std::pair<int32, uint32>> ObjectMgr::AllocateCreatureSpawnName()
+{
+    if (!_hasCreatureSpawnNameTable || _nextCreatureSpawnNameRecordId > CreatureSpawnName::LastRecordId)
+        return std::nullopt;
+
+    uint32 uniqueId;
+    do
+        uniqueId = rand32();
+    while (!uniqueId || !_creatureSpawnNameUniqueIds.insert(uniqueId).second);
+
+    return std::pair{ _nextCreatureSpawnNameRecordId++, uniqueId };
+}
+
+bool ObjectMgr::RegisterCreatureSpawnName(int32 recordId, uint32 uniqueId, std::string_view name) const
+{
+    return recordId >= CreatureSpawnName::FirstRecordId && recordId <= CreatureSpawnName::LastRecordId && uniqueId
+        && CreatureSpawnName::IsValid(name) && sDB2Manager.RegisterCreatureSpawnNameHotfix(recordId, uniqueId, name, _creatureSpawnNameLocaleMask);
 }
 
 ClassicCreatureStats const* ObjectMgr::GetCreatureClassicStats(uint32 entry) const

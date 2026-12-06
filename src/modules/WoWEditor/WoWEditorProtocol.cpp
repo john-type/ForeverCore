@@ -1,4 +1,5 @@
 #include "WoWEditorProtocol.h"
+#include "CreatureSpawnName.h"
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -8,7 +9,7 @@ namespace WoWEditor
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.2.3";
+constexpr std::string_view ModuleVersion = "0.2.4";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
 constexpr std::array<std::string_view, 11> CatalogOperations =
@@ -153,7 +154,7 @@ std::optional<Request> ParseRequest(std::string_view payload)
     return Request{ id, operation, {}, hasArguments ? fields.substr(operationEnd + 1) : std::string_view{} };
 }
 
-Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable)
+Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable, bool spawnNameAvailable)
 {
     if (!enabled)
         return { false, "DISABLED" };
@@ -168,6 +169,8 @@ Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawn
         return { true, "PONG" };
     if (request.Operation == "GET_CAPABILITIES")
         return { true, "HELLO,PING,GET_CAPABILITIES" };
+    if (request.Operation == "GET_NAME_CAPABILITIES")
+        return spawnNameAvailable ? Reply{ true, "SPAWN_NAME" } : Reply{ false, "NAME_UNAVAILABLE" };
     if (request.Operation == "GET_EDITOR_CAPABILITIES")
     {
         constexpr std::string_view capabilities =
@@ -207,7 +210,7 @@ std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments
     if (!overrides)
         return std::nullopt;
 
-    SpawnSaveOptions options{ *overrides, std::nullopt, std::nullopt };
+    SpawnSaveOptions options{ *overrides, {}, {}, {} };
     if (respawnSeparator == std::string_view::npos)
         return options;
 
@@ -216,11 +219,12 @@ std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments
         &options.Overrides.MeleeDamageMinHundredths, &options.Overrides.MeleeDamageMaxHundredths,
         &options.Overrides.MeleeAttackTimeMs };
     std::size_t const count = 1 + std::ranges::count(suffix, '|');
-    bool const hasCombatFields = count == fields.size();
+    bool const hasName = count == fields.size() + 1;
+    bool const hasCombatFields = hasName || count == fields.size();
     if (count != 1 && count != 2 && !hasCombatFields)
         return std::nullopt;
 
-    for (std::size_t index = 0; index < count; ++index)
+    for (std::size_t index = 0; index < (hasName ? fields.size() : count); ++index)
     {
         std::size_t const delimiter = suffix.find('|');
         // The legacy corpse form already allows preserving the native respawn delay.
@@ -229,6 +233,12 @@ std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments
             return std::nullopt;
         if (delimiter != std::string_view::npos)
             suffix.remove_prefix(delimiter + 1);
+    }
+    if (hasName && suffix != "-")
+    {
+        options.Name = UnescapeField(suffix);
+        if (!options.Name || !CreatureSpawnName::IsValid(*options.Name))
+            return std::nullopt;
     }
     return options;
 }

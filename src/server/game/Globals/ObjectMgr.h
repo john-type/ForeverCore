@@ -44,6 +44,7 @@
 #include <iterator>
 #include <map>
 #include <unordered_map>
+#include <unordered_set>
 
 class Item;
 class Unit;
@@ -1287,6 +1288,10 @@ class TC_GAME_API ObjectMgr
         void LoadCreatureClassicMelee();
         void LoadCreatureClassicSpawnLevels();
         void LoadCreatureSpawnStatOverrides();
+        void LoadCreatureSpawnNames(uint32 localeMask);
+        bool HasCreatureSpawnNameTable() const { return _hasCreatureSpawnNameTable; }
+        Optional<std::pair<int32, uint32>> AllocateCreatureSpawnName();
+        bool RegisterCreatureSpawnName(int32 recordId, uint32 uniqueId, std::string_view name) const;
         bool HasCreatureSpawnStatOverridesTable() const { return _hasCreatureSpawnStatOverridesTable; }
         bool HasCreatureSpawnCorpseDecayColumn() const { return _hasCreatureSpawnCorpseDecayColumn; }
         bool HasCreatureSpawnMeleeOverrideColumns() const { return _hasCreatureSpawnMeleeOverrideColumns; }
@@ -1907,6 +1912,10 @@ class TC_GAME_API ObjectMgr
         std::unordered_map<uint32, std::pair<uint8, uint8>> _creatureClassicLevelStore;
         std::unordered_map<ObjectGuid::LowType, std::pair<uint8, uint8>> _creatureClassicSpawnLevelStore;
         bool _hasCreatureSpawnStatOverridesTable = false;
+        bool _hasCreatureSpawnNameTable = false;
+        uint32 _creatureSpawnNameLocaleMask = 0;
+        int32 _nextCreatureSpawnNameRecordId = 0;
+        std::unordered_set<uint32> _creatureSpawnNameUniqueIds;
         bool _hasCreatureSpawnCorpseDecayColumn = false;
         bool _hasCreatureSpawnMeleeOverrideColumns = false;
         std::unordered_map<uint32, ClassicCreatureStats> _creatureClassicStatsStore;

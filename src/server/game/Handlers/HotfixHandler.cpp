@@ -82,6 +82,7 @@ void WorldSession::SendAvailableHotfixes()
     }
 
     SendPacket(availableHotfixes.Write());
+    _hasSentAvailableHotfixes = true;
 }
 
 void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotfixQuery)

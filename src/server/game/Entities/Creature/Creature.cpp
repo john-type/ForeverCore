@@ -1537,7 +1537,7 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
     PrepareSpawnData(data, mapid, spawnDifficulties, displayId);
 
     WorldDatabaseTransaction trans = WorldDatabase.BeginTransaction();
-    if (data.StatOverrides.HasAny() || data.CorpseDecaySeconds)
+    if (data.StatOverrides.HasAny() || data.CorpseDecaySeconds || data.NameRecordId)
         trans->RequireAtomicExecution();
     WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_CREATURE);
     stmt->setUInt64(0, m_spawnId);
@@ -2057,6 +2057,9 @@ bool Creature::LoadFromDB(ObjectGuid::LowType spawnId, Map* map, bool addToMap, 
     if (!Create(map->GenerateLowGuid<HighGuid::Creature>(), map, data->id, data->spawnPoint, data, 0U , !m_respawnCompatibilityMode))
         return false;
 
+    if (data->NameRecordId)
+        SetUpdateFieldValue(m_values.ModifyValue(&Unit::m_unitData).ModifyValue(&UF::UnitData::SpellOverrideNameID), data->NameRecordId);
+
     //We should set first home position, because then AI calls home movement
     SetHomePosition(*this);
 
@@ -2209,6 +2212,12 @@ bool Creature::hasInvolvedQuest(uint32 quest_id) const
     WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_CREATURE);
     stmt->setUInt64(0, spawnId);
     trans->Append(stmt);
+
+    if (sObjectMgr->HasCreatureSpawnNameTable())
+    {
+        trans->RequireAtomicExecution();
+        trans->PAppend("UPDATE woweditor_spawn_name SET guid = NULL, entry = NULL, name = NULL WHERE guid = {}", spawnId);
+    }
 
     stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_SPAWNGROUP_MEMBER);
     stmt->setUInt8(0, uint8(SPAWN_TYPE_CREATURE));

@@ -639,6 +639,7 @@ struct CreatureData : public SpawnData
     Optional<uint32> unit_flags3;                                 // enum UnitFlags3 mask values
     CreatureSpawnStatOverrides StatOverrides;
     Optional<uint32> CorpseDecaySeconds;
+    int32 NameRecordId = 0;
 };
 
 struct CreatureModelInfo

@@ -122,7 +122,9 @@ private:
         {
             bool const spawnStatsAvailable = enabled && authorized && request.Operation == "GET_EDITOR_CAPABILITIES" &&
                 WoWEditor::Persistence::CanSaveStats() && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
-            WoWEditor::Reply const reply = WoWEditor::GetReply(request, enabled, authorized, spawnStatsAvailable);
+            bool const spawnNameAvailable = enabled && authorized && request.Operation == "GET_NAME_CAPABILITIES" &&
+                request.Error.empty() && WoWEditor::Persistence::CanSaveName() && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
+            WoWEditor::Reply const reply = WoWEditor::GetReply(request, enabled, authorized, spawnStatsAvailable, spawnNameAvailable);
             return { reply.Ok, std::string(reply.Value) };
         }
 

@@ -2477,6 +2477,171 @@ do
         "Dropping the preview by its original dock must attach it to the editor again.")
 end
 
+do
+    local moduleVersion
+    local function ReplyNaming(request, status, value)
+        Reply(request, status, value, moduleVersion)
+    end
+
+    local function OpenNamingFixture(available, version)
+        moduleVersion = version or "0.2.4"
+        LoadAddon(true)
+        ReplyNaming(LastRequest("HELLO"), "OK", "HELLO")
+        ReplyNaming(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
+        if moduleVersion == "0.2.4" then
+            ReplyNaming(LastRequest("GET_NAME_CAPABILITIES"), available and "OK" or "ERR", available and "SPAWN_NAME" or "NAME_UNAVAILABLE")
+        end
+        ReplyNaming(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|2|37|101,Raven|202,Swallow")
+    end
+
+    local function Select(name, entry, classification)
+        Click(Row(name))
+        ReplyNaming(LastRequest("NPC_DETAIL|" .. entry), "OK", entry .. "|" .. name .. "||1|" .. classification .. "|14|1")
+        ReplyNaming(LastRequest("NPC_DISPLAYS|" .. entry .. "|0"), "OK", "0|77")
+    end
+
+    local function Start(token, entry)
+        Click(Button("Preview NPC"))
+        ReplyNaming(LastRequest("PREVIEW_START|" .. entry .. "|0"), "OK",
+            token .. "|1|" .. entry .. "|77|103.25|200.01|12.75|45.0")
+    end
+
+    local function Cancel(token)
+        Click(Button("Cancel"))
+        ReplyNaming(LastRequest("PREVIEW_CANCEL|" .. token), "OK", "CANCELED")
+    end
+
+    local function Editor()
+        Click(NamedWidget("Button", "WoWEditorCreatureNameHeading"))
+        local input = NamedWidget("EditBox", "WoWEditorCreatureNameEdit")
+        assert(input.template == "InputBoxTemplate" and input:HasFocus(),
+            "The existing heading must open a focused native edit box.")
+        return input
+    end
+
+    local function EnterName(value)
+        EnterExact(Editor(), value)
+    end
+
+    local function CheckName(name, override, elite)
+        local heading
+        for _, region in ipairs(regions) do
+            if region.kind == "FontString" and region.fontTemplate == "GameFontNormalLarge"
+                and region:IsVisible() and IsWithin(region, WoWEditorWorkspace) then
+                local text = region:GetText()
+                if text == name or text:sub(1, #name + 1) == name .. " " then
+                    heading = region
+                    break
+                end
+            end
+        end
+        assert(heading and WoWEditorModelPreview.title == name, "Both headings must show the current name " .. name)
+        assert((heading:GetText():find("|A:PetJournal-FavoritesIcon:", 1, true) ~= nil) == elite,
+            "The selected template's elite badge must be preserved across name edits.")
+        local marker, base, highlight
+        for _, region in ipairs(regions) do
+            if region.kind == "Texture" and region.atlas == "Pencil-Icon" and region:IsVisible() then
+                local _, anchor = region.owner:GetPoint()
+                if anchor == heading then
+                    assert(not marker or marker == region.owner)
+                    marker = region.owner
+                    if region.sublevel == 0 then base = region end
+                    if region.sublevel == 1 then highlight = region end
+                end
+            end
+        end
+        assert((marker ~= nil) == override, "Name pencil visibility should match the presence of a spawn name override.")
+        if marker then
+            assert(base and highlight and base.blendMode == "BLEND" and highlight.blendMode == "ADD")
+            local color = base.vertexColor
+            assert(color and color[1] == 181 / 255 and color[2] == 138 / 255 and color[3] == 64 / 255 and color[4] == 1,
+                "The name pencil must use the other edit markers' antique gold.")
+        end
+    end
+
+    OpenNamingFixture(true)
+    Select("Raven", 101, 1)
+    CheckName("Raven", false, true)
+    local custom = "Harbor-Finch's Friend"
+    local beforeEdit = #messages
+    local input = Editor()
+    input:TypeText(custom)
+    input:ClearFocus()
+    CheckName(custom, true, true)
+    assert(#messages == beforeEdit and Row("Raven"), "Editing a spawn name must leave the template catalog and wire idle.")
+    Click(Button("Cancel"))
+    CheckName("Raven", false, true)
+    assert(#messages == beforeEdit, "Canceling a name draft before placement must stay local.")
+
+    EnterName(custom)
+    Start("named_spawn", 101)
+    input = Editor()
+    input:TypeText("Obsolete Draft")
+    assert(not Button("Save"):IsEnabled(), "An unfinished name edit must never race the save.")
+    Fire(input, "OnEscapePressed")
+    CheckName(custom, true, true)
+    EnterName("Bad|Name")
+    CheckName(custom, true, true)
+    assert(Button("Save"):IsEnabled(), "Invalid input must leave the last valid draft usable.")
+
+    Click(Button("Save"))
+    local suffix = "|-|-|-|-|-|-|-|-|-|" .. custom
+    local save = LastRequest("SPAWN_SAVE|named_spawn|1" .. suffix)
+    local heading = FindWidget("Button", function(frame) return frame:GetName() == "WoWEditorCreatureNameHeading" end)
+    assert(not heading or not heading:IsEnabled(),
+        "A pending Save must freeze the submitted name.")
+    ReplyNaming(save, "ERR", "PENDING")
+    Advance(0.6)
+    assert(LastRequest(save.command).payload == save.payload, "The pending save retry must preserve the name exactly.")
+    ReplyNaming(save, "OK", "901")
+    assert(HasText("Saved spawn 901"))
+    CheckName(custom, true, true)
+    assert(not Button("Cancel"):IsEnabled(), "A saved name is a retained preset for the same creature.")
+
+    Select("Raven", 101, 1)
+    CheckName(custom, true, true)
+    Start("repeat_named_spawn", 101)
+    Click(Button("Save"))
+    ReplyNaming(LastRequest("SPAWN_SAVE|repeat_named_spawn|1" .. suffix), "OK", "902")
+    CheckName(custom, true, true)
+
+    Start("cancel_named_spawn", 101)
+    EnterName("Field Watcher")
+    CheckName("Field Watcher", true, true)
+    Cancel("cancel_named_spawn")
+    CheckName(custom, true, true)
+
+    EnterName("")
+    CheckName("Raven", false, true)
+    Click(Button("Cancel"))
+    CheckName(custom, true, true)
+    Click(Button("Reset to Default"))
+    CheckName("Raven", false, true)
+    Start("default_name", 101)
+    Click(Button("Save"))
+    ReplyNaming(LastRequest("SPAWN_SAVE|default_name|1"), "OK", "903")
+    CheckName("Raven", false, true)
+
+    EnterName("Raven")
+    CheckName("Raven", false, true)
+    EnterName(custom)
+    Select("Swallow", 202, 0)
+    CheckName("Swallow", false, false)
+    Select("Raven", 101, 1)
+    CheckName("Raven", false, true)
+
+    for _, version in ipairs({ "0.2.3", "0.2.4" }) do
+        OpenNamingFixture(false, version)
+        Select("Raven", 101, 0)
+        CheckName("Raven", false, false)
+        heading = FindWidget("Button", function(frame) return frame:GetName() == "WoWEditorCreatureNameHeading" end)
+        assert(not heading or not heading:IsEnabled(), "Unavailable naming must leave a read-only template heading.")
+        Start("unavailable_name", 101)
+        Click(Button("Save"))
+        ReplyNaming(LastRequest("SPAWN_SAVE|unavailable_name|1"), "OK", "904")
+    end
+end
+
 LoadAddon(false)
 Reply(LastRequest("HELLO"), "OK", "HELLO")
 Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", legacyCapabilities)
@@ -2502,4 +2667,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, catalog, model and layout, General stats, melee and durations, Position, placement, save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, catalog, model and layout, General stats, melee and durations, Position, placement, spawn naming, save and staged deletion in the mocked client")

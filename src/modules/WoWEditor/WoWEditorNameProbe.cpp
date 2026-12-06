@@ -3,6 +3,7 @@
 #include "ChatCommandTags.h"
 #include "Config.h"
 #include "Creature.h"
+#include "CreatureSpawnName.h"
 #include "DB2Stores.h"
 #include "Player.h"
 #include "RBAC.h"
@@ -13,7 +14,6 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <vector>
 
 using namespace Trinity::ChatCommands;
 
@@ -21,10 +21,8 @@ namespace
 {
 // Zarla Ober is a stock SpellOverrideName record in the Forever client.
 constexpr int32 StockNameId = 694;
-constexpr uint32 SpellOverrideNameTableHash = 0xBCEAB606;
 constexpr int32 FirstProbeRecord = 10000;
 constexpr int32 LastProbeRecord = 10015;
-constexpr std::size_t MaxProbeNameLength = 48;
 std::array<std::optional<DB2Manager::HotfixId>, LastProbeRecord - FirstProbeRecord + 1> PublishedNames;
 
 bool IsProbeRecord(int32 recordId)
@@ -54,24 +52,8 @@ bool PublishNameProbe(ChatHandler* handler, int32 recordId, std::string_view nam
         return RejectNameProbe(handler, "Choose an unused name probe record ID from 10000 to 10015.");
 
     constexpr std::string_view InvalidName = "Enter 1 to 48 characters using letters, spaces, apostrophes, or hyphens. Include a letter and trim both ends.";
-    if (name.empty() || name.size() > MaxProbeNameLength || name.front() == ' ' || name.back() == ' ')
+    if (!CreatureSpawnName::IsValid(name))
         return RejectNameProbe(handler, InvalidName);
-
-    bool hasLetter = false;
-    for (char character : name)
-    {
-        if ((character >= 'A' && character <= 'Z') || (character >= 'a' && character <= 'z'))
-            hasLetter = true;
-        else if (character != ' ' && character != '\'' && character != '-')
-            return RejectNameProbe(handler, InvalidName);
-    }
-    if (!hasLetter)
-        return RejectNameProbe(handler, InvalidName);
-
-    // The external record ID travels in the hotfix header. The blob contains the name,
-    // an empty title, and a 32-bit zero flags field, matching Forever's stock hotfixes.
-    std::vector<uint8> content(name.begin(), name.end());
-    content.resize(name.size() + 2 + sizeof(int32), 0);
 
     uint32 localeMask = 0;
     for (uint32 index = 0; index < TOTAL_LOCALES; ++index)
@@ -81,7 +63,7 @@ bool PublishNameProbe(ChatHandler* handler, int32 recordId, std::string_view nam
             localeMask |= 1u << index;
     }
 
-    auto push = sDB2Manager.RegisterRuntimeHotfixBlob(SpellOverrideNameTableHash, recordId, content, localeMask);
+    auto push = sDB2Manager.RegisterRuntimeHotfixBlob(CreatureSpawnName::TableHash, recordId, CreatureSpawnName::EncodeHotfix(name), localeMask);
     if (!push)
         return RejectNameProbe(handler, "Could not register this name probe record. Try an unused record ID.");
 

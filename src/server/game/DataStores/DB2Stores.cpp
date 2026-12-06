@@ -19,6 +19,7 @@
 #include "ByteBuffer.h"
 #include "ClassicOpcodes.h"
 #include "Containers.h"
+#include "CreatureSpawnName.h"
 #include "DB2LegacyLayout.h"
 #include "DB2LoadInfo.h"
 #include "DatabaseEnv.h"
@@ -32,13 +33,16 @@
 #include "Timer.h"
 #include "Util.h"
 #include "World.h"
+#include "WorldSession.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <bitset>
 #include <boost/filesystem/directory.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <limits>
 #include <numeric>
+#include <utility>
 #include <cctype>
 #include <cmath>
 
@@ -483,8 +487,21 @@ namespace
     StorageMap _stores;
     DB2Manager::HotfixContainer _hotfixData;
     std::array<HotfixBlobMap, TOTAL_LOCALES> _hotfixBlob;
+    constexpr int32 CreatureNamePushBase = 10'000'000;
     std::unordered_multimap<uint32 /*tableHash*/, AllowedHotfixOptionalData> _allowedHotfixOptionalData;
     std::array<std::map<HotfixBlobKey, std::vector<DB2Manager::HotfixOptionalData>>, TOTAL_LOCALES> _hotfixOptionalData;
+
+    bool HasHotfixBlob(HotfixBlobKey const& key)
+    {
+        return std::ranges::any_of(_hotfixBlob, [&key](HotfixBlobMap const& blobs) { return blobs.contains(key); });
+    }
+
+    void StoreHotfixBlob(HotfixBlobKey const& key, std::span<uint8 const> content, uint32 localeMask)
+    {
+        for (std::size_t locale = 0; locale < _hotfixBlob.size(); ++locale)
+            if (localeMask & (1u << locale))
+                _hotfixBlob[locale].try_emplace(key, content.begin(), content.end());
+    }
 
     AreaGroupMemberContainer _areaGroupMembers;
     ArtifactPowersContainer _artifactPowers;
@@ -1858,9 +1875,7 @@ void DB2Manager::LoadHotfixData(uint32 localeMask)
         hotfixRecord.HotfixStatus = status;
         hotfixRecord.AvailableLocalesMask = availableDb2Locales.to_ulong();
 
-        HotfixPush& push = _hotfixData[id];
-        push.Records.push_back(hotfixRecord);
-        push.AvailableLocalesMask |= hotfixRecord.AvailableLocalesMask;
+        InsertHotfixRecord(hotfixRecord);
 
         _maxHotfixId = std::max(_maxHotfixId, id);
         deletedRecords[std::make_pair(tableHash, recordId)] = status == HotfixRecord::Status::RecordRemoved;
@@ -2034,9 +2049,11 @@ std::optional<DB2Manager::HotfixId> DB2Manager::RegisterRuntimeHotfixBlob(uint32
     if (!tableHash || recordId <= 0 || content.empty() || content.size() > std::numeric_limits<uint32>::max()
         || !localeMask || (localeMask & ~AllHotfixLocales) || _stores.contains(tableHash) || _maxHotfixId == std::numeric_limits<int32>::max())
         return std::nullopt;
+    if (tableHash == CreatureSpawnName::TableHash && recordId >= CreatureSpawnName::FirstRecordId && recordId <= CreatureSpawnName::LastRecordId)
+        return std::nullopt;
 
     HotfixBlobKey const key{ tableHash, recordId };
-    if (std::ranges::any_of(_hotfixBlob, [&key](HotfixBlobMap const& blobs) { return blobs.contains(key); }))
+    if (HasHotfixBlob(key))
         return std::nullopt;
 
     for (auto const& [id, push] : _hotfixData)
@@ -2044,11 +2061,64 @@ std::optional<DB2Manager::HotfixId> DB2Manager::RegisterRuntimeHotfixBlob(uint32
             { return record.TableHash == tableHash && record.RecordID == recordId; }))
             return std::nullopt;
 
-    for (std::size_t locale = 0; locale < _hotfixBlob.size(); ++locale)
-        if (localeMask & (1u << locale))
-            _hotfixBlob[locale].try_emplace(key, content.begin(), content.end());
-
+    StoreHotfixBlob(key, content, localeMask);
     return InsertNewHotfix(tableHash, static_cast<uint32>(recordId), localeMask);
+}
+
+bool DB2Manager::RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId, std::string_view name, uint32 localeMask)
+{
+    if (recordId < CreatureSpawnName::FirstRecordId || recordId > CreatureSpawnName::LastRecordId || !uniqueId
+        || !CreatureSpawnName::IsValid(name) || !localeMask || (localeMask & ~AllHotfixLocales) || _stores.contains(CreatureSpawnName::TableHash))
+        return false;
+
+    int32 const pushId = CreatureNamePushBase + recordId;
+    HotfixBlobKey const key{ CreatureSpawnName::TableHash, recordId };
+    std::vector<uint8> const content = CreatureSpawnName::EncodeHotfix(name);
+    auto const existing = _creatureNameHotfixes.find(recordId);
+    if (existing != _creatureNameHotfixes.end())
+    {
+        if (existing->second == CreatureNameHotfixState::Other)
+            return false;
+
+        HotfixRecord const& record = _hotfixData.at(pushId).Records.front();
+        auto const* blob = GetHotfixBlobData(key.first, key.second, LocaleConstant(std::countr_zero(localeMask)));
+        return record.ID.UniqueID == uniqueId && record.AvailableLocalesMask == localeMask && blob && *blob == content;
+    }
+
+    if (_hotfixData.contains(pushId) || HasHotfixBlob(key))
+        return false;
+
+    HotfixRecord record;
+    record.TableHash = key.first;
+    record.RecordID = key.second;
+    record.ID = { pushId, uniqueId };
+    record.HotfixStatus = HotfixRecord::Status::Valid;
+    record.AvailableLocalesMask = localeMask;
+    StoreHotfixBlob(key, content, localeMask);
+    _creatureNameHotfixes.emplace(recordId, CreatureNameHotfixState::Spawn);
+    InsertHotfixRecord(record);
+    return true;
+}
+
+void DB2Manager::NotifyCreatureSpawnNameHotfix(int32 recordId)
+{
+    auto const existing = _creatureNameHotfixes.find(recordId);
+    if (existing == _creatureNameHotfixes.end() || existing->second != CreatureNameHotfixState::Spawn)
+        return;
+
+    _pendingCreatureNameLocales |= _hotfixData.at(CreatureNamePushBase + recordId).AvailableLocalesMask;
+    existing->second = CreatureNameHotfixState::Offered;
+}
+
+void DB2Manager::FlushCreatureSpawnNameHotfixNotifications()
+{
+    uint32 const locales = std::exchange(_pendingCreatureNameLocales, 0u);
+    if (!locales)
+        return;
+
+    for (auto const& [accountId, session] : sWorld->GetAllSessions())
+        if (session->HasSentAvailableHotfixes() && (locales & (1u << session->GetSessionDbcLocale())))
+            session->SendAvailableHotfixes();
 }
 
 uint32 DB2Manager::GetEmptyAnimStateID() const
@@ -2066,13 +2136,23 @@ DB2Manager::HotfixId DB2Manager::InsertNewHotfix(uint32 tableHash, uint32 record
     HotfixRecord hotfixRecord;
     hotfixRecord.TableHash = tableHash;
     hotfixRecord.RecordID = recordId;
+    // Leave this block for the stable creature name catalog.
+    if (_maxHotfixId >= CreatureNamePushBase + CreatureSpawnName::FirstRecordId - 1
+        && _maxHotfixId < CreatureNamePushBase + CreatureSpawnName::LastRecordId)
+        _maxHotfixId = CreatureNamePushBase + CreatureSpawnName::LastRecordId;
     hotfixRecord.ID.PushID = ++_maxHotfixId;
     hotfixRecord.ID.UniqueID = rand32();
     // without this the record went out as Invalid and the client ignored the changed data (nothing used it with notifyClient
     // until Rate.Talent)
     hotfixRecord.HotfixStatus = HotfixRecord::Status::Valid;
     hotfixRecord.AvailableLocalesMask = localeMask;
+    return InsertHotfixRecord(hotfixRecord);
+}
 
+DB2Manager::HotfixId DB2Manager::InsertHotfixRecord(HotfixRecord const& hotfixRecord)
+{
+    if (hotfixRecord.TableHash == CreatureSpawnName::TableHash)
+        _creatureNameHotfixes.try_emplace(hotfixRecord.RecordID, CreatureNameHotfixState::Other);
     HotfixPush& push = _hotfixData[hotfixRecord.ID.PushID];
     push.Records.push_back(hotfixRecord);
     push.AvailableLocalesMask |= hotfixRecord.AvailableLocalesMask;
