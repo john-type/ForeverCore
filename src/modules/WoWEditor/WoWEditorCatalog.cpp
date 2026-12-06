@@ -18,6 +18,26 @@
 
 namespace WoWEditor::Catalog
 {
+bool IsVisibleDisplayID(std::uint32_t display)
+{
+    constexpr uint32 DefaultInvisibleDisplayID = 11686; // CreatureModel::DefaultInvisibleModel.
+    constexpr uint32 InvisibleManFileDataID = 124639;
+    if (!display || display == DefaultInvisibleDisplayID)
+        return false;
+
+    CreatureDisplayInfoEntry const* displayInfo = sCreatureDisplayInfoStore.LookupEntry(display);
+    if (!displayInfo)
+        return false;
+
+    // Check the configured model directly. The template helpers may return fallback models.
+    CreatureModelInfo const* modelInfo = sObjectMgr->GetCreatureModelInfo(display);
+    if (!modelInfo || modelInfo->is_trigger)
+        return false;
+
+    CreatureModelDataEntry const* modelData = sCreatureModelDataStore.LookupEntry(displayInfo->ModelID);
+    return !modelData || modelData->FileDataID != InvisibleManFileDataID;
+}
+
 namespace
 {
 std::vector<uint32> SearchableEntries;
@@ -45,7 +65,6 @@ constexpr std::size_t MaxQueryBytes = 48;
 constexpr std::size_t MaxSearchRows = 12;
 constexpr std::size_t MaxDisplayRows = 16;
 constexpr std::size_t MaxEntryFieldBytes = std::numeric_limits<uint32>::digits10 + 1;
-constexpr uint32 DefaultInvisibleDisplayID = 11686; // CreatureModel::DefaultInvisibleModel.
 
 std::optional<uint32> ParseNumber(std::string_view text)
 {
@@ -69,29 +88,14 @@ std::string_view LocalName(CreatureTemplate const& creature, CreatureLocale cons
     return creature.Name;
 }
 
-bool IsValidDisplayID(uint32 display)
-{
-    return display && sCreatureDisplayInfoStore.LookupEntry(display);
-}
-
-bool IsVisibleDisplayID(uint32 display)
-{
-    if (display == DefaultInvisibleDisplayID || !IsValidDisplayID(display))
-        return false;
-
-    // Check the configured model directly. The template helpers may return fallback models.
-    CreatureModelInfo const* model = sObjectMgr->GetCreatureModelInfo(display);
-    return model && !model->is_trigger;
-}
-
-std::vector<uint32> ValidDisplays(CreatureTemplate const& creature)
+std::vector<uint32> VisibleDisplays(CreatureTemplate const& creature)
 {
     std::vector<uint32> displays;
     std::unordered_set<uint32> seen;
     for (CreatureModel const& model : creature.Models)
     {
         uint32 const display = model.CreatureDisplayID;
-        if (IsValidDisplayID(display) && seen.insert(display).second)
+        if (IsVisibleDisplayID(display) && seen.insert(display).second)
             displays.push_back(display);
     }
 
@@ -326,7 +330,7 @@ CatalogReply Detail(std::string_view args, LocaleConstant localeIndex)
 
     return { true, std::to_string(*entry) + "|" + ClipField(LocalName(*creature, locale, localeIndex), 72) + "|" +
         ClipField(title, 55) + "|" + std::to_string(creature->type) + "|" + std::to_string(static_cast<uint32>(creature->Classification)) +
-        "|" + std::to_string(creature->faction) + "|" + std::to_string(ValidDisplays(*creature).size()) };
+        "|" + std::to_string(creature->faction) + "|" + std::to_string(VisibleDisplays(*creature).size()) };
 }
 
 CatalogReply Displays(std::string_view args)
@@ -344,7 +348,7 @@ CatalogReply Displays(std::string_view args)
     if (!creature)
         return { false, "NOT_FOUND" };
 
-    std::vector<uint32> const displays = ValidDisplays(*creature);
+    std::vector<uint32> const displays = VisibleDisplays(*creature);
     if (*index > displays.size())
         return { false, "BAD_REQUEST" };
 

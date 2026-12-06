@@ -8,7 +8,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 using uint32 = std::uint32_t;
@@ -78,14 +77,31 @@ struct ObjectMgr
 inline ObjectMgr TestObjectMgr;
 inline ObjectMgr* sObjectMgr = &TestObjectMgr;
 
-struct DisplayInfoStore
+struct CreatureDisplayInfoEntry
 {
-    bool LookupEntry(uint32 display) const { return ValidIDs.contains(display); }
-
-    std::unordered_set<uint32> ValidIDs;
+    std::uint16_t ModelID;
+    std::uint8_t CreatureModelAlpha = 255;
 };
 
-inline DisplayInfoStore sCreatureDisplayInfoStore;
+struct CreatureModelDataEntry
+{
+    uint32 FileDataID;
+};
+
+template <typename Entry>
+struct CatalogStore
+{
+    Entry const* LookupEntry(uint32 id) const
+    {
+        auto it = Entries.find(id);
+        return it == Entries.end() ? nullptr : &it->second;
+    }
+
+    std::unordered_map<uint32, Entry> Entries;
+};
+
+inline CatalogStore<CreatureDisplayInfoEntry> sCreatureDisplayInfoStore;
+inline CatalogStore<CreatureModelDataEntry> sCreatureModelDataStore;
 
 struct CatalogLog
 {

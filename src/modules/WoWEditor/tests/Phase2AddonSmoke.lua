@@ -788,6 +788,12 @@ do
     Click(Row("Raven"))
     Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven|Hollow|1|0|14|1")
     Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+    local defaultModel = assert(FindWidget("PlayerModel", function(frame) return frame.display == 77 end),
+        "The first eligible appearance must load while Template default is selected.")
+    defaultModel.modelFile = 501
+    defaultModel.scripts.OnModelLoaded(defaultModel)
+    assert(defaultModel:IsVisible() and HasText("Template default") and not Button("<"):IsEnabled(),
+        "Showing a representative model must keep the unpinned template appearance selected.")
     Click(Button("Position"))
     Click(Button("Preview NPC"))
     Reply(LastRequest("PREVIEW_START|101|0"), "OK", "slider_preview|1|101|77|103.25|200.01|12.75|45.0")

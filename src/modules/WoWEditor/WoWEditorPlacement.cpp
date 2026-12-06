@@ -1,9 +1,9 @@
 #include "WoWEditorPlacement.h"
+#include "WoWEditorCatalog.h"
 #include "WoWEditorPersistence.h"
 #include "Config.h"
 #include "Creature.h"
 #include "CryptoRandom.h"
-#include "DB2Stores.h"
 #include "Map.h"
 #include "MapManager.h"
 #include "ObjectAccessor.h"
@@ -295,12 +295,6 @@ CatalogReply PreviewReply(Preview const& preview)
         point.GetOrientation() / RadiansPerDegree) };
 }
 
-bool UsableModel(CreatureModel const& model)
-{
-    CreatureModelInfo const* info = sObjectMgr->GetCreatureModelInfo(model.CreatureDisplayID);
-    return model.CreatureDisplayID && info && !info->is_trigger && sCreatureDisplayInfoStore.LookupEntry(model.CreatureDisplayID);
-}
-
 TempSummon* CreateMarker(Player& player, Position const& pos, CreatureTemplate const& appearance, CreatureModel const& model)
 {
     CreatureTemplate const* marker = sObjectMgr->GetCreatureTemplate(VISUAL_WAYPOINT);
@@ -370,7 +364,7 @@ CatalogReply Start(Player& player, Session& session, std::string_view arguments)
 
     auto const model = std::ranges::find_if(creature->Models, [display](CreatureModel const& value)
     {
-        return (!display || value.CreatureDisplayID == display) && UsableModel(value);
+        return (!display || value.CreatureDisplayID == display) && Catalog::IsVisibleDisplayID(value.CreatureDisplayID);
     });
     if (model == creature->Models.end())
         return Error("INVALID_DISPLAY");
