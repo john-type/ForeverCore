@@ -2299,6 +2299,26 @@ do
     end
 
     local minimum, maximum, attackSpeed = OpenCombatFixture(true)
+    do
+        local dash
+        for _, region in ipairs(regions) do
+            if region.kind == "FontString" and region.owner == minimum.owner and region:GetText() == "–" and region:IsVisible() then
+                dash = region
+                break
+            end
+        end
+        assert(dash and dash.fontTemplate == "GameFontNormal", "Melee Damage must keep the native en dash between its inputs.")
+        local left, leftField, leftEdge, leftX, leftY = dash:GetPoint(1)
+        local right, rightField, rightEdge, rightX, rightY = dash:GetPoint(2)
+        local minX, minBottom, minWidth, minHeight = ScreenRect(minimum)
+        local maxX, maxBottom, maxWidth, maxHeight = ScreenRect(maximum)
+        assert(minWidth == maxWidth and minHeight == maxHeight and minBottom == maxBottom
+            and math.abs(maxX - (minX + minWidth) - 20 * minimum:GetEffectiveScale()) < 0.001,
+            "The melee damage inputs must align and leave their existing 20-pixel gap.")
+        assert(left == "LEFT" and leftField == minimum and leftEdge == "RIGHT" and leftX == 0 and leftY == 0
+            and right == "RIGHT" and rightField == maximum and rightEdge == "LEFT" and rightX == 0 and rightY == 0,
+            "The en dash must span the input gap with balanced horizontal and vertical alignment.")
+    end
     local function CheckCombat(expectedMin, expectedMax, expectedSpeed, damageEdited, speedEdited)
         assert(minimum:GetText() == expectedMin and maximum:GetText() == expectedMax and attackSpeed:GetText() == expectedSpeed)
         CheckPencil(minimum, "Melee Damage", damageEdited)
