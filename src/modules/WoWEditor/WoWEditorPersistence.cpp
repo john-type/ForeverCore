@@ -11,7 +11,8 @@
 #include "ObjectMgr.h"
 #include "StringFormat.h"
 #include "Util.h"
-#include <chrono>
+#include "World.h"
+#include "WorldSession.h"
 #include <deque>
 #include <iterator>
 #include <limits>
@@ -28,8 +29,6 @@ AsyncCallbackProcessor<TransactionCallback> Transactions;
 AsyncCallbackProcessor<QueryCallback> Queries;
 std::unordered_set<uint64> PendingDeletions;
 
-using Clock = std::chrono::steady_clock;
-
 struct SpawnReadback
 {
     bool Stats;
@@ -38,15 +37,8 @@ struct SpawnReadback
     bool Name;
 };
 
-struct SpawnName
-{
-    uint32 UniqueId;
-    std::string Text;
-};
-
 struct DeferredSpawn
 {
-    Clock::time_point Ready;
     CreatureData Data;
     Callback Complete;
 };
@@ -111,7 +103,7 @@ bool MatchesSavedStats(Field const* fields, CreatureData const& expected)
         && matches(fields[17], overrides.MeleeDamageMaxHundredths) && matches(fields[18], overrides.MeleeAttackTimeMs);
 }
 
-bool MatchesSavedName(Field const* fields, CreatureData const& expected, std::optional<SpawnName> const& name)
+bool MatchesSavedName(Field const* fields, CreatureData const& expected, std::optional<PreparedName> const& name)
 {
     if (!name)
         return fields[19].IsNull();
@@ -138,7 +130,7 @@ Status RegisterSavedSpawn(CreatureData data)
     return Creature::CreateCreatureFromDB(spawnId, map) ? Status::Success : Status::SavedWithoutLiveSpawn;
 }
 
-void ConfirmSavedSpawn(Field const* fields, CreatureData const& data, SpawnReadback read, std::optional<SpawnName> const& name, Callback const& callback)
+void ConfirmSavedSpawn(Field const* fields, CreatureData const& data, SpawnReadback read, std::optional<PreparedName> const& name, Callback const& callback)
 {
     uint64 const spawnId = data.spawnId;
     if (fields && fields[0].IsNull() && (!read.Stats || fields[10].IsNull()) && (!read.Name || fields[19].IsNull()))
@@ -164,8 +156,9 @@ void ConfirmSavedSpawn(Field const* fields, CreatureData const& data, SpawnReadb
         }
 
         sDB2Manager.NotifyCreatureSpawnNameHotfix(data.NameRecordId);
-        // Offer the hotfix before exposing the creature to grid loads and nearby sessions.
-        DeferredSpawns.push_back({ Clock::now() + std::chrono::milliseconds(750), data, callback });
+        TC_LOG_DEBUG("scripts.woweditor", "Confirmed named spawn {} for creature entry {} and record {}", spawnId, data.id, data.NameRecordId);
+        // Queue the public name before making the creature available to grid loads.
+        DeferredSpawns.push_back({ data, callback });
         return;
     }
 
@@ -194,7 +187,7 @@ void AppendSpawnStats(WorldDatabaseTransaction const& transaction, CreatureData 
         sqlValue(overrides.Health), sqlValue(overrides.Mana), sqlValue(overrides.Armor), corpseValue, meleeValues);
 }
 
-void AppendSpawnName(WorldDatabaseTransaction const& transaction, CreatureData const& data, std::optional<SpawnName> const& name)
+void AppendSpawnName(WorldDatabaseTransaction const& transaction, CreatureData const& data, std::optional<PreparedName> const& name)
 {
     transaction->RequireAtomicExecution();
     // The parent INSERT already reserved this GUID. An old unbound row cannot name the new creature.
@@ -377,6 +370,31 @@ bool CanSaveName()
     return sObjectMgr->HasCreatureSpawnNameTable();
 }
 
+std::optional<PreparedName> PrepareName(std::string_view text, WorldSession& owner)
+{
+    if (!CanSaveName() || !CreatureSpawnName::IsValid(text))
+        return std::nullopt;
+
+    auto const id = sObjectMgr->AllocateCreatureSpawnName();
+    if (!id)
+        return std::nullopt;
+
+    uint32 localeMask = 0;
+    for (uint32 index = 0; index < TOTAL_LOCALES; ++index)
+    {
+        auto const locale = LocaleConstant(index);
+        if (IsValidLocale(locale) && sWorld->GetAvailableDbcLocale(locale) == locale)
+            localeMask |= 1u << index;
+    }
+
+    auto const [recordId, uniqueId] = *id;
+    if (!sDB2Manager.RegisterCreatureSpawnNameHotfix(recordId, uniqueId, text, localeMask, owner.GetAccountId()))
+        return std::nullopt;
+
+    sDB2Manager.NotifyCreaturePreviewNameHotfix(recordId, owner);
+    return PreparedName{ recordId, uniqueId, std::string(text) };
+}
+
 bool CanSaveCorpseDecay()
 {
     return sObjectMgr->HasCreatureSpawnCorpseDecayColumn();
@@ -424,7 +442,7 @@ std::string_view GetDeleteRejection(Creature const& creature)
 }
 
 void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stats::Overrides const& overrides,
-    std::optional<uint32> respawnSeconds, std::optional<uint32> corpseDecaySeconds, std::optional<std::string> const& name, Callback callback)
+    std::optional<uint32> respawnSeconds, std::optional<uint32> corpseDecaySeconds, std::optional<PreparedName> const& name, Callback callback)
 {
     if (std::string_view error = Stats::Validate(overrides); !error.empty())
     {
@@ -441,7 +459,8 @@ void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stat
         callback({ Status::Invalid, 0, "INVALID_CORPSE_DECAY" });
         return;
     }
-    if (name && !CreatureSpawnName::IsValid(*name))
+    if (name && (name->RecordId < CreatureSpawnName::FirstRecordId || name->RecordId > CreatureSpawnName::LastRecordId
+        || !name->UniqueId || !CreatureSpawnName::IsValid(name->Text)))
     {
         callback({ Status::Invalid, 0, "INVALID_NAME" });
         return;
@@ -499,34 +518,24 @@ void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stat
     }
     data.StatOverrides = overrides;
     data.CorpseDecaySeconds = corpseDecaySeconds;
-    std::optional<SpawnName> nameRecord;
     if (name)
-    {
-        auto const id = sObjectMgr->AllocateCreatureSpawnName();
-        if (!id)
-        {
-            callback({ Status::Invalid, 0, "NAME_ID_EXHAUSTED" });
-            return;
-        }
-        data.NameRecordId = id->first;
-        nameRecord = SpawnName{ id->second, *name };
-    }
+        data.NameRecordId = name->RecordId;
     if (read.Stats)
         AppendSpawnStats(transaction, data);
     if (read.Name)
-        AppendSpawnName(transaction, data, nameRecord);
+        AppendSpawnName(transaction, data, name);
 
     // Confirm the committed row with another connection before publishing it. A
     // lost COMMIT response is ambiguous, so a transaction result alone is insufficient.
     Transactions.AddCallback(WorldDatabase.AsyncCommitTransaction(transaction)).AfterComplete(
-        [data = std::move(data), read, nameRecord = std::move(nameRecord), callback = std::move(callback)](bool)
+        [data = std::move(data), read, name, callback = std::move(callback)](bool)
         {
             if (read.Stats || read.Name)
             {
                 Queries.AddCallback(ReadWorldSpawnWithExtras(data.spawnId, read).WithCallback(
-                    [data, read, nameRecord, callback](QueryResult result)
+                    [data, read, name, callback](QueryResult result)
                     {
-                        ConfirmSavedSpawn(result ? result->Fetch() : nullptr, data, read, nameRecord, callback);
+                        ConfirmSavedSpawn(result ? result->Fetch() : nullptr, data, read, name, callback);
                     }));
                 return;
             }
@@ -599,13 +608,17 @@ void Update()
     Queries.ProcessReadyCallbacks();
     sDB2Manager.FlushCreatureSpawnNameHotfixNotifications();
 
-    Clock::time_point const now = Clock::now();
-    while (!DeferredSpawns.empty() && DeferredSpawns.front().Ready <= now)
+    while (!DeferredSpawns.empty())
     {
         DeferredSpawn deferred = std::move(DeferredSpawns.front());
         DeferredSpawns.pop_front();
         uint64 const spawnId = deferred.Data.spawnId;
-        deferred.Complete({ RegisterSavedSpawn(std::move(deferred.Data)), spawnId });
+        uint32 const entry = deferred.Data.id;
+        int32 const recordId = deferred.Data.NameRecordId;
+        Status const result = RegisterSavedSpawn(std::move(deferred.Data));
+        TC_LOG_DEBUG("scripts.woweditor", "World creation for named spawn {} entry {} record {} succeeded: {}",
+            spawnId, entry, recordId, result == Status::Success);
+        deferred.Complete({ result, spawnId });
     }
 }
 }

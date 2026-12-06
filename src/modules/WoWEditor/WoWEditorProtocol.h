@@ -59,6 +59,7 @@ Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawn
 std::string FormatReply(Request const& request, Reply const& reply);
 std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments);
 std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments);
+std::optional<std::string> ParseCreatureName(std::string_view encoded);
 std::string EscapeField(std::string_view field);
 std::optional<std::string> UnescapeField(std::string_view field);
 std::string ClipField(std::string_view field, std::size_t encodedLimit);

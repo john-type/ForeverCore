@@ -33,6 +33,7 @@
 #include <vector>
 
 class DB2HotfixGeneratorBase;
+class WorldSession;
 
 TC_GAME_API extern DB2Storage<AchievementEntry>                     sAchievementStore;
 TC_GAME_API extern DB2Storage<Achievement_CategoryEntry>            sAchievementCategoryStore;
@@ -470,8 +471,9 @@ public:
     // World thread only. Registers a new client-only record for this process without notifying sessions.
     std::optional<HotfixId> RegisterRuntimeHotfixBlob(uint32 tableHash, int32 recordId, std::span<uint8 const> content, uint32 localeMask);
     // World thread only. Spawn names use stable hotfix identities across process restarts.
-    bool RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId, std::string_view name, uint32 localeMask);
+    bool RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId, std::string_view name, uint32 localeMask, uint32 previewAccount = 0);
     void NotifyCreatureSpawnNameHotfix(int32 recordId);
+    void NotifyCreaturePreviewNameHotfix(int32 recordId, WorldSession& session);
     void FlushCreatureSpawnNameHotfixNotifications();
 
     uint32 GetEmptyAnimStateID() const;
@@ -583,12 +585,21 @@ public:
 
 private:
     friend class DB2HotfixGeneratorBase;
+    friend class WorldSession;
     enum class CreatureNameHotfixState : uint8 { Other, Spawn, Offered };
+    struct CreatureNameHotfix
+    {
+        CreatureNameHotfixState State;
+        uint32 PreviewAccount = 0;
+    };
     static constexpr uint32 AllHotfixLocales = ((1u << TOTAL_LOCALES) - 1) & ~(1u << LOCALE_none);
+    HotfixRecord const* GetCreatureSpawnNameHotfix(int32 recordId) const;
+    bool IsCreatureSpawnNameHotfix(HotfixRecord const& record) const;
+    uint32 GetCreatureNameHotfixPreviewAccount(HotfixRecord const& record) const;
     HotfixId InsertHotfixRecord(HotfixRecord const& record);
     HotfixId InsertNewHotfix(uint32 tableHash, uint32 recordId, uint32 localeMask = AllHotfixLocales);
-    std::unordered_map<int32, CreatureNameHotfixState> _creatureNameHotfixes;
-    uint32 _pendingCreatureNameLocales = 0;
+    std::unordered_map<int32, CreatureNameHotfix> _creatureNameHotfixes;
+    bool _creatureNameHotfixOffersPending = false;
     int32 _maxHotfixId = 0;
 };
 

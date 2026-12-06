@@ -34,13 +34,17 @@
 #include <boost/circular_buffer_fwd.hpp>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <map>
 #include <memory>
+#include <set>
 #include <unordered_map>
+#include <unordered_set>
 
 class BlackMarketEntry;
 class CollectionMgr;
 class Creature;
+class DB2Manager;
 class InstanceLock;
 class Item;
 class LoginQueryHolder;
@@ -1046,6 +1050,8 @@ class TC_GAME_API WorldSession
         void SendClientCacheVersion(uint32 version);
         void SendAvailableHotfixes();
         bool HasSentAvailableHotfixes() const { return _hasSentAvailableHotfixes; }
+        // The realm socket queued the matching name row. The client does not acknowledge applying it.
+        bool HasDeliveredCreatureSpawnNameHotfix(int32 recordId) const;
 
         void InitializeSession();
         void InitializeSessionCallback(LoginDatabaseQueryHolder const& holder, CharacterDatabaseQueryHolder const& realmHolder);
@@ -2053,6 +2059,7 @@ class TC_GAME_API WorldSession
         AsyncCallbackProcessor<SQLQueryHolderCallback> _queryHolderProcessor;
 
     friend class World;
+    friend class DB2Manager;
     friend class Playerbot::BotSession;
     friend class Playerbot::V2::BotSession;
     protected:
@@ -2135,6 +2142,13 @@ class TC_GAME_API WorldSession
         time_t _logoutTime;
         bool m_inQueue;                                     // session wait in auth.queue
         bool _hasSentAvailableHotfixes = false;
+        time_t _lastHotfixRequest = 0;
+        std::chrono::steady_clock::time_point _nextCreatureNameHotfixOffer;
+        Optional<int32> _pendingCreaturePreviewNameHotfix;
+        std::set<int32> _pendingCreatureSpawnNameHotfixes;
+        std::unordered_set<int32> _offeredCreaturePreviewNameHotfixes;
+        std::unordered_map<int32, std::chrono::steady_clock::time_point> _deliveredCreatureNameHotfixes;
+        bool FlushCreatureNameHotfixOffers();
         ObjectGuid m_playerLoading;                         // code processed in LoginPlayer
         bool m_playerLogout;                                // code processed in LogoutPlayer
         bool m_playerRecentlyLogout;

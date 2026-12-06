@@ -2488,7 +2488,7 @@ do
         LoadAddon(true)
         ReplyNaming(LastRequest("HELLO"), "OK", "HELLO")
         ReplyNaming(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
-        if moduleVersion == "0.2.4" then
+        if moduleVersion ~= "0.2.3" then
             ReplyNaming(LastRequest("GET_NAME_CAPABILITIES"), available and "OK" or "ERR", available and "SPAWN_NAME" or "NAME_UNAVAILABLE")
         end
         ReplyNaming(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|2|37|101,Raven|202,Swallow")
@@ -2640,6 +2640,56 @@ do
         Click(Button("Save"))
         ReplyNaming(LastRequest("SPAWN_SAVE|unavailable_name|1"), "OK", "904")
     end
+
+    OpenNamingFixture(true, "0.2.5")
+    Select("Raven", 101, 1)
+    EnterName(custom)
+    Click(Button("Preview NPC"))
+    local starting = LastRequest("PREVIEW_START|101|0|" .. custom)
+    Advance(5.1)
+    assert(HasText("Preview unconfirmed"), "A lost start reply must offer recovery rather than start a second preview.")
+    EnterName("Harbor Keeper")
+    Click(Button("Preview NPC"))
+    local recovering = LastRequest(starting.command)
+    assert(recovering.id ~= starting.id, "Recover the original start name even after the draft changes.")
+    ReplyNaming(recovering, "OK", "named_marker|1|101|77|103.25|200.01|12.75|45.0")
+    local rename = LastRequest("PREVIEW_NAME|named_marker|Harbor Keeper")
+    ReplyNaming(rename, "ERR", "PENDING")
+    Advance(0.6)
+    assert(LastRequest(rename.command).payload == rename.payload, "Retry the same temporary rename while its hotfix is pending.")
+    ReplyNaming(rename, "OK", "NAME_READY")
+    CheckName("Harbor Keeper", true, true)
+
+    Click(Button("Position"))
+    local lateral = NamedWidget("Slider", "WoWEditorPlacementLateral")
+    lateral:SetValue(2)
+    local move = LastRequest("PREVIEW_SET|named_marker|1|20|0|0|0")
+    local beforeRename = #messages
+    input = Editor()
+    input:TypeText("Tidepath Ranger")
+    assert(#messages == beforeRename, "Name typing must produce no preview request.")
+    Fire(input, "OnEnterPressed")
+    assert(#messages == beforeRename, "A committed name change must wait for the pending move.")
+    ReplyNaming(move, "OK", "named_marker|2|101|77|103.25|198.01|12.75|45.0")
+    rename = LastRequest("PREVIEW_NAME|named_marker|Tidepath Ranger")
+    assert(lateral:IsEnabled(), "The name hotfix should allow the placement controls to accept subsequent input.")
+    ReplyNaming(rename, "ERR", "NAME_HOTFIX_TIMEOUT")
+    assert(HasText("Timed out waiting for the client to request the preview name") and Button("Save"):IsEnabled(),
+        "A failed preview rename must leave the draft and persistent Save available.")
+    CheckName("Tidepath Ranger", true, true)
+    local afterTimeout = #messages
+    Advance(0.5)
+    assert(#messages == afterTimeout, "A definitive name timeout must not start an automatic retry loop.")
+
+    Click(Button("General"))
+    Click(Button("Reset to Default"))
+    ReplyNaming(LastRequest("PREVIEW_NAME|named_marker|-"), "OK", "NAME_READY")
+    CheckName("Raven", false, true)
+    EnterName(custom)
+    ReplyNaming(LastRequest("PREVIEW_NAME|named_marker|" .. custom), "OK", "NAME_READY")
+    Click(Button("Save"))
+    ReplyNaming(LastRequest("SPAWN_SAVE|named_marker|2" .. suffix), "OK", "905")
+    CheckName(custom, true, true)
 end
 
 LoadAddon(false)

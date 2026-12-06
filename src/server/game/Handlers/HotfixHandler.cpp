@@ -21,11 +21,17 @@
 #include "Log.h"
 #include "MapUtils.h"
 #include "World.h"
+#include "WorldSocket.h"
+#include <chrono>
 
 namespace
 {
 // TactKey.db2
 constexpr uint32 TactKeyTableHash = 0xDF2F53CF;
+using Clock = std::chrono::steady_clock;
+constexpr auto CreatureNameOfferInterval = std::chrono::milliseconds(1250);
+constexpr auto CreatureNameDeliveryGrace = std::chrono::milliseconds(125);
+constexpr std::size_t MaxCreatureNamesInOffer = 64;
 }
 
 void WorldSession::HandleDBQueryBulk(WorldPackets::Hotfix::DBQueryBulk& dbQuery)
@@ -78,15 +84,77 @@ void WorldSession::SendAvailableHotfixes()
         if (!(push.AvailableLocalesMask & (1 << GetSessionDbcLocale())))
             continue;
 
-        availableHotfixes.Hotfixes.insert(push.Records.front().ID);
+        DB2Manager::HotfixRecord const& first = push.Records.front();
+        if (sDB2Manager.GetCreatureNameHotfixPreviewAccount(first))
+            continue;
+        availableHotfixes.Hotfixes.insert(first.ID);
+        if (sDB2Manager.IsCreatureSpawnNameHotfix(first))
+            _pendingCreatureSpawnNameHotfixes.erase(first.RecordID);
     }
 
     SendPacket(availableHotfixes.Write());
     _hasSentAvailableHotfixes = true;
+    _nextCreatureNameHotfixOffer = Clock::now() + CreatureNameOfferInterval;
+}
+
+bool WorldSession::HasDeliveredCreatureSpawnNameHotfix(int32 recordId) const
+{
+    auto const delivered = _deliveredCreatureNameHotfixes.find(recordId);
+    return delivered != _deliveredCreatureNameHotfixes.end() && Clock::now() >= delivered->second;
+}
+
+bool WorldSession::FlushCreatureNameHotfixOffers()
+{
+    if (!_pendingCreaturePreviewNameHotfix && _pendingCreatureSpawnNameHotfixes.empty())
+        return false;
+    if (!m_Socket[CONNECTION_TYPE_REALM] || !m_Socket[CONNECTION_TYPE_REALM]->IsOpen())
+    {
+        _pendingCreaturePreviewNameHotfix.reset();
+        _pendingCreatureSpawnNameHotfixes.clear();
+        return false;
+    }
+
+    Clock::time_point const now = Clock::now();
+    // Share the native request bucket with login and ordinary hotfix traffic.
+    if (now < _nextCreatureNameHotfixOffer || GameTime::GetGameTime() <= _lastHotfixRequest)
+        return true;
+
+    WorldPackets::Hotfix::AvailableHotfixes offer;
+    offer.VirtualRealmAddress = GetVirtualRealmAddress();
+    if (_pendingCreaturePreviewNameHotfix)
+    {
+        int32 const id = *_pendingCreaturePreviewNameHotfix;
+        _pendingCreaturePreviewNameHotfix.reset();
+        DB2Manager::HotfixRecord const* record = sDB2Manager.GetCreatureSpawnNameHotfix(id);
+        if (record && !_deliveredCreatureNameHotfixes.contains(id)
+            && sDB2Manager.GetCreatureNameHotfixPreviewAccount(*record) == GetAccountId())
+        {
+            offer.Hotfixes.insert(record->ID);
+            _offeredCreaturePreviewNameHotfixes.insert(id);
+        }
+    }
+
+    while (!_pendingCreatureSpawnNameHotfixes.empty() && offer.Hotfixes.size() < MaxCreatureNamesInOffer)
+    {
+        int32 const id = *_pendingCreatureSpawnNameHotfixes.begin();
+        _pendingCreatureSpawnNameHotfixes.erase(_pendingCreatureSpawnNameHotfixes.begin());
+        DB2Manager::HotfixRecord const* record = sDB2Manager.GetCreatureSpawnNameHotfix(id);
+        if (record && !_deliveredCreatureNameHotfixes.contains(id) && !sDB2Manager.GetCreatureNameHotfixPreviewAccount(*record))
+            offer.Hotfixes.insert(record->ID);
+    }
+
+    if (!offer.Hotfixes.empty())
+    {
+        SendPacket(offer.Write());
+        _nextCreatureNameHotfixOffer = now + CreatureNameOfferInterval;
+        TC_LOG_TRACE("network.hotfix", "Offered {} creature name hotfixes to {}.", offer.Hotfixes.size(), GetPlayerInfo());
+    }
+    return !_pendingCreatureSpawnNameHotfixes.empty();
 }
 
 void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotfixQuery)
 {
+    _lastHotfixRequest = GameTime::GetGameTime();
     DB2Manager::HotfixContainer const& hotfixes = sDB2Manager.GetHotfixData();
     WorldPackets::Hotfix::HotfixConnect hotfixQueryResponse;
     hotfixQueryResponse.Hotfixes.reserve(hotfixQuery.Hotfixes.size());
@@ -97,6 +165,9 @@ void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotf
             for (DB2Manager::HotfixRecord const& hotfixRecord : hotfixRecords->Records)
             {
                 if (!(hotfixRecord.AvailableLocalesMask & (1 << GetSessionDbcLocale())))
+                    continue;
+                uint32 const previewAccount = sDB2Manager.GetCreatureNameHotfixPreviewAccount(hotfixRecord);
+                if (previewAccount && (previewAccount != GetAccountId() || !_offeredCreaturePreviewNameHotfixes.contains(hotfixRecord.RecordID)))
                     continue;
 
                 WorldPackets::Hotfix::HotfixConnect::HotfixData& hotfixData = hotfixQueryResponse.Hotfixes.emplace_back();
@@ -135,5 +206,17 @@ void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotf
         }
     }
 
+    bool const realmConnected = m_Socket[CONNECTION_TYPE_REALM] && m_Socket[CONNECTION_TYPE_REALM]->IsOpen();
     SendPacket(hotfixQueryResponse.Write());
+    if (!realmConnected)
+        return;
+
+    Clock::time_point const ready = Clock::now() + CreatureNameDeliveryGrace;
+    for (WorldPackets::Hotfix::HotfixConnect::HotfixData const& hotfix : hotfixQueryResponse.Hotfixes)
+        if (hotfix.Size && hotfix.Record.HotfixStatus == DB2Manager::HotfixRecord::Status::Valid
+            && sDB2Manager.IsCreatureSpawnNameHotfix(hotfix.Record))
+        {
+            _deliveredCreatureNameHotfixes.try_emplace(hotfix.Record.RecordID, ready);
+            _pendingCreatureSpawnNameHotfixes.erase(hotfix.Record.RecordID);
+        }
 }

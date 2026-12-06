@@ -76,23 +76,25 @@ If the addon reports a timeout, record the exact client build from the login scr
 
 ## Save an individual creature name
 
-WoWEditor 0.2.4 lets you name an individual creature as you place it. The newly saved spawn uses the same creature entry and template behavior. Each spawn can have its own name, while the catalog continues to show the template name.
+WoWEditor lets you name an individual creature as you place it. The newly saved spawn uses the same creature entry and template behavior. Each spawn can have its own name, while the catalog continues to show the template name. Version 0.2.5 also shows the name in the private placement preview.
 
 ### Install naming support
 
 1. From your WoWEditor source worktree on `woweditor`, run `git pull --ff-only origin woweditor`. Rebuild the current `worldserver` with `BUILD_WOW_EDITOR=ON`, using your existing build directory and configuration. [Build instructions](#download-and-build-the-module)
-2. Stop the WoWEditor realm's worldserver. Confirm the database name in that realm's `WorldDatabaseInfo`. In your database client, select that world database, open `2026_12_06_03_world_woweditor_spawn_names.sql`, and execute the file. Deploy the rebuilt worldserver and start the realm with `WoWEditor.Enable = 1`. [Spawn names migration](../sql/custom/world/2026_12_06_03_world_woweditor_spawn_names.sql)
+2. Stop the WoWEditor realm's worldserver and confirm the database name in that realm's `WorldDatabaseInfo`. Version 0.2.5 reuses the name table from 0.2.4. If this is the realm's first naming installation, select that world database in your database client and execute `2026_12_06_03_world_woweditor_spawn_names.sql` there. Deploy the rebuilt worldserver and start the realm with `WoWEditor.Enable = 1`. [Spawn names migration](../sql/custom/world/2026_12_06_03_world_woweditor_spawn_names.sql)
 3. Exit WoW Forever. Replace the entire installed `_forever_/Interface/AddOns/WoWEditor/` folder with `src/modules/WoWEditor/addon/WoWEditor` from the updated worktree. Relaunch and sign in with a GM account. [Addon installation](#install-and-test-the-addon)
 
 ### Name and place a creature
 
 1. Select a creature in the catalog and click its name in the parchment heading. Enter a name such as **Briar Glen Keeper** and press **Enter** to commit the draft. Use 1–48 ASCII characters from letters, spaces, apostrophes, and hyphens. Include at least one letter and keep spaces away from either end.
-2. Choose **Preview NPC**, position the creature, then click **Save** to create the named spawn. Record the returned spawn ID. After a successful Save, WoWEditor keeps the name in the draft for another placement of that creature. **Cancel** discards unsaved edits and returns to the last confirmed draft.
-3. To use the original template name for your next placement, click the heading, clear the name, and press **Enter**, or choose **Reset to Default**. A name change applies to the new placement on Save. A previously saved spawn retains its own name.
+2. Choose **Preview NPC** and check the name above the private preview. While the preview is active, edit the heading again and press **Enter** to update its name. To restore the template name, clear the heading and press **Enter**, or choose **Reset to Default**.
+3. Position the creature and click **Save**. Record the returned spawn ID. After a successful Save, WoWEditor keeps the name in the draft for another placement of that creature. **Cancel** discards unsaved edits and returns to the last confirmed draft. A previously saved spawn retains its own name.
 
 The migration adds an optional world-database table for name hotfix records. The server uses native `SpellOverrideName` hotfixes and the creature's native unit update. The name record and unit update travel on separate connections. If an observer sees the template name on first sight, check again after retargeting, returning to visibility range, and reconnecting. Deleting a spawn clears its name binding. Its record ID remains reserved because a client may still have the old name in its cache. [Spawn names migration](../sql/custom/world/2026_12_06_03_world_woweditor_spawn_names.sql)
 
-The addon checks `GET_NAME_CAPABILITIES` for `SPAWN_NAME`. A named `SPAWN_SAVE` carries the escaped name as the optional final field after the stat, respawn, corpse, and melee fields. Earlier `SPAWN_SAVE` forms continue to work. [WoWEditor protocol](../src/modules/WoWEditor/WoWEditorProtocol.cpp) · [Existing placement fields](WoWEditor-Spawn-Stats.md#persistence-and-protocol)
+Preview names stay in server memory and are offered only to the placing player's session. The server waits until it sends the requested native hotfix reply before assigning the name to the preview. A named Save persists that same name record. Check the name displayed in game to see when the client applies it. Live saves now offer only newly queued name records, with offers batched per session. The realm's existing AntiDOS rules still apply. [Preview handling](../src/modules/WoWEditor/WoWEditorPlacement.cpp) · [Native hotfix delivery](../src/server/game/Handlers/HotfixHandler.cpp)
+
+The addon checks `GET_NAME_CAPABILITIES` for `SPAWN_NAME`. With version 0.2.5, `PREVIEW_START|entry|display` accepts an optional third argument for the escaped name, and `PREVIEW_NAME|token|name` changes the active preview using the same name rules. A `-` restores the template name. A named `SPAWN_SAVE` carries the escaped name as the optional final field after the stat, respawn, corpse, and melee fields. The 0.2.4 addon can still save names with the updated server. Install the 0.2.5 addon to see and edit names during Preview NPC. [WoWEditor protocol](../src/modules/WoWEditor/WoWEditorProtocol.cpp) · [Existing placement fields](WoWEditor-Spawn-Stats.md#persistence-and-protocol)
 
 ### Verify a saved name in game
 
@@ -101,6 +103,33 @@ The addon checks `GET_NAME_CAPABILITIES` for `SPAWN_NAME`. A named `SPAWN_SAVE` 
 3. When a second client is available, keep an ordinary player with WoWEditor disabled online while the GM saves another new name. Check all three displays when the observer first sees the creature, then after retargeting and a full reconnect. The simultaneous two-client check is pending.
 
 In the earlier native name probe, the user reported seeing the custom name on the nameplate, target frame, and mouseover tooltip after relogging with WoWEditor disabled. That result covers the probe. The permanent save, respawn, grid reload, and worldserver restart checks above remain to be run on the live realm.
+
+### Compare named saves and investigate a disconnect
+
+On 0.2.4, the user reported a normal disconnect on named Save for Hogger and Patchwerk, and successful named saves for Jarl and Croaky. The source metadata shows different creatures sharing rank or AI across both outcomes. The disconnect cause is still unverified.
+
+| Creature | Entry | Rank | AI or script in source data | Reported 0.2.4 named Save |
+| --- | --- | --- | --- | --- |
+| Hogger | 448 | 1 (Elite) | SmartAI | Disconnected |
+| Croaky | 248278 | 1 (Elite) | SmartAI | Saved |
+| “Swamp Eye” Jarl | 4792 | 0 (Normal) | SmartAI | Saved |
+| Patchwerk | 16028 | 3 | `classic_boss_patchwerk` | Disconnected |
+
+The repository data gives each template a valid model. Record the selected entry and appearance in the live realm because local data can differ. [Forever baseline templates](../sql/custom/world/2026_09_27_00_world_forever_baseline_01.sql) · [Croaky's template](../sql/custom/world/2026_11_05_99_world_forever_restore_forever_quest_data.sql#L25399)
+
+The manual probe let the GM apply a name to an already-visible creature after the record was sent. On 0.2.4, Save offered the full hotfix list and waited 750 ms from server registration before creating the creature in the world. That timer did not check for a matching hotfix reply. Version 0.2.5 prepares the name during preview and reuses it on Save. If a named preview is visible and Save still disconnects, the placing session already received the name, which narrows the investigation to what happened during permanent creature creation or afterward.
+
+1. Update the server and addon to 0.2.5, then reconnect. Pick the same outdoor location for all four entries. For each entry, keep the appearance, position, and other settings fixed while trying **Preview NPC → Save** first with the template name and then with a fresh custom name. Record the exact entry, appearance, time, and whether the result is a saved ID, an editor error, or a disconnect.
+2. On the named trial, check the preview's displayed name before Save. Try editing it once with the preview active, then save it and check the permanent spawn's nameplate, target frame, and mouseover tooltip. If an earlier attempt left a creature behind, identify its spawn ID before the next trial. Use **Delete Spawn** on that exact creature only if you want to remove it.
+3. To capture the server's name delivery, put the following in the WoWEditor realm's `worldserver.conf.d/woweditor.conf` and restart. Record the test timestamp and collect the matching lines from `WoWEditorHotfix.log`, the worldserver log, and the Forever client's `Logs` and `Errors` folders. Look in the worldserver log for an `AntiDOS` line mentioning `CMSG_HOTFIX_REQUEST` or `sent malformed packet`.
+
+   ```ini
+   Appender.WoWEditorHotfix=2,1,1,WoWEditorHotfix.log,w
+   Logger.network.hotfix=1,WoWEditorHotfix
+   Logger.scripts.woweditor=2,Server
+   ```
+
+Match the `creature name hotfixes`, `Queued hotfix blob push`, and `World creation for named spawn` traces to the trial timestamp. The traces show server activity. The name observed in game shows whether the client applied the record. The four-template comparison and disconnect checks on 0.2.5 are pending.
 
 ## Test the native creature name override
 

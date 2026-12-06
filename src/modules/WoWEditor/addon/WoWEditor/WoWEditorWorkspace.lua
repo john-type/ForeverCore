@@ -19,9 +19,10 @@ local nextSearchAt = 0
 local catalog, catalogInFlight, catalogTimer, pendingAction
 local generalInFlight, generalContextChanged
 local placementTimer, nextPlacementAt = nil, 0
-local PumpCatalog, PumpPlacement
+local PumpCatalog, PumpPlacement, PumpPreviewName
 local selected, detail, preview, deleteStage
 local previewStartUnconfirmed = false
+local previewStartName
 local displays, nextDisplay, displayIndex = {}, 0, 0
 
 local errors = {
@@ -59,6 +60,7 @@ local errors = {
     INVALID_NAME = "Enter a name with 1 to 48 letters, spaces, apostrophes or hyphens. Include at least one letter and keep both ends free of spaces.",
     INVALID_RESPAWN_TIME = "Enter a positive respawn time within the allowed range.",
     INVALID_TEMPLATE = "That NPC template is unavailable for placement.",
+    NAME_HOTFIX_TIMEOUT = "Timed out waiting for the client to request the preview name. The name remains in your draft.",
     NAME_ID_EXHAUSTED = "The realm has no space for another custom creature name.",
     NAME_UNAVAILABLE = "Custom creature names are unavailable on this realm.",
     NO_SAFE_POSITION = "No suitable position was found. Try from another spot.",
@@ -299,7 +301,7 @@ local function SameOffsets(left, right)
 end
 
 local function CanAdjustPlacement()
-    return (not busy or busy == "PREVIEW_SET") and preview and not preview.stale and not preview.saveUnconfirmed
+    return (not busy or busy == "PREVIEW_SET" or busy == "PREVIEW_NAME") and preview and not preview.stale and not preview.saveUnconfirmed
         and not preview.cancelUnconfirmed and not deleteStage and Supported("PREVIEW_SET")
 end
 
@@ -499,6 +501,7 @@ local function Request(operation, args, progress, onSuccess, onFailure)
             end
             UpdateControls()
             PumpPlacement()
+            PumpPreviewName()
             PumpCatalog()
         end) then
             busy = false
@@ -943,7 +946,13 @@ local function StartPreview()
         return
     end
     local entry = selected
-    Request("PREVIEW_START", { entry, displays[displayIndex] or 0 }, "Placing a preview in front of you...", function(value)
+    local args = { entry, displays[displayIndex] or 0 }
+    if Supported("PREVIEW_NAME") then
+        if not previewStartUnconfirmed then previewStartName = view.inspector:SaveName() end
+        if previewStartName then args[3] = EncodeQuery(previewStartName) end
+    end
+    local startedName = previewStartName or "-"
+    Request("PREVIEW_START", args, "Placing a preview in front of you...", function(value)
         local token, revision, position = ReadPreview(value, entry)
         if not token then
             return
@@ -953,8 +962,9 @@ local function StartPreview()
         preview = {
             token = token, revision = revision, entry = entry, desired = acknowledged and origin or nil,
             confirmed = acknowledged and origin or nil, adjustmentBlocked = not acknowledged,
+            position = position, requestedName = startedName,
         }
-        previewStartUnconfirmed = false
+        previewStartUnconfirmed, previewStartName = false, nil
         if not Supported("PREVIEW_SET") then
             Notice("Update the worldserver to use placement sliders.")
         elseif not acknowledged then
@@ -997,9 +1007,26 @@ PumpPlacement = function()
             return
         end
         -- The acknowledged world height can change with the terrain. Elevation here is ground clearance.
-        current.revision, current.confirmed = revision, offsets
+        current.revision, current.confirmed, current.position = revision, offsets, position
         current.adjustment, current.adjustmentBlocked = nil, nil
         Notice(position)
+        return true
+    end)
+end
+
+PumpPreviewName = function()
+    local current = preview
+    if busy or not Supported("PREVIEW_NAME") or not current or current.stale or current.saveUnconfirmed or current.cancelUnconfirmed
+        or current.adjustment or not SameOffsets(current.desired, current.confirmed) or view.placementControls:IsEditing() then
+        return
+    end
+
+    local name = view.inspector:SaveName() or "-"
+    if name == current.requestedName then return end
+    current.requestedName = name
+    Request("PREVIEW_NAME", { current.token, EncodeQuery(name) }, "Updating the preview name...", function(value)
+        if value ~= "NAME_READY" or current ~= preview then return end
+        Notice(current.position)
         return true
     end)
 end
@@ -1017,6 +1044,7 @@ local function SetPlacementOffsets(offsets)
     end
     UpdateControls()
     PumpPlacement()
+    PumpPreviewName()
 end
 
 local function SetPlacementValue(index, value)
@@ -1028,9 +1056,10 @@ local function SetPlacementValue(index, value)
     SetPlacementOffsets(offsets)
 end
 
-local function PlacementInteraction()
+local function UpdateInteraction()
     UpdateControls()
     PumpPlacement()
+    PumpPreviewName()
 end
 
 local function ResetPlacement()
@@ -1453,10 +1482,10 @@ local function CreateWorkspace()
     PanelTemplates_SetNumTabs(properties, #sections)
     PanelTemplates_SetTab(properties, 1)
 
-    view.inspector = editor.CreateCreatureInspector(generalPanel, RequestGeneral, UpdateControls, Notice, {
+    view.inspector = editor.CreateCreatureInspector(generalPanel, RequestGeneral, UpdateInteraction, Notice, {
         parent = right, label = view.name, width = headerTextWidth, render = SetCreatureName,
     })
-    view.placementControls = editor.CreatePlacementControls(positionPanel, SetPlacementValue, PlacementInteraction, ResetPlacement, Notice)
+    view.placementControls = editor.CreatePlacementControls(positionPanel, SetPlacementValue, UpdateInteraction, ResetPlacement, Notice)
 
     local toolbar = CreateFrame("Frame", "WoWEditorCreatureActions", right)
     toolbar:SetPoint("BOTTOMLEFT", 17, 13)
@@ -1573,7 +1602,12 @@ function editor.CheckCapabilities()
                     editor.ShowForbidden(nameVersion, editor.IsConnectionShown())
                     return
                 end
-                if nameResult == "OK" and nameValue == "SPAWN_NAME" then discovered.SPAWN_NAME = true end
+                if nameResult == "OK" and nameValue == "SPAWN_NAME" then
+                    discovered.SPAWN_NAME = true
+                    local nameMajor, nameMinor, namePatch = nameVersion:match("^(%d+)%.(%d+)%.(%d+)$")
+                    nameMajor, nameMinor, namePatch = tonumber(nameMajor), tonumber(nameMinor), tonumber(namePatch)
+                    discovered.PREVIEW_NAME = nameMajor and (nameMajor > 0 or nameMinor > 2 or (nameMinor == 2 and namePatch >= 5))
+                end
                 OpenWorkspace()
             end) then
             return

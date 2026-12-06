@@ -4,6 +4,7 @@
 #include "Config.h"
 #include "Creature.h"
 #include "CryptoRandom.h"
+#include "Log.h"
 #include "Map.h"
 #include "MapManager.h"
 #include "ObjectAccessor.h"
@@ -34,6 +35,7 @@ using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
 constexpr auto PreviewLifetime = 5min;
+constexpr auto PreviewNameTimeout = 3500ms;
 constexpr auto DeleteLifetime = 30s;
 constexpr auto ReceiptLifetime = 2min;
 constexpr float PreviewDistance = 5.0f;
@@ -120,6 +122,8 @@ struct Preview
     Clock::time_point Expires;
     uint32 Revision = 1;
     std::optional<Adjustment> LastAdjustment;
+    std::optional<Persistence::PreparedName> Name;
+    Clock::time_point NameDeadline;
 };
 
 struct DeleteTarget
@@ -321,6 +325,47 @@ CatalogReply PreviewReply(Preview const& preview)
         point.GetOrientation() / RadiansPerDegree) };
 }
 
+std::string_view SetPreviewName(Player& player, Preview& preview, TempSummon& marker, std::optional<std::string> const& name)
+{
+    int32 recordId = 0;
+    if (name)
+    {
+        if (!Persistence::CanSaveName())
+            return "NAME_UNAVAILABLE";
+
+        WorldSession& owner = *player.GetSession();
+        if (!preview.Name || preview.Name->Text != *name)
+        {
+            auto prepared = Persistence::PrepareName(*name, owner);
+            if (!prepared)
+                return "NAME_ID_EXHAUSTED";
+            preview.Name = std::move(prepared);
+            preview.NameDeadline = Clock::now() + PreviewNameTimeout;
+            TC_LOG_DEBUG("scripts.woweditor", "Prepared preview name record {} for creature entry {}", preview.Name->RecordId, preview.Entry);
+        }
+        recordId = preview.Name->RecordId;
+        // The available-hotfix announcement alone does not deliver the name record.
+        if (!owner.HasDeliveredCreatureSpawnNameHotfix(recordId))
+        {
+            if (Clock::now() < preview.NameDeadline)
+                return "PENDING";
+            TC_LOG_DEBUG("scripts.woweditor", "Timed out waiting for preview name record {} for creature entry {}", recordId, preview.Entry);
+            preview.Name.reset();
+            return "NAME_HOTFIX_TIMEOUT";
+        }
+    }
+    else
+        preview.Name.reset();
+
+    auto field = marker.m_values.ModifyValue(&Unit::m_unitData).ModifyValue(&UF::UnitData::SpellOverrideNameID);
+    if (UF::SetUpdateFieldValue(field, int32{ recordId }))
+    {
+        marker.ForceUpdateFieldChange(field);
+        TC_LOG_DEBUG("scripts.woweditor", "Updated preview name record to {} for creature entry {}", recordId, preview.Entry);
+    }
+    return {};
+}
+
 TempSummon* CreateMarker(Player& player, Position const& pos, CreatureTemplate const& appearance, CreatureModel const& model)
 {
     CreatureTemplate const* marker = sObjectMgr->GetCreatureTemplate(VISUAL_WAYPOINT);
@@ -379,10 +424,15 @@ TempSummon* CreateMarker(Player& player, Position const& pos, CreatureTemplate c
 
 CatalogReply Start(Player& player, Session& session, std::string_view arguments)
 {
-    auto const fields = Split<2>(arguments);
+    std::size_t const first = arguments.find('|');
+    std::size_t const nameSeparator = first == std::string_view::npos ? first : arguments.find('|', first + 1);
+    auto const fields = Split<2>(arguments.substr(0, nameSeparator));
     uint32 entry, display;
     if (!fields || !ReadNumber((*fields)[0], entry) || !entry || !ReadNumber((*fields)[1], display))
         return Error("BAD_REQUEST");
+    auto const name = nameSeparator == std::string_view::npos ? std::nullopt : ParseCreatureName(arguments.substr(nameSeparator + 1));
+    if (nameSeparator != std::string_view::npos && !name)
+        return Error("INVALID_NAME");
 
     CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
     if (!creature || entry == VISUAL_WAYPOINT || creature->VehicleId || (creature->flags_extra & CREATURE_FLAG_EXTRA_TRIGGER))
@@ -395,26 +445,65 @@ CatalogReply Start(Player& player, Session& session, std::string_view arguments)
     if (model == creature->Models.end())
         return Error("INVALID_DISPLAY");
 
-    if (session.ActivePreview)
+    if (!session.ActivePreview)
     {
-        Preview const& existing = *session.ActivePreview;
-        if (existing.Entry == entry && existing.RequestedDisplay == display)
-            return PreviewReply(existing);
-        return Error("PREVIEW_ACTIVE");
+        Position const front = player.GetFirstCollisionPosition(PreviewDistance, 0.0f);
+        auto const location = WithFloor(player, front);
+        if (!location || player.GetExactDist2d(location->Point) < 1.0f)
+            return Error("NO_SAFE_POSITION");
+
+        TempSummon* marker = CreateMarker(player, location->Point, *creature, *model);
+        if (!marker)
+            return Error("PREVIEW_FAILED");
+
+        session.ActivePreview = Preview{ MakeToken(), marker->GetGUID(), Context(player), entry,
+            model->CreatureDisplayID, display, *location, *location, Clock::now() + PreviewLifetime, 1, {}, {}, {} };
     }
 
-    Position const front = player.GetFirstCollisionPosition(PreviewDistance, 0.0f);
-    auto const location = WithFloor(player, front);
-    if (!location || player.GetExactDist2d(location->Point) < 1.0f)
-        return Error("NO_SAFE_POSITION");
+    Preview& preview = *session.ActivePreview;
+    if (preview.Entry != entry || preview.RequestedDisplay != display)
+        return Error("PREVIEW_ACTIVE");
+    if (name)
+    {
+        TempSummon* marker = FindPreview(preview, player.GetGUID());
+        if (!marker)
+        {
+            session.ActivePreview.reset();
+            return Error("PREVIEW_LOST");
+        }
+        if (std::string_view const error = SetPreviewName(player, preview, *marker, name); !error.empty())
+        {
+            if (error != "PENDING")
+                DestroyPreview(session, player.GetGUID());
+            return Error(error);
+        }
+    }
+    return PreviewReply(preview);
+}
 
-    TempSummon* marker = CreateMarker(player, location->Point, *creature, *model);
+CatalogReply RenamePreview(Player& player, Session& session, std::string_view arguments)
+{
+    auto const fields = Split<2>(arguments);
+    if (!fields)
+        return Error("BAD_REQUEST");
+    if (!session.ActivePreview || session.ActivePreview->Token != (*fields)[0])
+        return Error("STALE_PREVIEW");
+
+    std::string_view const encoded = (*fields)[1];
+    auto const name = encoded == "-" ? std::nullopt : ParseCreatureName(encoded);
+    if (encoded != "-" && !name)
+        return Error("INVALID_NAME");
+    Preview& preview = *session.ActivePreview;
+    TempSummon* marker = FindPreview(preview, player.GetGUID());
     if (!marker)
-        return Error("PREVIEW_FAILED");
+    {
+        session.ActivePreview.reset();
+        return Error("PREVIEW_LOST");
+    }
 
-    session.ActivePreview = Preview{ MakeToken(), marker->GetGUID(), Context(player), entry,
-        model->CreatureDisplayID, display, *location, *location, Clock::now() + PreviewLifetime, 1, {} };
-    return PreviewReply(*session.ActivePreview);
+    if (std::string_view const error = SetPreviewName(player, preview, *marker, name); !error.empty())
+        return Error(error);
+    return { true, "NAME_READY" };
 }
 
 std::optional<Direction> ReadDirection(std::string_view value)
@@ -710,7 +799,7 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
         return Error("BUSY");
     if (!session.ActivePreview || session.ActivePreview->Token != token)
         return Error("STALE_PREVIEW");
-    Preview const& preview = *session.ActivePreview;
+    Preview& preview = *session.ActivePreview;
     if (preview.Revision != revision)
         return Error("STALE_REVISION");
     if (preview.LastAdjustment && !preview.LastAdjustment->Reply)
@@ -725,9 +814,6 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
         return Error("CORPSE_UNAVAILABLE");
     if (options->Overrides.HasMeleeOverrides() && !Persistence::CanSaveCombat())
         return Error("COMBAT_UNAVAILABLE");
-    if (options->Name && !Persistence::CanSaveName())
-        return Error("NAME_UNAVAILABLE");
-
     uint32 const entry = preview.Entry;
     uint32 const display = preview.RequestedDisplay;
     Position const position = preview.Current.Point;
@@ -741,8 +827,10 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
         if (!stats.Error.empty())
             return Error(stats.Error);
     }
+    if (std::string_view const error = SetPreviewName(player, preview, *marker, options->Name); !error.empty())
+        return Error(error);
     Persistence::Save(entry, display, *player.GetMap(), position, options->Overrides, options->RespawnSeconds, options->CorpseDecaySeconds,
-        options->Name, BeginMutation(player, session, MutationKind::Save, std::string(token), revision, *options));
+        preview.Name, BeginMutation(player, session, MutationKind::Save, std::string(token), revision, *options));
     return FindReceipt(session, MutationKind::Save, token, revision)->Reply.value_or(Error("PENDING"));
 }
 
@@ -893,6 +981,8 @@ CatalogReply Handle(Player& player, std::string_view operation, std::string_view
         return Error("BUSY");
     if (operation == "PREVIEW_START")
         return Start(player, session, arguments);
+    if (operation == "PREVIEW_NAME")
+        return RenamePreview(player, session, arguments);
     if (operation == "PREVIEW_ADJUST")
         return Adjust(player, session, arguments);
     if (operation == "PREVIEW_SET")

@@ -9,7 +9,7 @@ namespace WoWEditor
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.2.4";
+constexpr std::string_view ModuleVersion = "0.2.5";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
 constexpr std::array<std::string_view, 11> CatalogOperations =
@@ -17,9 +17,10 @@ constexpr std::array<std::string_view, 11> CatalogOperations =
     "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS", "NPC_INSPECT", "SPAWN_INSPECT",
     "NPC_RESPAWN", "SPAWN_RESPAWN", "NPC_CORPSE", "NPC_COMBAT_DEFAULTS"
 };
-constexpr std::array<std::string_view, 8> PlacementOperations =
+constexpr std::array<std::string_view, 9> PlacementOperations =
 {
-    "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_SET", "PREVIEW_CANCEL", "SPAWN_SAVE", "DELETE_STAGE", "DELETE_CONFIRM", "NPC_STATS"
+    "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_SET", "PREVIEW_CANCEL", "PREVIEW_NAME", "SPAWN_SAVE",
+    "DELETE_STAGE", "DELETE_CONFIRM", "NPC_STATS"
 };
 
 bool IsRequestId(std::string_view id)
@@ -236,11 +237,21 @@ std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments
     }
     if (hasName && suffix != "-")
     {
-        options.Name = UnescapeField(suffix);
-        if (!options.Name || !CreatureSpawnName::IsValid(*options.Name))
+        options.Name = ParseCreatureName(suffix);
+        if (!options.Name)
             return std::nullopt;
     }
     return options;
+}
+
+std::optional<std::string> ParseCreatureName(std::string_view encoded)
+{
+    if (encoded.size() > CreatureSpawnName::MaxLength * 3)
+        return std::nullopt;
+    auto name = UnescapeField(encoded);
+    if (!name || !CreatureSpawnName::IsValid(*name))
+        return std::nullopt;
+    return name;
 }
 
 std::string FormatReply(Request const& request, Reply const& reply)

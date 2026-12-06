@@ -2065,7 +2065,7 @@ std::optional<DB2Manager::HotfixId> DB2Manager::RegisterRuntimeHotfixBlob(uint32
     return InsertNewHotfix(tableHash, static_cast<uint32>(recordId), localeMask);
 }
 
-bool DB2Manager::RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId, std::string_view name, uint32 localeMask)
+bool DB2Manager::RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId, std::string_view name, uint32 localeMask, uint32 previewAccount)
 {
     if (recordId < CreatureSpawnName::FirstRecordId || recordId > CreatureSpawnName::LastRecordId || !uniqueId
         || !CreatureSpawnName::IsValid(name) || !localeMask || (localeMask & ~AllHotfixLocales) || _stores.contains(CreatureSpawnName::TableHash))
@@ -2077,7 +2077,7 @@ bool DB2Manager::RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId
     auto const existing = _creatureNameHotfixes.find(recordId);
     if (existing != _creatureNameHotfixes.end())
     {
-        if (existing->second == CreatureNameHotfixState::Other)
+        if (existing->second.State == CreatureNameHotfixState::Other || (previewAccount && existing->second.PreviewAccount != previewAccount))
             return false;
 
         HotfixRecord const& record = _hotfixData.at(pushId).Records.front();
@@ -2095,7 +2095,7 @@ bool DB2Manager::RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId
     record.HotfixStatus = HotfixRecord::Status::Valid;
     record.AvailableLocalesMask = localeMask;
     StoreHotfixBlob(key, content, localeMask);
-    _creatureNameHotfixes.emplace(recordId, CreatureNameHotfixState::Spawn);
+    _creatureNameHotfixes.emplace(recordId, CreatureNameHotfix{ CreatureNameHotfixState::Spawn, previewAccount });
     InsertHotfixRecord(record);
     return true;
 }
@@ -2103,22 +2103,64 @@ bool DB2Manager::RegisterCreatureSpawnNameHotfix(int32 recordId, uint32 uniqueId
 void DB2Manager::NotifyCreatureSpawnNameHotfix(int32 recordId)
 {
     auto const existing = _creatureNameHotfixes.find(recordId);
-    if (existing == _creatureNameHotfixes.end() || existing->second != CreatureNameHotfixState::Spawn)
+    if (existing == _creatureNameHotfixes.end() || existing->second.State != CreatureNameHotfixState::Spawn)
         return;
 
-    _pendingCreatureNameLocales |= _hotfixData.at(CreatureNamePushBase + recordId).AvailableLocalesMask;
-    existing->second = CreatureNameHotfixState::Offered;
+    existing->second = { CreatureNameHotfixState::Offered, 0 };
+    uint32 const locales = _hotfixData.at(CreatureNamePushBase + recordId).AvailableLocalesMask;
+    for (auto const& [accountId, session] : sWorld->GetAllSessions())
+    {
+        if (!session->HasSentAvailableHotfixes() || !(locales & (1u << session->GetSessionDbcLocale()))
+            || session->_deliveredCreatureNameHotfixes.contains(recordId))
+            continue;
+
+        session->_pendingCreatureSpawnNameHotfixes.insert(recordId);
+        _creatureNameHotfixOffersPending = true;
+    }
+}
+
+void DB2Manager::NotifyCreaturePreviewNameHotfix(int32 recordId, WorldSession& session)
+{
+    HotfixRecord const* record = GetCreatureSpawnNameHotfix(recordId);
+    uint32 const accountId = session.GetAccountId();
+    if (!record || !accountId || GetCreatureNameHotfixPreviewAccount(*record) != accountId
+        || !(record->AvailableLocalesMask & (1u << session.GetSessionDbcLocale())) || !session.HasSentAvailableHotfixes()
+        || session._offeredCreaturePreviewNameHotfixes.contains(recordId))
+        return;
+
+    session._pendingCreaturePreviewNameHotfix = recordId;
+    _creatureNameHotfixOffersPending = true;
 }
 
 void DB2Manager::FlushCreatureSpawnNameHotfixNotifications()
 {
-    uint32 const locales = std::exchange(_pendingCreatureNameLocales, 0u);
-    if (!locales)
+    if (!std::exchange(_creatureNameHotfixOffersPending, false))
         return;
 
     for (auto const& [accountId, session] : sWorld->GetAllSessions())
-        if (session->HasSentAvailableHotfixes() && (locales & (1u << session->GetSessionDbcLocale())))
-            session->SendAvailableHotfixes();
+        if (session->FlushCreatureNameHotfixOffers())
+            _creatureNameHotfixOffersPending = true;
+}
+
+DB2Manager::HotfixRecord const* DB2Manager::GetCreatureSpawnNameHotfix(int32 recordId) const
+{
+    auto const entry = _creatureNameHotfixes.find(recordId);
+    if (entry == _creatureNameHotfixes.end() || entry->second.State == CreatureNameHotfixState::Other)
+        return nullptr;
+    return &_hotfixData.at(CreatureNamePushBase + recordId).Records.front();
+}
+
+bool DB2Manager::IsCreatureSpawnNameHotfix(HotfixRecord const& record) const
+{
+    if (record.TableHash != CreatureSpawnName::TableHash)
+        return false;
+    HotfixRecord const* registered = GetCreatureSpawnNameHotfix(record.RecordID);
+    return registered && registered->ID == record.ID;
+}
+
+uint32 DB2Manager::GetCreatureNameHotfixPreviewAccount(HotfixRecord const& record) const
+{
+    return IsCreatureSpawnNameHotfix(record) ? _creatureNameHotfixes.at(record.RecordID).PreviewAccount : 0;
 }
 
 uint32 DB2Manager::GetEmptyAnimStateID() const
@@ -2152,7 +2194,7 @@ DB2Manager::HotfixId DB2Manager::InsertNewHotfix(uint32 tableHash, uint32 record
 DB2Manager::HotfixId DB2Manager::InsertHotfixRecord(HotfixRecord const& hotfixRecord)
 {
     if (hotfixRecord.TableHash == CreatureSpawnName::TableHash)
-        _creatureNameHotfixes.try_emplace(hotfixRecord.RecordID, CreatureNameHotfixState::Other);
+        _creatureNameHotfixes.try_emplace(hotfixRecord.RecordID, CreatureNameHotfix{ CreatureNameHotfixState::Other });
     HotfixPush& push = _hotfixData[hotfixRecord.ID.PushID];
     push.Records.push_back(hotfixRecord);
     push.AvailableLocalesMask |= hotfixRecord.AvailableLocalesMask;
