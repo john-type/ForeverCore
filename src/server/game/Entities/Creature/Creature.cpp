@@ -1118,6 +1118,20 @@ void Creature::Motion_Initialize()
     GetMotionMaster()->Initialize();
 }
 
+uint32 Creature::GetDefaultCorpseDelay(CreatureClassifications classification)
+{
+    switch (classification)
+    {
+        case CreatureClassifications::Elite:     return sWorld->getIntConfig(CONFIG_CORPSE_DECAY_ELITE);
+        case CreatureClassifications::RareElite: return sWorld->getIntConfig(CONFIG_CORPSE_DECAY_RAREELITE);
+        case CreatureClassifications::Obsolete: return sWorld->getIntConfig(CONFIG_CORPSE_DECAY_OBSOLETE);
+        case CreatureClassifications::Rare:     return sWorld->getIntConfig(CONFIG_CORPSE_DECAY_RARE);
+        case CreatureClassifications::Trivial:  return sWorld->getIntConfig(CONFIG_CORPSE_DECAY_TRIVIAL);
+        case CreatureClassifications::MinusMob: return sWorld->getIntConfig(CONFIG_CORPSE_DECAY_MINUSMOB);
+        default:                                  return sWorld->getIntConfig(CONFIG_CORPSE_DECAY_NORMAL);
+    }
+}
+
 bool Creature::Create(ObjectGuid::LowType guidlow, Map* map, uint32 entry, Position const& pos, CreatureData const* data /*= nullptr*/, uint32 vehId /*= 0*/, bool dynamic)
 {
     ASSERT(map);
@@ -1171,30 +1185,7 @@ bool Creature::Create(ObjectGuid::LowType guidlow, Map* map, uint32 entry, Posit
     if (cinfo->flags_extra & CREATURE_FLAG_EXTRA_DUNGEON_BOSS && map->IsDungeon())
         m_respawnDelay = 0; // special value, prevents respawn for dungeon bosses unless overridden
 
-    switch (GetCreatureClassification())
-    {
-        case CreatureClassifications::Elite:
-            m_corpseDelay = sWorld->getIntConfig(CONFIG_CORPSE_DECAY_ELITE);
-            break;
-        case CreatureClassifications::RareElite:
-            m_corpseDelay = sWorld->getIntConfig(CONFIG_CORPSE_DECAY_RAREELITE);
-            break;
-        case CreatureClassifications::Obsolete:
-            m_corpseDelay = sWorld->getIntConfig(CONFIG_CORPSE_DECAY_OBSOLETE);
-            break;
-        case CreatureClassifications::Rare:
-            m_corpseDelay = sWorld->getIntConfig(CONFIG_CORPSE_DECAY_RARE);
-            break;
-        case CreatureClassifications::Trivial:
-            m_corpseDelay = sWorld->getIntConfig(CONFIG_CORPSE_DECAY_TRIVIAL);
-            break;
-        case CreatureClassifications::MinusMob:
-            m_corpseDelay = sWorld->getIntConfig(CONFIG_CORPSE_DECAY_MINUSMOB);
-            break;
-        default:
-            m_corpseDelay = sWorld->getIntConfig(CONFIG_CORPSE_DECAY_NORMAL);
-            break;
-    }
+    m_corpseDelay = data && data->CorpseDecaySeconds ? *data->CorpseDecaySeconds : GetDefaultCorpseDelay(GetCreatureClassification());
 
     LoadCreaturesAddon();
     LoadCreaturesSparringHealth(true);
@@ -1528,7 +1519,7 @@ void Creature::SaveToDB(uint32 mapid, std::vector<Difficulty> const& spawnDiffic
     PrepareSpawnData(data, mapid, spawnDifficulties, displayId);
 
     WorldDatabaseTransaction trans = WorldDatabase.BeginTransaction();
-    if (data.StatOverrides.HasAny())
+    if (data.StatOverrides.HasAny() || data.CorpseDecaySeconds)
         trans->RequireAtomicExecution();
     WorldDatabasePreparedStatement* stmt = WorldDatabase.GetPreparedStatement(WORLD_DEL_CREATURE);
     stmt->setUInt64(0, m_spawnId);
@@ -3272,7 +3263,17 @@ void Creature::AllLootRemovedFromCorpse()
     if (isFullySkinned)
         m_corpseRemoveTime = now;
     else
-        m_corpseRemoveTime = now + uint32(m_corpseDelay * decayRate);
+    {
+        float const adjustedDelay = m_corpseDelay * decayRate;
+        if (m_creatureData && m_creatureData->CorpseDecaySeconds)
+        {
+            // Keep the looted duration within its integer representation even at an extreme realm rate.
+            double const boundedDelay = std::min(std::max(0.0, double(adjustedDelay)), double(std::numeric_limits<uint32>::max()));
+            m_corpseRemoveTime = now + uint32(boundedDelay);
+        }
+        else
+            m_corpseRemoveTime = now + uint32(adjustedDelay);
+    }
 
     m_respawnTime = std::max<time_t>(m_corpseRemoveTime + GetClassicRespawnDelay(), m_respawnTime);
 }

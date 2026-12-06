@@ -186,9 +186,9 @@ end
 local protocolBridge = assert(arg[2], "Pass the compiled protocol bridge as the second argument.")
 local capture = protocolBridge .. ".reply"
 for _, scenario in ipairs({
-    { "enabled", "gm", "Available (0.2.1)", "Authorized" },
-    { "enabled", "player", "Available (0.2.1)", "Forbidden" },
-    { "disabled", "gm", "Disabled (0.2.1)", "Unknown" },
+    { "enabled", "gm", "Available (0.2.2)", "Authorized" },
+    { "enabled", "player", "Available (0.2.2)", "Forbidden" },
+    { "disabled", "gm", "Disabled (0.2.2)", "Unknown" },
 }) do
     Click()
     local command = table.concat({

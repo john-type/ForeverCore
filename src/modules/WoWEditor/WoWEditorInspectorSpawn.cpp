@@ -171,6 +171,21 @@ void AddOverrideRows(Rows& rows, Creature const& creature, CreatureData const& d
 }
 }
 
+CatalogReply ReadCorpseDecay(std::string_view arguments, bool editable)
+{
+    if (arguments.empty())
+        return { false, "BAD_REQUEST" };
+    std::uint32_t entry;
+    auto const [end, error] = std::from_chars(arguments.data(), arguments.data() + arguments.size(), entry);
+    if (error != std::errc{} || end != arguments.data() + arguments.size() || !entry)
+        return { false, "BAD_REQUEST" };
+    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+    if (!creature)
+        return { false, "NOT_FOUND" };
+
+    return { true, Trinity::StringFormat("{}|{}|{}", entry, Creature::GetDefaultCorpseDelay(creature->Classification), editable ? 1 : 0) };
+}
+
 void ReadRespawn(WorldSession& session, std::string_view operation, std::string_view arguments, std::function<void(CatalogReply)> callback)
 {
     if (arguments.empty())

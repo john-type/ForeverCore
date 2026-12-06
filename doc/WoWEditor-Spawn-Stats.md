@@ -27,7 +27,7 @@ WHERE guid IN (YOUR_ONE_SECOND_SPAWN_ID, YOUR_FIVE_SECOND_SPAWN_ID);
 
 ### Diagnose unexpected values on a running realm
 
-In **Connection → Test Connection**, expect server module **Available (0.2.1)** and **Authorized** for this lookup. The first line of `.server info` identifies the running worldserver build. `/run print(C_AddOns.GetAddOnMetadata("WoWEditor", "Version"))` identifies the loaded addon. The addon package at `7f49269` still reports `0.2.0`. The version-label update reports `0.2.1`. The requests below distinguish those Lua files from the earlier preset-based addon even before replacing the addon folder.
+In **Connection → Test Connection**, expect server module **0.2.1** or newer and **Authorized** for this lookup. The first line of `.server info` identifies the running worldserver build. `/run print(C_AddOns.GetAddOnMetadata("WoWEditor", "Version"))` identifies the loaded addon. The addon package at `7f49269` still reports `0.2.0`. The requests below distinguish those Lua files from the earlier preset-based addon even before replacing the addon folder.
 
 Run these two lines separately in game chat. They print the authorized addon's requests and replies for this session. Run `/reload` when finished.
 
@@ -53,6 +53,35 @@ For a new spawn, choose **Seconds**, enter `5`, and press **Enter**. `SPAWN_SAVE
 
 For a longer comparison, use a second spawn of the same template and level with a configured delay that stays above corpse decay after the realm modifier. With the distributed low-level 50% modifier and 300-second normal corpse decay, **12 Minutes** gives a 6-minute scheduled delay. Stay on the same loaded outdoor grid and record death, corpse disappearance, and reappearance. Avoid using `.npc set spawntime` during this check because it changes the evidence you are comparing.
 
+## Corpse Decay Time
+
+**Corpse Decay Time** sits below **Respawn Time** in General. The inherited value comes from the running realm's `Corpse.Decay.*` setting for the selected creature's classification. Enter a whole number in **Seconds**, **Minutes**, **Hours**, or **Days**, then use **Preview NPC** and **Save** as usual. The editor accepts explicit values from 1 through 16,777,216 seconds. A short duration gives players less time to loot. Fully looted and skinned corpses still follow ForeverCore's normal rules, including `Rate.Corpse.Decay.Looted` where applicable.
+
+The row's **Reset** and **Reset to Default** clear the explicit corpse override from the current placement settings. A spawn saved with the inherited value follows the realm's rules. **Cancel** discards current edits. Each Save applies to the new spawn ID, and **Delete Spawn** clears that spawn's override row.
+
+### Install corpse decay editing
+
+1. Pull `woweditor` in the editor worktree with `git pull --ff-only origin woweditor`. Stop worldserver and back up the world database.
+2. If the `woweditor_creature_stat_override` table is missing, run the [base spawn override migration](../sql/custom/world/2026_12_06_00_world_woweditor_spawn_stat_overrides.sql) first. Then run the [corpse decay migration](../sql/custom/world/2026_12_06_01_world_woweditor_corpse_decay.sql) in the same world database. The new nullable `corpseDecaySeconds` column leaves older spawns on their natural rule.
+3. Rebuild worldserver with `BUILD_WOW_EDITOR=ON`. Deploy the rebuilt executable and start the realm. Replace the installed `WoWEditor` addon folder and reload the client. The connection window reports addon and module **0.2.2**. The newer server can still show the inherited delay before the migration, with editing disabled. [Build and addon install instructions](WoWEditor.md#download-and-build-the-module)
+
+### Live corpse decay check
+
+1. Place two new copies of the same ordinary outdoor creature at a level where your realm's Classic respawn modifier is 100%. Set one to **10 Seconds** respawn and **5 Seconds** corpse decay. Set the other to **5 Seconds** respawn and **10 Seconds** corpse decay. Record the two spawn IDs.
+2. Kill each on a loaded grid and leave the corpse unlooted. For the first, the corpse should expire while the respawn countdown is still running. For the second, the timer should become due while the corpse remains. The actual return also depends on the map's respawn check interval. Observe a separate looted kill to check that normal looting remains available.
+3. Use **Reset** on Corpse Decay and save a third copy. Its override should be `NULL` or its override row should be absent. Check that cancelling a preview adds no row. Check both custom spawns again after a respawn, grid unload and worldserver restart. Delete one test spawn and check that its override row is gone while the others remain.
+
+```sql
+SELECT c.guid, c.id, c.spawntimesecs, o.corpseDecaySeconds
+FROM creature AS c
+LEFT JOIN woweditor_creature_stat_override AS o ON o.guid = c.guid
+WHERE c.guid IN (YOUR_FIRST_SPAWN_ID, YOUR_SECOND_SPAWN_ID, YOUR_INHERITED_SPAWN_ID);
+
+SELECT guid, corpseDecaySeconds
+FROM woweditor_creature_stat_override
+WHERE guid = YOUR_DELETED_SPAWN_ID;
+```
+
 ## Install the update
 
 1. Update your `woweditor` checkout. Stop the worldserver and back up the world database.
@@ -72,6 +101,8 @@ For a longer comparison, use a second spawn of the same template and level with 
 The addon detects `NPC_STATS` through `GET_EDITOR_CAPABILITIES`. `NPC_STATS|entry|level|health|mana|armor` previews the result of a draft. The four override positions use a whole number or `-` to inherit. The reply identifies the entry and gives a minimum and maximum for each stat, with `-|-` for an unavailable value. `SPAWN_SAVE|token|positionRevision` accepts the same four optional suffix fields. The server validates them again against the preview's template before writing. Older addons can continue submitting the original save request.
 
 The `RSP` capability allows a configured respawn duration in seconds after the four stat fields, for example `SPAWN_SAVE|token|positionRevision|-|-|-|-|5`. The server applies the delay before preparing the spawn insert and verifies it against the saved row. Retrying an unconfirmed save uses the same duration, position revision, and stat fields. Module version 0.2.1 adds `NPC_RESPAWN|entry` for the indexed catalog summary and `SPAWN_RESPAWN|spawnId` for exact saved-spawn readback. These queries use the existing creature table.
+
+Module version 0.2.2 adds `NPC_CORPSE|entry`. Its reply provides the inherited duration and indicates whether the realm can save overrides. An optional final field in `SPAWN_SAVE` carries the corpse delay, for example `SPAWN_SAVE|token|positionRevision|-|-|-|-|10|5`. Use `-` in the respawn position if only the corpse duration is explicit. The save transaction verifies the exact override or inherited `NULL` before publishing the spawn. Older save requests continue to use inherited corpse decay.
 
 ## In-game acceptance checks
 

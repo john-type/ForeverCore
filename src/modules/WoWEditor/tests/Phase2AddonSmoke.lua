@@ -1,7 +1,9 @@
 local addonDir = assert(arg[1], "Pass the WoWEditor addon directory.")
 local addonFiles = {}
+local addonVersion
 local toc = assert(io.open(addonDir .. "/WoWEditor.toc", "r"))
 for line in toc:lines() do
+    addonVersion = addonVersion or line:match("^## Version:%s*(%S+)")
     local name = line:match("^%s*([^#]+%.lua)%s*$")
     if name then
         addonFiles[#addonFiles + 1] = name
@@ -9,6 +11,7 @@ for line in toc:lines() do
 end
 toc:close()
 assert(#addonFiles > 1, "Test the complete Phase 2 addon from its TOC.")
+assert(addonVersion, "The installed addon should identify its version.")
 
 local frames, regions, timers, messages
 local clock, mouseX, mouseY
@@ -293,7 +296,7 @@ local function ResetClient()
     C_AddOns = {
         GetAddOnMetadata = function(addonName, field)
             assert(addonName == "WoWEditor" and field == "Version")
-            return "0.2.0"
+            return addonVersion
         end,
     }
     C_Texture = { GetAtlasExists = function() return modelSupported end }
@@ -534,6 +537,7 @@ end
 LoadAddon(true)
 Reply(LastRequest("HELLO"), "ERR", "FORBIDDEN")
 assert(#messages == 1 and HasText("Forbidden"), "A regular account must stay on diagnostics.")
+assert(HasText("Addon " .. addonVersion), "Connection diagnostics must reflect the installed addon's TOC version.")
 assert(not HasText("Delete Spawn"))
 assert(not FindWidget("Button", function(frame) return frame:GetName() == "WoWEditorInspectorGeneral" end))
 Click(Button("Test Connection"))
@@ -1688,10 +1692,10 @@ do
     assert(health:GetText() == "210 – 280" and armor:GetText() == "180 – 220", "Returning to a previous template must use defaults after changing selection.")
 end
 
-local function RespawnControls()
-    local amount = NamedWidget("EditBox", "WoWEditorRespawnAmount")
-    local units = NamedWidget("DropdownButton", "WoWEditorRespawnUnit")
-    assert(units.template == "WowStyle1DropdownTemplate", "Respawn units should use the native dropdown.")
+local function DurationControls(name)
+    local amount = NamedWidget("EditBox", "WoWEditor" .. name .. "Amount")
+    local units = NamedWidget("DropdownButton", "WoWEditor" .. name .. "Unit")
+    assert(units.template == "WowStyle1DropdownTemplate", "Duration units should use the native dropdown.")
 
     local function UnitOption(name)
         local options, description = {}, {}
@@ -1701,7 +1705,7 @@ local function RespawnControls()
             return option
         end
         units.menuInitializer(units, description)
-        return assert(options[name], "Missing respawn unit " .. name)
+        return assert(options[name], "Missing duration unit " .. name)
     end
 
     local function SelectUnit(name)
@@ -1713,7 +1717,7 @@ local function RespawnControls()
     local function CheckDuration(expectedAmount, expectedUnit)
         local option = UnitOption(expectedUnit)
         assert(amount:GetText() == expectedAmount and option.isSelected(option.value),
-            "The displayed respawn amount and unit must describe the selected draft.")
+            "The displayed amount and unit must describe the selected duration.")
     end
 
     return amount, units, SelectUnit, CheckDuration
@@ -1730,7 +1734,7 @@ do
     local defaults = "101|12|14|210|280|0|15|180|220"
     Reply(LastRequest("NPC_STATS|101|-|-|-|-"), "OK", defaults)
 
-    local amount, units, SelectUnit, CheckDuration = RespawnControls()
+    local amount, units, SelectUnit, CheckDuration = DurationControls("Respawn")
     local level = NamedWidget("EditBox", "WoWEditorStatLevel")
 
     local function Start(token)
@@ -1878,10 +1882,12 @@ do
     end
 
     local uniform = Select(101, "Raven")
-    local amount, _, SelectUnit, CheckDuration = RespawnControls()
+    local amount, _, SelectUnit, CheckDuration = DurationControls("Respawn")
     assert(amount:GetText() == "—" and HasText("Reading respawn"), "No default should be displayed while waiting for server data.")
     ReplyNew(uniform, "OK", "101|UNIFORM|125")
     CheckDuration("125", "Seconds")
+    assert(not FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorCorpseDecayAmount" end),
+        "The 0.2.1 Respawn capability must not expose unsupported Corpse Decay edits.")
     assert(not HasText("Varies by spawn") and not HasText("New spawn default"))
     local beforeTarget = #messages
     TargetCreature("Creature-0-1-0-1-101-0000000010")
@@ -1977,6 +1983,131 @@ do
 end
 
 do
+    local function ReplyCorpse(request, status, value)
+        Reply(request, status, value, "0.2.2")
+    end
+
+    local function OpenCorpseFixture(respawnStatus, respawnValue)
+        LoadAddon(true)
+        ReplyCorpse(LastRequest("HELLO"), "OK", "HELLO")
+        ReplyCorpse(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", "RSP," .. sliderCapabilities)
+        ReplyCorpse(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
+        Click(Row("Raven"))
+        ReplyCorpse(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven||1|0|14|1")
+        ReplyCorpse(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+        ReplyCorpse(LastRequest("NPC_RESPAWN|101"), respawnStatus, respawnValue)
+        return LastRequest("NPC_CORPSE|101")
+    end
+
+    local function Start(token)
+        Click(Button("Preview NPC"))
+        ReplyCorpse(LastRequest("PREVIEW_START|101|0"), "OK", token .. "|1|101|77|103.25|200.01|12.75|45.0")
+    end
+
+    local function ConfirmSave(save, spawnID, seconds)
+        ReplyCorpse(save, "OK", spawnID)
+        ReplyCorpse(LastRequest("SPAWN_RESPAWN|" .. spawnID), "OK", spawnID .. "|101|" .. seconds)
+        assert(HasText("Saved spawn " .. spawnID))
+    end
+
+    local corpseRead = OpenCorpseFixture("OK", "101|UNIFORM|120")
+    local respawn, _, SelectRespawnUnit, CheckRespawn = DurationControls("Respawn")
+    local corpse, corpseUnits, SelectCorpseUnit, CheckCorpse = DurationControls("CorpseDecay")
+    assert(corpse.template == respawn.template and HasText("Corpse Decay Time"))
+    assert(HasText("Reading corpse delay") and not corpse:IsEnabled() and not corpseUnits:IsEnabled())
+    ReplyCorpse(corpseRead, "OK", "101|60|1")
+    CheckRespawn("2", "Minutes")
+    CheckCorpse("1", "Minutes")
+    assert(HasText("Inherited") and corpse:IsEnabled() and corpseUnits:IsEnabled())
+
+    local beforeDraft = #messages
+    SelectRespawnUnit("Seconds")
+    SelectCorpseUnit("Seconds")
+    EnterExact(respawn, "10")
+    EnterExact(corpse, "5")
+    assert(#messages == beforeDraft and HasText("Custom"), "Both duration edits must stay local until Save.")
+    Start("fast_corpse")
+    Click(Button("Save"))
+    ConfirmSave(LastRequest("SPAWN_SAVE|fast_corpse|1|-|-|-|-|10|5"), "800", 10)
+    CheckRespawn("10", "Seconds")
+    CheckCorpse("5", "Seconds")
+
+    Start("slow_corpse")
+    EnterExact(respawn, "5")
+    corpse:SetFocus()
+    corpse:TypeText("10")
+    assert(not Button("Save"):IsEnabled(), "An uncommitted corpse duration must gate Save.")
+    corpse:ClearFocus()
+    EnterExact(corpse, "0")
+    EnterExact(corpse, "16777217")
+    CheckCorpse("10", "Seconds")
+    Click(Button("Save"))
+    local slowSave = LastRequest("SPAWN_SAVE|slow_corpse|1|-|-|-|-|5|10")
+    local beforeRetry = #messages
+    Advance(5.1)
+    assert(#messages == beforeRetry and not corpse:IsEnabled() and not corpseUnits:IsEnabled(),
+        "A timed-out Save must still freeze the submitted corpse duration.")
+    Click(Button("Save"))
+    local slowRetry = ExpectNewRequest(beforeRetry, slowSave.command)
+    assert(slowRetry.id ~= slowSave.id)
+    ConfirmSave(slowRetry, "801", 5)
+    CheckRespawn("5", "Seconds")
+    CheckCorpse("10", "Seconds")
+
+    Start("cancel_corpse")
+    EnterExact(corpse, "11")
+    EnterExact(respawn, "6")
+    Click(Button("Cancel"))
+    ReplyCorpse(LastRequest("PREVIEW_CANCEL|cancel_corpse"), "OK", "CANCELED")
+    CheckRespawn("5", "Seconds")
+    CheckCorpse("10", "Seconds")
+
+    Click(NamedWidget("Button", "WoWEditorCorpseDecayReset"))
+    CheckCorpse("1", "Minutes")
+    assert(HasText("Inherited"))
+    Start("reset_corpse")
+    Click(Button("Save"))
+    ConfirmSave(LastRequest("SPAWN_SAVE|reset_corpse|1|-|-|-|-|5"), "802", 5)
+
+    EnterExact(corpse, "1")
+    Start("explicit_equal")
+    Click(Button("Save"))
+    local beforeUnsupported = #messages
+    ReplyCorpse(LastRequest("SPAWN_SAVE|explicit_equal|1|-|-|-|-|5|60"), "ERR", "CORPSE_UNAVAILABLE")
+    assert(#messages == beforeUnsupported and HasText("not accepting Corpse Decay Time overrides") and Button("Cancel"):IsEnabled(),
+        "A missing migration must leave the preview available and skip saved-spawn readback.")
+    Click(Button("Cancel"))
+    ReplyCorpse(LastRequest("PREVIEW_CANCEL|explicit_equal"), "OK", "CANCELED")
+    CheckCorpse("1", "Minutes")
+    assert(HasText("Inherited"))
+
+    TargetCreature("Creature-0-1-0-1-101-0000000010")
+    Click(Button("Delete Spawn"))
+    ReplyCorpse(LastRequest("DELETE_STAGE"), "OK", "delete_slow|801|101|0|103.25|200.01|12.75|Raven")
+    Click(Button("Confirm Delete"))
+    ReplyCorpse(LastRequest("DELETE_CONFIRM|delete_slow"), "OK", "801")
+    assert(HasText("Deleted spawn 801"))
+
+    ReplyCorpse(OpenCorpseFixture("ERR", "RESPAWN_UNAVAILABLE"), "OK", "101|60|1")
+    corpse, _, SelectCorpseUnit, CheckCorpse = DurationControls("CorpseDecay")
+    SelectCorpseUnit("Seconds")
+    EnterExact(corpse, "5")
+    Start("corpse_only")
+    Click(Button("Save"))
+    ConfirmSave(LastRequest("SPAWN_SAVE|corpse_only|1|-|-|-|-|-|5"), "804", 300)
+    CheckCorpse("5", "Seconds")
+
+    ReplyCorpse(OpenCorpseFixture("OK", "101|UNIFORM|5"), "OK", "101|0|0")
+    corpse, corpseUnits, _, CheckCorpse = DurationControls("CorpseDecay")
+    CheckCorpse("0", "Seconds")
+    assert(HasText("Inherited") and not corpse:IsEnabled() and not corpseUnits:IsEnabled(),
+        "An older schema must show the natural corpse duration without enabling overrides.")
+    Start("read_only_corpse")
+    Click(Button("Save"))
+    ConfirmSave(LastRequest("SPAWN_SAVE|read_only_corpse|1|-|-|-|-|5"), "805", 5)
+end
+
+do
     LoadAddon(true)
     UIParent:SetSize(1600, 900)
     Reply(LastRequest("HELLO"), "OK", "HELLO")
@@ -2068,4 +2199,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, catalog, model and layout, General stats and respawn time, Position, placement, save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, catalog, model and layout, General stats and durations, Position, placement, save and staged deletion in the mocked client")

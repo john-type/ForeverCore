@@ -8,13 +8,13 @@ namespace WoWEditor
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.2.1";
+constexpr std::string_view ModuleVersion = "0.2.2";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
-constexpr std::array<std::string_view, 9> CatalogOperations =
+constexpr std::array<std::string_view, 10> CatalogOperations =
 {
     "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS", "NPC_INSPECT", "SPAWN_INSPECT",
-    "NPC_RESPAWN", "SPAWN_RESPAWN"
+    "NPC_RESPAWN", "SPAWN_RESPAWN", "NPC_CORPSE"
 };
 constexpr std::array<std::string_view, 8> PlacementOperations =
 {
@@ -201,17 +201,36 @@ std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments
     if (!overrides)
         return std::nullopt;
 
-    SpawnSaveOptions options{ *overrides, std::nullopt };
+    SpawnSaveOptions options{ *overrides, std::nullopt, std::nullopt };
     if (respawnSeparator != std::string_view::npos)
     {
-        std::string_view const field = arguments.substr(respawnSeparator + 1);
-        if (field.empty())
-            return std::nullopt;
-        std::uint32_t seconds;
-        auto const [end, error] = std::from_chars(field.data(), field.data() + field.size(), seconds);
-        if (error != std::errc{} || end != field.data() + field.size())
-            return std::nullopt;
-        options.RespawnSeconds = seconds;
+        auto parseSeconds = [](std::string_view field) -> std::optional<std::uint32_t>
+        {
+            if (field.empty())
+                return std::nullopt;
+            std::uint32_t seconds;
+            auto const [end, error] = std::from_chars(field.data(), field.data() + field.size(), seconds);
+            if (error != std::errc{} || end != field.data() + field.size())
+                return std::nullopt;
+            return seconds;
+        };
+
+        std::string_view const timings = arguments.substr(respawnSeparator + 1);
+        std::size_t const corpseSeparator = timings.find('|');
+        std::string_view const respawn = timings.substr(0, corpseSeparator);
+        // A dash can preserve the native respawn delay when a corpse override follows it.
+        if (respawn != "-" || corpseSeparator == std::string_view::npos)
+        {
+            options.RespawnSeconds = parseSeconds(respawn);
+            if (!options.RespawnSeconds)
+                return std::nullopt;
+        }
+        if (corpseSeparator != std::string_view::npos)
+        {
+            options.CorpseDecaySeconds = parseSeconds(timings.substr(corpseSeparator + 1));
+            if (!options.CorpseDecaySeconds)
+                return std::nullopt;
+        }
     }
     return options;
 }

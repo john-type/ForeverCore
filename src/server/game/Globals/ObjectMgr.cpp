@@ -758,12 +758,17 @@ void ObjectMgr::LoadCreatureSpawnStatOverrides()
         "(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
         "AND table_name = 'woweditor_creature_stat_override' AND column_name IN ('guid', 'level', 'maxHealth', 'maxMana', 'armor')) = 5 "
         "AND (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() "
-        "AND table_name IN ('creature', 'woweditor_creature_stat_override') AND engine = 'InnoDB') = 2");
+        "AND table_name IN ('creature', 'woweditor_creature_stat_override') AND engine = 'InnoDB') = 2 AS hasStatOverrides, "
+        "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() "
+        "AND table_name = 'woweditor_creature_stat_override' AND column_name = 'corpseDecaySeconds') AS hasCorpseDecay");
     _hasCreatureSpawnStatOverridesTable = schema && schema->Fetch()[0].GetUInt64() != 0;
+    _hasCreatureSpawnCorpseDecayColumn = _hasCreatureSpawnStatOverridesTable && schema->Fetch()[1].GetUInt64() != 0;
     if (!_hasCreatureSpawnStatOverridesTable)
         return;
 
-    QueryResult rows = WorldDatabase.Query("SELECT guid, `level`, maxHealth, maxMana, armor FROM woweditor_creature_stat_override");
+    QueryResult rows = _hasCreatureSpawnCorpseDecayColumn
+        ? WorldDatabase.Query("SELECT guid, `level`, maxHealth, maxMana, armor, corpseDecaySeconds FROM woweditor_creature_stat_override")
+        : WorldDatabase.Query("SELECT guid, `level`, maxHealth, maxMana, armor, NULL AS corpseDecaySeconds FROM woweditor_creature_stat_override");
     if (!rows)
         return;
 
@@ -787,6 +792,14 @@ void ObjectMgr::LoadCreatureSpawnStatOverrides()
             spawn->second.StatOverrides = overrides;
         else
             TC_LOG_ERROR("sql.sql", "Ignoring invalid stat overrides for creature spawn {}", spawnId);
+
+        if (auto const corpseDecaySeconds = value(fields[5]))
+        {
+            if (CreatureSpawnStatOverrides::IsValidCorpseDecaySeconds(*corpseDecaySeconds))
+                spawn->second.CorpseDecaySeconds = corpseDecaySeconds;
+            else
+                TC_LOG_ERROR("sql.sql", "Ignoring invalid corpse decay duration for creature spawn {}", spawnId);
+        }
     } while (rows->NextRow());
 }
 

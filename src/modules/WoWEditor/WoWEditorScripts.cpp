@@ -137,6 +137,9 @@ private:
             next = now + (search ? std::chrono::milliseconds(200) : std::chrono::milliseconds(60));
         }
 
+        if (request.Operation == "NPC_CORPSE")
+            return WoWEditor::Inspector::ReadCorpseDecay(request.Arguments, WoWEditor::Persistence::CanSaveCorpseDecay() &&
+                session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP));
         if (request.Operation == "NPC_INSPECT" || request.Operation == "SPAWN_INSPECT")
             return WoWEditor::Inspector::Handle(player, request.Operation, request.Arguments);
         if (route == WoWEditor::Route::Catalog)

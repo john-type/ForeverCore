@@ -687,6 +687,8 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
         return Error("BAD_REQUEST");
     if (options->RespawnSeconds && !IsValidRespawnSeconds(*options->RespawnSeconds))
         return Error("INVALID_RESPAWN_TIME");
+    if (options->CorpseDecaySeconds && !CreatureSpawnStatOverrides::IsValidCorpseDecaySeconds(*options->CorpseDecaySeconds))
+        return Error("INVALID_CORPSE_DECAY");
     std::string_view const token = (*fields)[0];
     if (Receipt const* receipt = FindReceipt(session, MutationKind::Save, token, revision))
     {
@@ -694,6 +696,8 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
             return Error("SAVE_STATS_CHANGED");
         if (receipt->SaveOptions.RespawnSeconds != options->RespawnSeconds)
             return Error("SAVE_RESPAWN_CHANGED");
+        if (receipt->SaveOptions.CorpseDecaySeconds != options->CorpseDecaySeconds)
+            return Error("SAVE_CORPSE_CHANGED");
         return receipt->Reply.value_or(Error("PENDING"));
     }
     if (!CanPreview(player))
@@ -715,6 +719,8 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
         return Error("PREVIEW_LOST");
     if (!IsValidLocation(player, preview.Current.Point))
         return Error("NO_SAFE_POSITION");
+    if (options->CorpseDecaySeconds && !Persistence::CanSaveCorpseDecay())
+        return Error("CORPSE_UNAVAILABLE");
 
     uint32 const entry = preview.Entry;
     uint32 const display = preview.RequestedDisplay;
@@ -727,7 +733,7 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
         if (!stats.Error.empty())
             return Error(stats.Error);
     }
-    Persistence::Save(entry, display, *player.GetMap(), position, options->Overrides, options->RespawnSeconds,
+    Persistence::Save(entry, display, *player.GetMap(), position, options->Overrides, options->RespawnSeconds, options->CorpseDecaySeconds,
         BeginMutation(player, session, MutationKind::Save, std::string(token), revision, *options));
     return FindReceipt(session, MutationKind::Save, token, revision)->Reply.value_or(Error("PENDING"));
 }

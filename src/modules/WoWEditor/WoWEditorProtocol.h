@@ -48,6 +48,7 @@ struct SpawnSaveOptions
 {
     Stats::Overrides Overrides;
     std::optional<std::uint32_t> RespawnSeconds;
+    std::optional<std::uint32_t> CorpseDecaySeconds;
 };
 
 // Returned views refer to the caller's payload or to fixed protocol strings.

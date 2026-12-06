@@ -9,6 +9,13 @@ struct CreatureSpawnStatOverrides
     static constexpr std::uint32_t MaxLevel = 255;
     // Base unit modifiers are floats. Every integer through 2^24 is exactly representable.
     static constexpr std::uint32_t MaxValue = 1u << 24;
+    // The looted corpse duration uses a floating-point realm multiplier.
+    static constexpr std::uint32_t MaxCorpseDecaySeconds = 1u << 24;
+
+    static constexpr bool IsValidCorpseDecaySeconds(std::uint32_t seconds)
+    {
+        return seconds > 0 && seconds <= MaxCorpseDecaySeconds;
+    }
 
     std::optional<std::uint32_t> Level;
     std::optional<std::uint32_t> Health;

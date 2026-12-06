@@ -1288,6 +1288,7 @@ class TC_GAME_API ObjectMgr
         void LoadCreatureClassicSpawnLevels();
         void LoadCreatureSpawnStatOverrides();
         bool HasCreatureSpawnStatOverridesTable() const { return _hasCreatureSpawnStatOverridesTable; }
+        bool HasCreatureSpawnCorpseDecayColumn() const { return _hasCreatureSpawnCorpseDecayColumn; }
         // Classic 1.60: vanilla (VMaNGOS) melee hit and swing time of a creature, nullptr when it has none
         struct CreatureClassicMelee
         {
@@ -1905,6 +1906,7 @@ class TC_GAME_API ObjectMgr
         std::unordered_map<uint32, std::pair<uint8, uint8>> _creatureClassicLevelStore;
         std::unordered_map<ObjectGuid::LowType, std::pair<uint8, uint8>> _creatureClassicSpawnLevelStore;
         bool _hasCreatureSpawnStatOverridesTable = false;
+        bool _hasCreatureSpawnCorpseDecayColumn = false;
         std::unordered_map<uint32, ClassicCreatureStats> _creatureClassicStatsStore;
         std::unordered_map<uint16, ClassicCreatureClassLevelStats> _creatureClassicClassLevelStatsStore;
         std::unordered_map<uint32, int8> _spellClassicSummonLevelOffsetStore;

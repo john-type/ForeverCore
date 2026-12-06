@@ -115,6 +115,7 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         Position GetRespawnPosition(float* dist = nullptr) const;
         bool IsSpawnedOnTransport() const { return m_creatureData && m_creatureData->mapId != GetMapId(); }
 
+        static uint32 GetDefaultCorpseDelay(CreatureClassifications classification);
         void SetCorpseDelay(uint32 delay, bool ignoreCorpseDecayRatio = false)
         {
             m_corpseDelay = delay;

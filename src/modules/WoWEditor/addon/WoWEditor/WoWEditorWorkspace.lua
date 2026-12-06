@@ -27,6 +27,7 @@ local displays, nextDisplay, displayIndex = {}, 0, 0
 local errors = {
     BAD_REQUEST = "The server rejected the request.",
     BUSY = "The server is still finishing an editor operation. Try again shortly.",
+    CORPSE_UNAVAILABLE = "This server is not accepting Corpse Decay Time overrides.",
     DATABASE_ERROR = "The database operation did not finish cleanly. Check the server before starting a new operation.",
     DELETE_COMBAT = "Wait for the targeted creature to leave combat and try again.",
     DELETE_CONDITION = "A world condition uses this specific spawn.",
@@ -50,6 +51,7 @@ local errors = {
     DISABLED = "The world editor is disabled on this server.",
     FORBIDDEN = "This account no longer has world editor permission.",
     INVALID_CONTEXT = "This operation is unavailable at your current location or in your current state.",
+    INVALID_CORPSE_DECAY = "Enter a positive corpse decay time within the allowed range.",
     INVALID_DISPLAY = "That display is unavailable for this template.",
     INVALID_RESPAWN_TIME = "Enter a positive respawn time within the allowed range.",
     INVALID_TEMPLATE = "That NPC template is unavailable for placement.",
@@ -64,6 +66,7 @@ local errors = {
     RESPONSE_TOO_LARGE = "The server response exceeded the addon message limit.",
     SAVE_STATS_CHANGED = "The save request has different stats from the original attempt. Check the server before trying again.",
     SAVE_RESPAWN_CHANGED = "The save request has a different respawn time from the original attempt. Check the server before trying again.",
+    SAVE_CORPSE_CHANGED = "The save request has a different corpse decay time from the original attempt. Check the server before trying again.",
     SELECT_PERSISTENT_CREATURE = "Target a permanent creature in the world first.",
     STALE_DELETE = "The delete confirmation expired or the spawn changed. Target it again.",
     STALE_PREVIEW = "The preview expired or is no longer available.",
@@ -331,7 +334,7 @@ local function UpdateControls()
     view.inspector:Update(Supported("NPC_INSPECT"), Supported("NPC_STATS"), view.activeTab == "GENERAL",
         not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
         not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed),
-        Supported("RSP"), Supported("NPC_RESPAWN"))
+        Supported("RSP"), Supported("NPC_RESPAWN"), Supported("NPC_CORPSE"))
     view.save:SetEnabled(CanSavePlacement() or false)
     view.cancel:SetEnabled((not busy and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
 end
@@ -358,7 +361,7 @@ local function HandleError(operation, value, localMessage, moduleVersion)
     elseif code == "DISABLED" or (code == "FORBIDDEN"
         and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS"
             or operation == "NPC_INSPECT" or operation == "NPC_STATS"
-            or operation == "NPC_RESPAWN" or operation == "SPAWN_RESPAWN")) then
+            or operation == "NPC_RESPAWN" or operation == "SPAWN_RESPAWN" or operation == "NPC_CORPSE")) then
         local shown = view.frame:IsShown() or editor.IsConnectionShown()
         capabilities, catalog = nil, nil
         preview, previewStartUnconfirmed = nil, false
@@ -1053,13 +1056,15 @@ local function SaveSpawn()
     local args = { preview.token, preview.revision }
     local entry = selected
     local respawn = view.inspector:SaveRespawnSeconds()
+    local corpseDecay = view.inspector:SaveCorpseDecaySeconds()
     local draftRevision = view.inspector:RespawnDraftRevision()
     local stats = view.inspector:SaveArguments()
-    if respawn and not stats then stats = { "-", "-", "-", "-" } end
+    if (respawn or corpseDecay) and not stats then stats = { "-", "-", "-", "-" } end
     for _, value in ipairs(stats or {}) do
         args[#args + 1] = value
     end
-    if respawn then args[#args + 1] = respawn end
+    if respawn or corpseDecay then args[#args + 1] = respawn or "-" end
+    if corpseDecay then args[#args + 1] = corpseDecay end
 
     local function Saved(spawnID, extra)
         preview = nil
@@ -1513,9 +1518,12 @@ function editor.CheckCapabilities()
             discovered[operation] = true
         end
         local major, minor, patch = moduleVersion:match("^(%d+)%.(%d+)%.(%d+)$")
-        if discovered.RSP and major and (tonumber(major) > 0 or tonumber(minor) > 2
-            or (tonumber(minor) == 2 and tonumber(patch) >= 1)) then
-            discovered.NPC_RESPAWN, discovered.SPAWN_RESPAWN = true, true
+        if discovered.RSP and major then
+            major, minor, patch = tonumber(major), tonumber(minor), tonumber(patch)
+            if major > 0 or minor > 2 or (minor == 2 and patch >= 1) then
+                discovered.NPC_RESPAWN, discovered.SPAWN_RESPAWN = true, true
+                discovered.NPC_CORPSE = major > 0 or minor > 2 or patch >= 2
+            end
         end
         if not ((discovered.NPC_CATALOG_SCROLL or discovered.NPC_CATALOG or discovered.NPC_SEARCH)
             and discovered.NPC_DETAIL and discovered.NPC_DISPLAYS) then

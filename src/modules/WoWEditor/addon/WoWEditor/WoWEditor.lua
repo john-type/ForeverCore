@@ -320,7 +320,7 @@ if editor then
         local request = activeRequest
         if request and (request.operation == "NPC_SEARCH" or request.operation == "NPC_CATALOG"
             or request.operation == "NPC_CATALOG_SCROLL" or request.operation == "NPC_INSPECT"
-            or request.operation == "NPC_STATS" or request.operation == "NPC_RESPAWN") then
+            or request.operation == "NPC_STATS" or request.operation == "NPC_RESPAWN" or request.operation == "NPC_CORPSE") then
             FinishRequest(request, "LOCAL", "CANCELED")
         end
     end

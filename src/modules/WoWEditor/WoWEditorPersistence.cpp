@@ -29,15 +29,15 @@ QueryCallback ReadWorldSpawn(uint64 spawnId)
     return WorldDatabase.AsyncQuery(statement);
 }
 
-QueryCallback ReadWorldSpawnWithStats(uint64 spawnId)
+QueryCallback ReadWorldSpawnWithStats(uint64 spawnId, bool readCorpseDecay)
 {
     // Read both rows in one snapshot. CAST preserves the stored FLOAT precision in text protocol results.
     std::string const query = Trinity::StringFormat(
         "SELECT c.guid, c.id, c.map, c.modelid, CAST(c.position_x AS DOUBLE) AS position_x, CAST(c.position_y AS DOUBLE) AS position_y, "
         "CAST(c.position_z AS DOUBLE) AS position_z, CAST(c.orientation AS DOUBLE) AS orientation, c.StringId, c.spawntimesecs, "
-        "o.guid AS overrideGuid, o.`level`, o.maxHealth, o.maxMana, o.armor "
+        "o.guid AS overrideGuid, o.`level`, o.maxHealth, o.maxMana, o.armor, {} AS overrideCorpseDecay "
         "FROM (SELECT CAST({} AS UNSIGNED) AS guid) requested LEFT JOIN creature c ON c.guid = requested.guid "
-        "LEFT JOIN woweditor_creature_stat_override o ON o.guid = requested.guid", spawnId);
+        "LEFT JOIN woweditor_creature_stat_override o ON o.guid = requested.guid", readCorpseDecay ? "o.corpseDecaySeconds" : "NULL", spawnId);
     return WorldDatabase.AsyncQuery(query.c_str());
 }
 
@@ -59,7 +59,7 @@ bool MatchesSavedSpawn(Field const* fields, CreatureData const& expected)
 bool MatchesSavedStats(Field const* fields, CreatureData const& expected)
 {
     Stats::Overrides const& overrides = expected.StatOverrides;
-    if (!overrides.HasAny())
+    if (!overrides.HasAny() && !expected.CorpseDecaySeconds)
         return fields[10].IsNull();
 
     auto matches = [](Field const& field, std::optional<uint32> value)
@@ -67,7 +67,8 @@ bool MatchesSavedStats(Field const* fields, CreatureData const& expected)
         return value ? !field.IsNull() && field.GetUInt32() == *value : field.IsNull();
     };
     return fields[10].GetUInt64() == expected.spawnId && matches(fields[11], overrides.Level)
-        && matches(fields[12], overrides.Health) && matches(fields[13], overrides.Mana) && matches(fields[14], overrides.Armor);
+        && matches(fields[12], overrides.Health) && matches(fields[13], overrides.Mana) && matches(fields[14], overrides.Armor)
+        && matches(fields[15], expected.CorpseDecaySeconds);
 }
 
 Status RegisterSavedSpawn(CreatureData data)
@@ -105,11 +106,11 @@ void ConfirmSavedSpawn(Field const* fields, CreatureData const& data, bool readS
     callback({ RegisterSavedSpawn(data), spawnId });
 }
 
-void AppendSpawnStats(WorldDatabaseTransaction const& transaction, CreatureData const& data)
+void AppendSpawnStats(WorldDatabaseTransaction const& transaction, CreatureData const& data, bool writeCorpseDecay)
 {
     transaction->RequireAtomicExecution();
     Stats::Overrides const& overrides = data.StatOverrides;
-    if (!overrides.HasAny())
+    if (!overrides.HasAny() && !data.CorpseDecaySeconds)
     {
         // Prevent any orphan left by manual database edits from applying to a reused GUID.
         transaction->PAppend("DELETE FROM woweditor_creature_stat_override WHERE guid = {}", data.spawnId);
@@ -117,8 +118,13 @@ void AppendSpawnStats(WorldDatabaseTransaction const& transaction, CreatureData 
     }
 
     auto sqlValue = [](std::optional<uint32> value) { return value ? std::to_string(*value) : "NULL"; };
-    transaction->PAppend("INSERT INTO woweditor_creature_stat_override (guid, `level`, maxHealth, maxMana, armor) VALUES ({}, {}, {}, {}, {})",
-        data.spawnId, sqlValue(overrides.Level), sqlValue(overrides.Health), sqlValue(overrides.Mana), sqlValue(overrides.Armor));
+    if (writeCorpseDecay)
+        transaction->PAppend("INSERT INTO woweditor_creature_stat_override (guid, `level`, maxHealth, maxMana, armor, corpseDecaySeconds) "
+            "VALUES ({}, {}, {}, {}, {}, {})", data.spawnId, sqlValue(overrides.Level), sqlValue(overrides.Health),
+            sqlValue(overrides.Mana), sqlValue(overrides.Armor), sqlValue(data.CorpseDecaySeconds));
+    else
+        transaction->PAppend("INSERT INTO woweditor_creature_stat_override (guid, `level`, maxHealth, maxMana, armor) VALUES ({}, {}, {}, {}, {})",
+            data.spawnId, sqlValue(overrides.Level), sqlValue(overrides.Health), sqlValue(overrides.Mana), sqlValue(overrides.Armor));
 }
 
 Creature const* GetSingleLiveCreature(Map const& map, uint64 spawnId)
@@ -280,6 +286,11 @@ bool CanSaveStats()
     return sObjectMgr->HasCreatureSpawnStatOverridesTable();
 }
 
+bool CanSaveCorpseDecay()
+{
+    return sObjectMgr->HasCreatureSpawnCorpseDecayColumn();
+}
+
 std::string_view GetDeleteRejection(Creature const& creature)
 {
     Map const* map = creature.FindMap();
@@ -317,7 +328,7 @@ std::string_view GetDeleteRejection(Creature const& creature)
 }
 
 void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stats::Overrides const& overrides,
-    std::optional<uint32> respawnSeconds, Callback callback)
+    std::optional<uint32> respawnSeconds, std::optional<uint32> corpseDecaySeconds, Callback callback)
 {
     if (std::string_view error = Stats::Validate(overrides); !error.empty())
     {
@@ -329,10 +340,21 @@ void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stat
         callback({ Status::Invalid, 0, "INVALID_RESPAWN_TIME" });
         return;
     }
+    if (corpseDecaySeconds && !CreatureSpawnStatOverrides::IsValidCorpseDecaySeconds(*corpseDecaySeconds))
+    {
+        callback({ Status::Invalid, 0, "INVALID_CORPSE_DECAY" });
+        return;
+    }
     bool const readStats = CanSaveStats();
+    bool const readCorpseDecay = CanSaveCorpseDecay();
     if (overrides.HasAny() && !readStats)
     {
         callback({ Status::Invalid, 0, "STATS_UNAVAILABLE" });
+        return;
+    }
+    if (corpseDecaySeconds && !readCorpseDecay)
+    {
+        callback({ Status::Invalid, 0, "CORPSE_UNAVAILABLE" });
         return;
     }
 
@@ -366,17 +388,18 @@ void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stat
         return;
     }
     data.StatOverrides = overrides;
+    data.CorpseDecaySeconds = corpseDecaySeconds;
     if (readStats)
-        AppendSpawnStats(transaction, data);
+        AppendSpawnStats(transaction, data, readCorpseDecay);
 
     // Confirm the committed row with another connection before publishing it. A
     // lost COMMIT response is ambiguous, so a transaction result alone is insufficient.
     Transactions.AddCallback(WorldDatabase.AsyncCommitTransaction(transaction)).AfterComplete(
-        [data = std::move(data), readStats, callback = std::move(callback)](bool)
+        [data = std::move(data), readStats, readCorpseDecay, callback = std::move(callback)](bool)
         {
             if (readStats)
             {
-                Queries.AddCallback(ReadWorldSpawnWithStats(data.spawnId).WithCallback(
+                Queries.AddCallback(ReadWorldSpawnWithStats(data.spawnId, readCorpseDecay).WithCallback(
                     [data, callback](QueryResult result) { ConfirmSavedSpawn(result ? result->Fetch() : nullptr, data, true, callback); }));
                 return;
             }
