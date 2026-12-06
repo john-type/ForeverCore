@@ -37,9 +37,9 @@ echo "Passed: protocol operations, responses, and message bounds"
 "$test_build/protocol-stress"
 echo "Passed: 60,000 deterministic parser inputs"
 
-# Compile the actual catalog against stand-ins for template, locale and DB2 stores.
+# Compile the actual catalog against stand-ins for model, locale, DB2 and startup logs.
 mkdir "$test_build/catalog"
-for header in CreatureData DB2Stores ObjectMgr Player Util WorldSession; do
+for header in CreatureData DB2Stores Log ObjectMgr Player Util WorldSession; do
     printf '#include "CatalogMocks.h"\n' > "$test_build/catalog/$header.h"
 done
 "$cxx" "${flags[@]}" -I "$test_build/catalog" -I "$tests_dir" "$protocol" \

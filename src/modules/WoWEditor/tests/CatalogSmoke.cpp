@@ -26,12 +26,32 @@ int main()
         templates[entry].Name = name;
         templates[entry].Models = { { display } };
     };
-    templates[8] = { "Wolf", "Guardian", 1, 2, 3, { { 0 }, { 99 }, { 22 }, { 22 }, { 11 } } };
-    sCreatureDisplayInfoStore.ValidIDs = { 0, 11, 22 };
+    constexpr uint32 invisibleFallback = 11686;
+    constexpr uint32 triggerDisplay = 44;
+    constexpr uint32 displayWithoutModelInfo = 55;
+    templates[8] = { "Wolf", "Guardian", 1, 2, 3,
+        { { 0 }, { 99 }, { invisibleFallback }, { triggerDisplay }, { displayWithoutModelInfo }, { 22 }, { 22 }, { 11 } } };
+    sCreatureDisplayInfoStore.ValidIDs = { 0, 11, 22, triggerDisplay, displayWithoutModelInfo, invisibleFallback };
+    TestObjectMgr.ModelInfos = { { 0, {} }, { 11, {} }, { 22, {} }, { 99, {} }, { triggerDisplay, { true } }, { invisibleFallback, {} } };
     TestObjectMgr.Locales[8] = { { "", "Loup % | ," }, { "", "Gardien" } };
     templates[9].Name = "Wolf without models";
     addTemplate(10, "Wolf with zero display", 0);
     addTemplate(12, "Wolf with unknown display", 99);
+    addTemplate(13, "Wolf with fallback display", invisibleFallback);
+    addTemplate(14, "Wolf with trigger display", triggerDisplay);
+    addTemplate(15, "Wolf without model data", displayWithoutModelInfo);
+    addTemplate(16, "Wolf with invisible choices", invisibleFallback);
+    templates[16].Models.push_back({ triggerDisplay });
+    struct HiddenTemplate
+    {
+        uint32 Entry;
+        uint32 DisplayCount;
+        std::string_view DisplayReply;
+    };
+    HiddenTemplate const hiddenEntries[] = {
+        { 9, 0, "0" }, { 10, 0, "0" }, { 12, 0, "0" }, { 13, 1, "0|11686" },
+        { 14, 1, "0|44" }, { 15, 1, "0|55" }, { 16, 2, "0|11686|44" },
+    };
     std::string longName = "Bear È | , ";
     for (std::size_t i = 0; i < 50; ++i)
         longName += "日%";
@@ -46,9 +66,18 @@ int main()
     {
         templates[100].Models.push_back({ display });
         sCreatureDisplayInfoStore.ValidIDs.insert(display);
+        TestObjectMgr.ModelInfos[display] = {};
     }
 
+    auto checkCatalogLog = [](std::size_t messages, std::size_t original, std::size_t excluded, std::size_t remaining)
+    {
+        assert(TestCatalogLogs.size() == messages);
+        CatalogLog const& log = TestCatalogLogs.back();
+        assert(log.Category == "server.loading" && log.Format.find("WoWEditor creature catalog") != std::string_view::npos);
+        assert(log.Original == original && log.Excluded == excluded && log.Remaining == remaining);
+    };
     Catalog::Initialize();
+    checkCatalogLog(1, 33, 7, 26);
     auto request = [&](std::string_view op, std::string_view args)
     {
         CatalogReply response = Catalog::Handle(player, op, args);
@@ -73,16 +102,15 @@ int main()
     succeeds("NPC_SEARCH", "8|8", "0");
     succeeds("NPC_SEARCH", "0|999", "0");
     succeeds("NPC_SEARCH", "0|Unknown", "0");
-    succeeds("NPC_DETAIL", "8", "8|Loup %25 %7C %2C|Gardien|1|2|3|2");
-    succeeds("NPC_DISPLAYS", "8|0", "0|22|11");
-    std::vector<uint32> const hiddenEntries = { 9, 10, 12 };
-    for (uint32 entry : hiddenEntries)
+    succeeds("NPC_DETAIL", "8", "8|Loup %25 %7C %2C|Gardien|1|2|3|5");
+    succeeds("NPC_DISPLAYS", "8|0", "0|11686|44|55|22|11");
+    for (auto const& [entry, displayCount, displayReply] : hiddenEntries)
     {
         std::string const id = std::to_string(entry);
         succeeds("NPC_SEARCH", "0|" + id, "0");
         succeeds("NPC_CATALOG", "0|" + id, "0|0");
-        succeeds("NPC_DETAIL", id, id + "|" + templates.at(entry).Name + "||0|0|0|0");
-        succeeds("NPC_DISPLAYS", id + "|0", "0");
+        succeeds("NPC_DETAIL", id, id + "|" + templates.at(entry).Name + "||0|0|0|" + std::to_string(displayCount));
+        succeeds("NPC_DISPLAYS", id + "|0", displayReply);
     }
 
     fails("NPC_SEARCH", "0|0", "BAD_REQUEST");
@@ -98,7 +126,7 @@ int main()
     fails("NPC_DETAIL", "8|0", "BAD_REQUEST");
     fails("NPC_DETAIL", "8x", "BAD_REQUEST");
     fails("NPC_DETAIL", "-1", "BAD_REQUEST");
-    fails("NPC_DISPLAYS", "8|3", "BAD_REQUEST");
+    fails("NPC_DISPLAYS", "8|6", "BAD_REQUEST");
 
     auto collectLegacy = [&](std::string_view query, std::vector<uint32> const& expectedEntries)
     {
@@ -157,11 +185,12 @@ int main()
     addTemplate(2, "ALPHA");
     addTemplate(3, "Élan");
     addTemplate(4, "Alpha base");
-    addTemplate(71, "Alpha", 99);
+    addTemplate(71, "Alpha", invisibleFallback);
     addTemplate(135, "Alpha");
     addTemplate(140, "éLAN");
     TestObjectMgr.Locales[4].Name = { "", "Zebra" };
     Catalog::Initialize();
+    checkCatalogLog(2, 41, 9, 32);
 
     succeeds("NPC_CATALOG", "0| 0008  ", "0|1|8,Loup %25 %7C %2C");
     succeeds("NPC_CATALOG", "1|8", "0|1");
@@ -231,8 +260,8 @@ int main()
     collect("", alphabetical, 20, revision);
     collect("Bear È", bearEntries, 15, revision);
     collect("bear è", bearEntries, 5, revision);
-    for (uint32 entry : hiddenEntries)
-        succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|" + std::to_string(entry), "0|0|" + revision);
+    for (HiddenTemplate const& hidden : hiddenEntries)
+        succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|" + std::to_string(hidden.Entry), "0|0|" + revision);
     succeeds("NPC_CATALOG_SCROLL", "2|" + revision + "|alpha", "0|3|" + revision + "|4,Zebra");
     succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|wolf", "0|1|" + revision + "|8,Loup %25 %7C %2C");
     succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|8", "0|1|" + revision + "|8,Loup %25 %7C %2C");
@@ -249,10 +278,11 @@ int main()
     fails("NPC_CATALOG_SCROLL", "4294967296|0|", "BAD_REQUEST");
     fails("NPC_CATALOG_SCROLL", "0|0|unexpected|field", "BAD_REQUEST");
 
-    templates[2].Models = { { 99 } };
+    templates[2].Models = { { triggerDisplay } };
     templates[71].Models = { { 11 } };
     TestObjectMgr.Locales[4].Name[1] = "Aardvark";
     Catalog::Initialize();
+    checkCatalogLog(3, 41, 9, 32);
     fails("NPC_CATALOG_SCROLL", "0|" + revision + "|8", "CATALOG_CHANGED");
     fails("NPC_CATALOG_SCROLL", "2|" + revision + "|alpha", "CATALOG_CHANGED");
     CatalogReply const reloadedScroll = request("NPC_CATALOG_SCROLL", "0|0|alpha");
@@ -265,11 +295,13 @@ int main()
     succeeds("NPC_SEARCH", "0|2", "0");
     succeeds("NPC_CATALOG", "0|71", "0|1|71,Alpha");
     succeeds("NPC_CATALOG_SCROLL", "0|" + reloadedRevision + "|2", "0|0|" + reloadedRevision);
-    succeeds("NPC_DETAIL", "2", "2|ALPHA||0|0|0|0");
+    succeeds("NPC_DETAIL", "2", "2|ALPHA||0|0|0|1");
+    succeeds("NPC_DISPLAYS", "2|0", "0|44");
     succeeds("NPC_DISPLAYS", "71|0", "0|11");
 
     sCreatureDisplayInfoStore.ValidIDs.clear();
     Catalog::Initialize();
+    checkCatalogLog(4, 41, 41, 0);
     succeeds("NPC_SEARCH", "0|", "0");
     succeeds("NPC_CATALOG", "0|", "0|0");
     CatalogReply const emptyScroll = request("NPC_CATALOG_SCROLL", "0|0|");

@@ -19,6 +19,11 @@ struct CreatureModel
     uint32 CreatureDisplayID;
 };
 
+struct CreatureModelInfo
+{
+    bool is_trigger = false;
+};
+
 struct CreatureTemplate
 {
     std::string Name;
@@ -50,6 +55,11 @@ struct ObjectMgr
         auto it = Locales.find(entry);
         return it == Locales.end() ? nullptr : &it->second;
     }
+    CreatureModelInfo const* GetCreatureModelInfo(uint32 display) const
+    {
+        auto it = ModelInfos.find(display);
+        return it == ModelInfos.end() ? nullptr : &it->second;
+    }
     static std::string_view GetLocaleString(std::vector<std::string> const& values, LocaleConstant locale)
     {
         return locale < values.size() ? std::string_view(values[locale]) : std::string_view{};
@@ -62,6 +72,7 @@ struct ObjectMgr
 
     CreatureTemplateContainer Templates;
     std::unordered_map<uint32, CreatureLocale> Locales;
+    std::unordered_map<uint32, CreatureModelInfo> ModelInfos;
 };
 
 inline ObjectMgr TestObjectMgr;
@@ -75,6 +86,25 @@ struct DisplayInfoStore
 };
 
 inline DisplayInfoStore sCreatureDisplayInfoStore;
+
+struct CatalogLog
+{
+    std::string_view Category;
+    std::string_view Format;
+    std::size_t Original;
+    std::size_t Excluded;
+    std::size_t Remaining;
+};
+
+inline std::vector<CatalogLog> TestCatalogLogs;
+
+inline void RecordCatalogLog(std::string_view category, std::string_view format,
+    std::size_t original, std::size_t excluded, std::size_t remaining)
+{
+    TestCatalogLogs.push_back({ category, format, original, excluded, remaining });
+}
+
+#define TC_LOG_INFO(...) RecordCatalogLog(__VA_ARGS__)
 
 struct WorldSession
 {

@@ -1,6 +1,7 @@
 #include "WoWEditorCatalog.h"
 #include "CreatureData.h"
 #include "DB2Stores.h"
+#include "Log.h"
 #include "ObjectMgr.h"
 #include "Player.h"
 #include "Util.h"
@@ -44,6 +45,7 @@ constexpr std::size_t MaxQueryBytes = 48;
 constexpr std::size_t MaxSearchRows = 12;
 constexpr std::size_t MaxDisplayRows = 16;
 constexpr std::size_t MaxEntryFieldBytes = std::numeric_limits<uint32>::digits10 + 1;
+constexpr uint32 DefaultInvisibleDisplayID = 11686; // CreatureModel::DefaultInvisibleModel.
 
 std::optional<uint32> ParseNumber(std::string_view text)
 {
@@ -70,6 +72,16 @@ std::string_view LocalName(CreatureTemplate const& creature, CreatureLocale cons
 bool IsValidDisplayID(uint32 display)
 {
     return display && sCreatureDisplayInfoStore.LookupEntry(display);
+}
+
+bool IsVisibleDisplayID(uint32 display)
+{
+    if (display == DefaultInvisibleDisplayID || !IsValidDisplayID(display))
+        return false;
+
+    // Check the configured model directly. The template helpers may return fallback models.
+    CreatureModelInfo const* model = sObjectMgr->GetCreatureModelInfo(display);
+    return model && !model->is_trigger;
 }
 
 std::vector<uint32> ValidDisplays(CreatureTemplate const& creature)
@@ -360,10 +372,12 @@ void Initialize()
     SearchableEntries.clear();
     SearchableEntries.reserve(creatures.size());
     for (auto const& [entry, creature] : creatures)
-        if (entry && std::ranges::any_of(creature.Models, IsValidDisplayID, &CreatureModel::CreatureDisplayID))
+        if (entry && std::ranges::any_of(creature.Models, IsVisibleDisplayID, &CreatureModel::CreatureDisplayID))
             SearchableEntries.push_back(entry);
 
     std::ranges::sort(SearchableEntries);
+    TC_LOG_INFO("server.loading", ">> WoWEditor creature catalog: {} original, {} excluded, {} remaining.",
+        creatures.size(), creatures.size() - SearchableEntries.size(), SearchableEntries.size());
 }
 
 CatalogReply Handle(Player& player, std::string_view operation, std::string_view args)
