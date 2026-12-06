@@ -25,6 +25,34 @@ FROM creature
 WHERE guid IN (YOUR_ONE_SECOND_SPAWN_ID, YOUR_FIVE_SECOND_SPAWN_ID);
 ```
 
+### Diagnose unexpected values on a running realm
+
+In **Connection → Test Connection**, expect server module **Available (0.2.1)** and **Authorized** for this lookup. The first line of `.server info` identifies the running worldserver build. `/run print(C_AddOns.GetAddOnMetadata("WoWEditor", "Version"))` identifies the loaded addon. The addon package at `7f49269` still reports `0.2.0`. The version-label update reports `0.2.1`. The requests below distinguish those Lua files from the earlier preset-based addon even before replacing the addon folder.
+
+Run these two lines separately in game chat. They print the authorized addon's requests and replies for this session. Run `/reload` when finished.
+
+```text
+/run hooksecurefunc(C_ChatInfo,"SendAddonMessage",function(p,m) if p=="WoWEditor" then print((m:gsub("|","/"))) end end)
+/run WERespawnTrace=CreateFrame("Frame");WERespawnTrace:RegisterEvent("CHAT_MSG_ADDON");WERespawnTrace:SetScript("OnEvent",function(_,_,p,m) if p=="WoWEditor" then print((m:gsub("|","/"))) end end)
+```
+
+Search for entry **6** and select it, then search for **448** and select Hogger. Compare the `NPC_RESPAWN` requests and their correlated replies with the spawn rows in the world database named in the running server's `WorldDatabaseInfo`. The seed data gives both entries 180 seconds and gives entry **119** 120 seconds. Include an entry you saw display 5 Minutes by adding its ID below. Compare the numeric IDs since several templates can share a name. [Forever seed data](../sql/custom/world/2026_09_27_00_world_forever_baseline_01.sql#L2088)
+
+```sql
+SELECT id AS entry, COUNT(*) AS spawns,
+       MIN(spawntimesecs) AS min_seconds, MAX(spawntimesecs) AS max_seconds
+FROM creature
+WHERE id IN (6, 119, 448)
+GROUP BY id
+ORDER BY id;
+```
+
+An `UNIFORM` reply should match equal SQL bounds. A `VARIES` reply uses the server's creation default and shows **Varies by spawn**. No SQL row for a valid entry corresponds to `DEFAULT` and **New spawn default**. An older preset-based addon sends no `NPC_RESPAWN` request on selection even when its server is 0.2.1.
+
+For a new spawn, choose **Seconds**, enter `5`, and press **Enter**. `SPAWN_SAVE` should end in `/5`. The following `SPAWN_RESPAWN` should query the exact ID returned by Save and report `<spawn ID>/<entry>/5`. Compare that result with `creature.spawntimesecs` and the same live spawn's configured delay in `.npc info`. If those agree, compare the scheduled return and when the corpse disappears. The distributed configuration uses 300 seconds for both normal and elite corpse decay and a 5-second respawn check interval. The active realm can override both. [Distributed worldserver settings](../src/server/worldserver/worldserver.conf.dist)
+
+For a longer comparison, use a second spawn of the same template and level with a configured delay that stays above corpse decay after the realm modifier. With the distributed low-level 50% modifier and 300-second normal corpse decay, **12 Minutes** gives a 6-minute scheduled delay. Stay on the same loaded outdoor grid and record death, corpse disappearance, and reappearance. Avoid using `.npc set spawntime` during this check because it changes the evidence you are comparing.
+
 ## Install the update
 
 1. Update your `woweditor` checkout. Stop the worldserver and back up the world database.
