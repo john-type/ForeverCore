@@ -156,7 +156,7 @@ Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawn
     {
         constexpr std::string_view capabilities =
             "NPC_SEARCH,NPC_CATALOG,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,"
-            "SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM,NPC_INSPECT,SPAWN_INSPECT,NPC_CATALOG_SCROLL,PREVIEW_SET,NPC_STATS";
+            "SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM,NPC_INSPECT,SPAWN_INSPECT,NPC_CATALOG_SCROLL,PREVIEW_SET,RSP,NPC_STATS";
         static_assert(capabilities.size() <= PayloadBudget);
         return { true, spawnStatsAvailable ? capabilities : capabilities.substr(0, capabilities.rfind(',')) };
     }
@@ -188,6 +188,31 @@ std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments)
             arguments.remove_prefix(delimiter + 1);
     }
     return overrides;
+}
+
+std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments)
+{
+    std::size_t respawnSeparator = arguments.find('|');
+    for (unsigned field = 1; field < 4 && respawnSeparator != std::string_view::npos; ++field)
+        respawnSeparator = arguments.find('|', respawnSeparator + 1);
+
+    auto const overrides = ParseStatOverrides(arguments.substr(0, respawnSeparator));
+    if (!overrides)
+        return std::nullopt;
+
+    SpawnSaveOptions options{ *overrides, std::nullopt };
+    if (respawnSeparator != std::string_view::npos)
+    {
+        std::string_view const field = arguments.substr(respawnSeparator + 1);
+        if (field.empty())
+            return std::nullopt;
+        std::uint32_t seconds;
+        auto const [end, error] = std::from_chars(field.data(), field.data() + field.size(), seconds);
+        if (error != std::errc{} || end != field.data() + field.size())
+            return std::nullopt;
+        options.RespawnSeconds = seconds;
+    }
+    return options;
 }
 
 std::string FormatReply(Request const& request, Reply const& reply)

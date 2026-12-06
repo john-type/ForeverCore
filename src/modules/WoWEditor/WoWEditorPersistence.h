@@ -4,6 +4,7 @@
 #include "Define.h"
 #include "WoWEditorStats.h"
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -39,7 +40,8 @@ bool CanSaveStats();
 std::string_view GetDeleteRejection(Creature const& creature);
 
 // Run these on the world thread. Validation errors can complete inline.
-void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stats::Overrides const& overrides, Callback callback);
+void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stats::Overrides const& overrides,
+    std::optional<uint32> respawnSeconds, Callback callback);
 void Delete(uint64 spawnId, Callback callback);
 void Update();
 }

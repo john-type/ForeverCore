@@ -1,8 +1,16 @@
 # WoWEditor spawn statistics
 
-Edit **Level**, **Health**, **Mana**, and **Armor** in **General** before or during placement. Press Enter or leave a field to submit a whole number. A highlighted field has an explicit override. Use its reset control to restore the natural value or **Reset to Default** to clear all four. An inherited Level can be a range. Setting an exact Level recalculates the inherited stats while keeping any explicit values you entered.
+Edit **Level**, **Health**, **Mana**, and **Armor** in **General** before or during placement. Press Enter or leave a field to submit a whole number. A highlighted field has an explicit override. Use its reset control to restore the natural value or **Reset to Default** to restore the whole tab. An inherited Level can be a range. Setting an exact Level recalculates the inherited stats while keeping any explicit values you entered.
 
-Health and Mana are maximum values. Armor is the base value before temporary effects. A creature that uses a different resource keeps its native power type. For templates with area-based scaling, inherited values in General reflect your current area. They are recalculated for the saved spawn's location when it loads. The editor uses the same private, inert placement marker throughout, so the draft stats are reflected in General and take effect on the persistent creature created by **Save**. **Cancel** discards the draft. Stats apply to that spawn ID only. Other creatures using the same template keep their own values.
+Health and Mana are maximum values. Armor is the base value before temporary effects. A creature that uses a different resource keeps its native power type. For templates with area-based scaling, inherited values in General reflect your current area. They are recalculated for the saved spawn's location when it loads. The editor uses the same private, inert placement marker throughout, so the draft stats are reflected in General and take effect on the persistent creature created by **Save**. The editor keeps confirmed values for another placement while that creature remains selected. **Cancel** discards subsequent edits. Stats apply to that spawn ID only. Other creatures using the same template keep their own values.
+
+## Respawn Time
+
+**Respawn Time** defaults to **5 Minutes**. Choose **Seconds**, **Minutes**, **Hours**, or **Days** and enter a positive whole number. The server accepts up to 429,496,729 seconds so the Classic realm multiplier can safely scale the delay. Zero is reserved from editor use because the core treats it differently for ordinary spawns and dungeon bosses. The configured delay remains subject to realm settings, Classic level modifiers, dynamic respawn scaling, and corpse handling.
+
+Respawn Time uses `creature.spawntimesecs` on the new spawn. To install this update on an existing WoWEditor setup, rebuild worldserver and replace the addon folder. This feature uses the existing schema and works independently of the optional stat override migration. Reset restores **5 Minutes**, and a successful Save keeps the amount and unit available for your next placement.
+
+To check it in-game, place two spawns of the same creature with distinct delays, such as **1 Minute** and **2 Hours**. Target each and use `.npc info` to see the configured delay. Kill the shorter-delay spawn and watch it respawn, accounting for modifiers and corpse decay. Check the configured delays again after leaving the grid and after restarting the worldserver.
 
 ## Install the update
 
@@ -14,13 +22,15 @@ Health and Mana are maximum values. Armor is the base value before temporary eff
    ```
 
 3. Rebuild with `BUILD_WOW_EDITOR=ON`, install the rebuilt worldserver, and start it. Keep `WoWEditor.Enable = 1` in the realm's `worldserver.conf.d/woweditor.conf`. [Worldserver build instructions](WoWEditor.md#download-and-build-the-module)
-4. Replace your installed `WoWEditor` addon folder with the one under `src/modules/WoWEditor/addon/`, then log in or run `/reload`. Open `/we` on a GM account and select a creature. If the server starts without the table or you connect to an older server, General remains read-only and ordinary placement remains available. Apply the migration and restart to enable editing.
+4. Replace your installed `WoWEditor` addon folder with the one under `src/modules/WoWEditor/addon/`, then log in or run `/reload`. Open `/we` on a GM account and select a creature. Without the optional table, Level, Health, Mana, and Armor remain read-only. Apply the migration and restart to enable editing those four fields.
 
 ## Persistence and protocol
 
 `woweditor_creature_stat_override` holds one optional row per saved spawn. Each nullable field inherits the original calculation when it is `NULL`. The save verifies the spawn and its overrides before making it live. Creation, respawn, and grid reload use the saved values, including after a worldserver restart. An explicit level pins the creature's level. Explicit stats replace the calculated base values after the applicable template and realm modifiers. Runtime effects can still alter combat stats. Deleting the spawn removes its overrides.
 
 The addon detects `NPC_STATS` through `GET_EDITOR_CAPABILITIES`. `NPC_STATS|entry|level|health|mana|armor` previews the result of a draft. The four override positions use a whole number or `-` to inherit. The reply identifies the entry and gives a minimum and maximum for each stat, with `-|-` for an unavailable value. `SPAWN_SAVE|token|positionRevision` accepts the same four optional suffix fields. The server validates them again against the preview's template before writing. Older addons can continue submitting the original save request.
+
+The `RSP` capability allows a configured respawn duration in seconds after the four stat fields, for example `SPAWN_SAVE|token|positionRevision|-|-|-|-|7200`. The server applies the delay before preparing the spawn insert and verifies it against the saved row. Retrying an unconfirmed save uses the same duration, position revision, and stat fields.
 
 ## In-game acceptance checks
 

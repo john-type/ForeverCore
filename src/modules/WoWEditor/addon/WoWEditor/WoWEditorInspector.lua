@@ -18,6 +18,9 @@ local statForLabel = {
     Armor = "Armor",
 }
 local maxOffset = 64
+local respawnUnits = { { "Seconds", 1 }, { "Minutes", 60 }, { "Hours", 3600 }, { "Days", 86400 } }
+local defaultRespawnAmount, defaultRespawnUnit, defaultRespawnSeconds = 5, 2, 300
+local maxRespawnSeconds = 429496729
 
 function editor.GetCreatureStatError(code)
     return statErrors[code]
@@ -97,19 +100,58 @@ local function AddButton(parent, name, label, width)
     return button
 end
 
+local function LayoutRow(row, index, compact)
+    local y = compact and (-5 - (index - 1) * 32) or (-8 - (index - 1) * 39)
+    row:ClearAllPoints()
+    row:SetPoint("TOPLEFT", 12, y)
+    row:SetPoint("TOPRIGHT", -12, y)
+    row:SetHeight(compact and 30 or 36)
+end
+
+local function AddLabeledRow(parent, name, index, compact)
+    local row = CreateFrame("Frame", nil, parent)
+    LayoutRow(row, index, compact)
+    local label = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    label:SetPoint("LEFT", 5, 0)
+    label:SetTextColor(0.25, 0.13, 0.055)
+    label:SetText(name)
+    return row
+end
+
+local function AddNumberInput(parent, name, width, rightOffset, maxLetters)
+    local input = CreateFrame("EditBox", name, parent, "InputBoxTemplate")
+    input:SetPoint("RIGHT", rightOffset, 0)
+    input:SetSize(width, 24)
+    for _, texture in ipairs({ input.Left, input.Middle, input.Right }) do
+        texture:SetHeight(24)
+        texture:SetAlpha(0.28)
+    end
+    input:SetFontObject(GameFontNormalLarge)
+    input:SetTextColor(0.20, 0.095, 0.035)
+    input:SetTextInsets(2, 4, 0, 0)
+    input:SetAutoFocus(false)
+    input:SetJustifyH("RIGHT")
+    input:SetMaxLetters(maxLetters)
+    return input
+end
+
+local function AddRespawnTooltip(control)
+    local function HideTooltip(owner)
+        if GameTooltip:IsOwned(owner) then GameTooltip:Hide() end
+    end
+    control:HookScript("OnEnter", function(owner)
+        GameTooltip:SetOwner(owner, "ANCHOR_RIGHT")
+        GameTooltip:SetText("Configured time before this spawn can return after death. Realm settings and corpse handling can change the actual wait.", 1, 0.82, 0, 1, true)
+        GameTooltip:Show()
+    end)
+    control:HookScript("OnLeave", HideTooltip)
+    control:HookScript("OnHide", HideTooltip)
+end
+
 function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     local rows = {}
     for index, stat in ipairs(stats) do
-        local row = CreateFrame("Frame", nil, parent)
-        local y = -8 - (index - 1) * 39
-        row:SetPoint("TOPLEFT", 12, y)
-        row:SetPoint("TOPRIGHT", -12, y)
-        row:SetHeight(36)
-
-        local label = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        label:SetPoint("LEFT", 5, 0)
-        label:SetTextColor(0.25, 0.13, 0.055)
-        label:SetText(stat)
+        local row = AddLabeledRow(parent, stat, index, false)
 
         local value = row:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
         value:SetPoint("RIGHT", -5, 0)
@@ -117,40 +159,43 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
 
         local reset = AddButton(row, "WoWEditorStatReset" .. stat, "Reset", 61)
         reset:SetPoint("RIGHT", -5, 0)
-        local input = CreateFrame("EditBox", "WoWEditorStat" .. stat, row, "InputBoxTemplate")
-        input:SetPoint("RIGHT", -81, 0)
-        input:SetSize(192, 24)
-        for _, texture in ipairs({ input.Left, input.Middle, input.Right }) do
-            texture:SetHeight(24)
-            texture:SetAlpha(0.28)
-        end
-        input:SetFontObject(GameFontNormalLarge)
-        input:SetTextColor(0.20, 0.095, 0.035)
-        input:SetTextInsets(2, 4, 0, 0)
-        input:SetAutoFocus(false)
-        input:SetJustifyH("RIGHT")
-        input:SetMaxLetters(24)
+        local input = AddNumberInput(row, "WoWEditorStat" .. stat, 192, -81, 24)
 
         local custom = row:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         custom:SetPoint("RIGHT", input, "LEFT", -9, 0)
         custom:SetTextColor(0.53, 0.32, 0.12)
         custom:SetText("Custom")
 
-        rows[stat] = { value = value, input = input, reset = reset, custom = custom }
-        if index < #stats then
-            local rule = row:CreateTexture(nil, "BORDER")
-            rule:SetPoint("BOTTOMLEFT")
-            rule:SetPoint("BOTTOMRIGHT")
-            rule:SetHeight(1)
-            rule:SetColorTexture(0.42, 0.26, 0.12, 0.23)
-        end
+        local rule = row:CreateTexture(nil, "BORDER")
+        rule:SetPoint("BOTTOMLEFT")
+        rule:SetPoint("BOTTOMRIGHT")
+        rule:SetHeight(1)
+        rule:SetColorTexture(0.42, 0.26, 0.12, 0.23)
+        rule:SetShown(index < #stats)
+        rows[stat] = { frame = row, value = value, input = input, reset = reset, custom = custom, rule = rule }
     end
+
+    local respawnRow = AddLabeledRow(parent, "Respawn Time", #stats + 1, true)
+    respawnRow:EnableMouse(true)
+    local respawnInput = AddNumberInput(respawnRow, "WoWEditorRespawnAmount", 82, -192, 12)
+    local respawnUnitButton = CreateFrame("DropdownButton", "WoWEditorRespawnUnit", respawnRow, "WowStyle1DropdownTemplate")
+    respawnUnitButton:SetPoint("RIGHT", -81, 0)
+    respawnUnitButton:SetSize(96, 24)
+    local resetRespawn = AddButton(respawnRow, "WoWEditorRespawnReset", "Reset", 61)
+    resetRespawn:SetPoint("RIGHT", -5, 0)
+    AddRespawnTooltip(respawnRow)
+    AddRespawnTooltip(respawnInput)
+    AddRespawnTooltip(respawnUnitButton)
+    respawnRow:Hide()
 
     local resetAll = AddButton(parent, "WoWEditorStatsReset", "Reset to Default", 130)
     resetAll:SetPoint("TOPRIGHT", -12, 27)
     local entry, state
     local savedDraft = {}
     local statMode, canEdit, unavailable = false, false, false
+    local showRespawn, canEditRespawn, respawnDirty = false, false, false
+    local respawnAmount, respawnUnit = defaultRespawnAmount, defaultRespawnUnit
+    local savedRespawnAmount, savedRespawnUnit = respawnAmount, respawnUnit
     local inspector = {}
 
     local function HasUncommittedInput()
@@ -183,8 +228,15 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             end
             changed = changed or row.dirty
         end
-        resetAll:SetShown(showEditing)
-        resetAll:SetEnabled(canEdit and not not changed)
+        respawnRow:SetShown(showRespawn)
+        respawnInput:SetEnabled(canEditRespawn)
+        respawnUnitButton:SetEnabled(canEditRespawn)
+        local respawnChanged = respawnDirty or respawnAmount ~= defaultRespawnAmount or respawnUnit ~= defaultRespawnUnit
+        resetRespawn:SetEnabled(canEditRespawn and respawnChanged)
+        local respawnText = tostring(respawnAmount)
+        if not respawnDirty and respawnInput:GetText() ~= respawnText then respawnInput:SetText(respawnText) end
+        resetAll:SetShown(showEditing or showRespawn)
+        resetAll:SetEnabled((canEdit and not not changed) or (canEditRespawn and respawnChanged))
     end
 
     local function NewState(draft)
@@ -228,6 +280,86 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         end
     end
 
+    local function ValidRespawn(amount, unit)
+        return amount and amount >= 1 and amount * respawnUnits[unit][2] <= maxRespawnSeconds
+    end
+
+    local function InvalidRespawn(unit)
+        notice(("Enter a whole number from 1 to %d for respawn %s.")
+            :format(math.floor(maxRespawnSeconds / respawnUnits[unit][2]), respawnUnits[unit][1]:lower()))
+    end
+
+    local function CommitRespawn()
+        if not respawnDirty then return end
+        respawnDirty = false
+        if not canEditRespawn then return end
+
+        local text = respawnInput:GetText():match("^%s*(.-)%s*$")
+        local amount = text:match("^%d+$") and tonumber(text)
+        if ValidRespawn(amount, respawnUnit) then
+            respawnAmount = amount
+        else
+            InvalidRespawn(respawnUnit)
+        end
+        Draw()
+        onInteraction()
+    end
+
+    local function SetRespawn(amount, unit)
+        local unitChanged = respawnUnit ~= unit
+        respawnAmount, respawnUnit, respawnDirty = amount, unit, false
+        respawnInput:ClearFocus()
+        if unitChanged then respawnUnitButton:GenerateMenu() end
+    end
+
+    local function PickRespawnUnit(unit)
+        if not canEditRespawn then return end
+        CommitRespawn()
+        if ValidRespawn(respawnAmount, unit) then
+            respawnUnit = unit
+            respawnInput:ClearFocus()
+        else
+            InvalidRespawn(unit)
+        end
+        Draw()
+        onInteraction()
+    end
+
+    local function IsRespawnUnitSelected(unit)
+        return respawnUnit == unit
+    end
+
+    respawnUnitButton:SetupMenu(function(_, description)
+        for index, unit in ipairs(respawnUnits) do
+            description:CreateRadio(unit[1], IsRespawnUnitSelected, PickRespawnUnit, index)
+        end
+    end)
+    respawnInput:HookScript("OnTextChanged", function(_, fromUser)
+        if canEditRespawn and fromUser and not respawnDirty then
+            respawnDirty = true
+            Draw()
+            onInteraction()
+        end
+    end)
+    respawnInput:HookScript("OnEditFocusGained", function(input) input:HighlightText() end)
+    respawnInput:HookScript("OnEditFocusLost", CommitRespawn)
+    respawnInput:SetScript("OnEnterPressed", function(input)
+        CommitRespawn()
+        input:ClearFocus()
+    end)
+    respawnInput:SetScript("OnEscapePressed", function(input)
+        respawnDirty = false
+        Draw()
+        input:ClearFocus()
+        onInteraction()
+    end)
+    resetRespawn:SetScript("OnClick", function()
+        if not canEditRespawn then return end
+        SetRespawn(defaultRespawnAmount, defaultRespawnUnit)
+        Draw()
+        onInteraction()
+    end)
+
     for _, stat in ipairs(stats) do
         local row = rows[stat]
         row.input:HookScript("OnTextChanged", function(_, fromUser)
@@ -258,9 +390,12 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
     end
 
     resetAll:SetScript("OnClick", function()
-        if not canEdit then return end
-        DiscardInput()
-        state.draft, state.failed = {}, nil
+        if not canEdit and not canEditRespawn then return end
+        if canEdit and (next(state.draft) or HasUncommittedInput()) then
+            DiscardInput()
+            state.draft, state.failed = {}, nil
+        end
+        if canEditRespawn then SetRespawn(defaultRespawnAmount, defaultRespawnUnit) end
         Draw()
         onInteraction()
     end)
@@ -270,27 +405,33 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             Commit(stat)
             rows[stat].input:ClearFocus()
         end
+        CommitRespawn()
+        respawnInput:ClearFocus()
     end
 
     function inspector:RememberSavedStats()
         savedDraft = statMode and state and state.confirmed or {}
+        savedRespawnAmount, savedRespawnUnit = respawnAmount, respawnUnit
     end
 
     function inspector:DiscardDraft()
         if not state then return end
-        local hadChanges = self:HasUnsavedChanges()
+        local hadChanges = statMode and (not SameDraft(state.draft, savedDraft) or HasUncommittedInput())
         DiscardInput()
         if hadChanges or state.failed then
             state = NewState(statMode and savedDraft or nil)
         end
+        SetRespawn(savedRespawnAmount, savedRespawnUnit)
         Draw()
     end
 
     function inspector:HasUnsavedChanges()
-        return statMode and state and (not SameDraft(state.draft, savedDraft) or HasUncommittedInput())
+        return state and ((statMode and (not SameDraft(state.draft, savedDraft) or HasUncommittedInput()))
+            or (showRespawn and (respawnDirty or respawnAmount ~= savedRespawnAmount or respawnUnit ~= savedRespawnUnit)))
     end
 
     function inspector:CanSave()
+        if showRespawn and respawnDirty then return false end
         if not statMode or not state then return true end
         return not state.waiting and not state.blocked and not HasUncommittedInput() and SameDraft(state.draft, state.confirmed)
     end
@@ -299,6 +440,11 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         if statMode and state and next(state.confirmed) then
             return StatArguments(state.confirmed)
         end
+    end
+
+    function inspector:SaveRespawnSeconds()
+        local seconds = respawnAmount * respawnUnits[respawnUnit][2]
+        if showRespawn and seconds ~= defaultRespawnSeconds then return seconds end
     end
 
     function inspector:ContextChanged()
@@ -312,8 +458,10 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             DiscardInput()
             entry = newEntry
             savedDraft = {}
+            savedRespawnAmount, savedRespawnUnit = defaultRespawnAmount, defaultRespawnUnit
+            SetRespawn(defaultRespawnAmount, defaultRespawnUnit)
             state = entry and NewState()
-            canEdit = false
+            canEdit, canEditRespawn = false, false
             Draw()
         end
     end
@@ -358,7 +506,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
         end
     end
 
-    function inspector:Update(supported, statsSupported, active, ready, editable)
+    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported)
         if not statsSupported then unavailable = false end
         local newMode = not not (statsSupported and not unavailable)
         if statMode ~= newMode and state then
@@ -367,8 +515,16 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
             state = NewState()
         end
         local newEditable = not not (newMode and state and editable)
-        if statMode ~= newMode or canEdit ~= newEditable then
+        local newShowRespawn = not not respawnSupported
+        local newEditRespawn = not not (newShowRespawn and state and editable)
+        local respawnVisibilityChanged = showRespawn ~= newShowRespawn
+        if respawnVisibilityChanged then
+            for index, stat in ipairs(stats) do LayoutRow(rows[stat].frame, index, newShowRespawn) end
+            rows.Armor.rule:SetShown(newShowRespawn)
+        end
+        if statMode ~= newMode or canEdit ~= newEditable or respawnVisibilityChanged or canEditRespawn ~= newEditRespawn then
             statMode, canEdit = newMode, newEditable
+            showRespawn, canEditRespawn = newShowRespawn, newEditRespawn
             Draw()
         end
         if statMode then

@@ -1,4 +1,5 @@
 #include "WoWEditorPersistence.h"
+#include "WoWEditorProtocol.h"
 #include "AsyncCallbackProcessor.h"
 #include "Creature.h"
 #include "DatabaseEnv.h"
@@ -33,7 +34,7 @@ QueryCallback ReadWorldSpawnWithStats(uint64 spawnId)
     // Read both rows in one snapshot. CAST preserves the stored FLOAT precision in text protocol results.
     std::string const query = Trinity::StringFormat(
         "SELECT c.guid, c.id, c.map, c.modelid, CAST(c.position_x AS DOUBLE) AS position_x, CAST(c.position_y AS DOUBLE) AS position_y, "
-        "CAST(c.position_z AS DOUBLE) AS position_z, CAST(c.orientation AS DOUBLE) AS orientation, c.StringId, "
+        "CAST(c.position_z AS DOUBLE) AS position_z, CAST(c.orientation AS DOUBLE) AS orientation, c.StringId, c.spawntimesecs, "
         "o.guid AS overrideGuid, o.`level`, o.maxHealth, o.maxMana, o.armor "
         "FROM (SELECT CAST({} AS UNSIGNED) AS guid) requested LEFT JOIN creature c ON c.guid = requested.guid "
         "LEFT JOIN woweditor_creature_stat_override o ON o.guid = requested.guid", spawnId);
@@ -51,21 +52,22 @@ bool MatchesSavedSpawn(Field const* fields, CreatureData const& expected)
         && float(fields[5].GetDouble()) == position.GetPositionY()
         && float(fields[6].GetDouble()) == position.GetPositionZ()
         && float(fields[7].GetDouble()) == position.GetOrientation()
-        && (fields[8].IsNull() ? expected.StringId.empty() : fields[8].GetStringView() == expected.StringId);
+        && (fields[8].IsNull() ? expected.StringId.empty() : fields[8].GetStringView() == expected.StringId)
+        && !fields[9].IsNull() && fields[9].GetUInt32() == uint32(expected.spawntimesecs);
 }
 
 bool MatchesSavedStats(Field const* fields, CreatureData const& expected)
 {
     Stats::Overrides const& overrides = expected.StatOverrides;
     if (!overrides.HasAny())
-        return fields[9].IsNull();
+        return fields[10].IsNull();
 
     auto matches = [](Field const& field, std::optional<uint32> value)
     {
         return value ? !field.IsNull() && field.GetUInt32() == *value : field.IsNull();
     };
-    return fields[9].GetUInt64() == expected.spawnId && matches(fields[10], overrides.Level)
-        && matches(fields[11], overrides.Health) && matches(fields[12], overrides.Mana) && matches(fields[13], overrides.Armor);
+    return fields[10].GetUInt64() == expected.spawnId && matches(fields[11], overrides.Level)
+        && matches(fields[12], overrides.Health) && matches(fields[13], overrides.Mana) && matches(fields[14], overrides.Armor);
 }
 
 Status RegisterSavedSpawn(CreatureData data)
@@ -88,7 +90,7 @@ Status RegisterSavedSpawn(CreatureData data)
 void ConfirmSavedSpawn(Field const* fields, CreatureData const& data, bool readStats, Callback const& callback)
 {
     uint64 const spawnId = data.spawnId;
-    if (fields && fields[0].IsNull() && (!readStats || fields[9].IsNull()))
+    if (fields && fields[0].IsNull() && (!readStats || fields[10].IsNull()))
     {
         callback({ Status::DatabaseError, spawnId });
         return;
@@ -314,11 +316,17 @@ std::string_view GetDeleteRejection(Creature const& creature)
     return {};
 }
 
-void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stats::Overrides const& overrides, Callback callback)
+void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stats::Overrides const& overrides,
+    std::optional<uint32> respawnSeconds, Callback callback)
 {
     if (std::string_view error = Stats::Validate(overrides); !error.empty())
     {
         callback({ Status::Invalid, 0, std::string(error) });
+        return;
+    }
+    if (respawnSeconds && !IsValidRespawnSeconds(*respawnSeconds))
+    {
+        callback({ Status::Invalid, 0, "INVALID_RESPAWN_TIME" });
         return;
     }
     bool const readStats = CanSaveStats();
@@ -343,6 +351,8 @@ void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stat
         callback({ Status::Invalid, 0 });
         return;
     }
+    if (respawnSeconds)
+        creature->SetRespawnDelay(*respawnSeconds);
 
     CreatureData data;
     data.spawnId = sObjectMgr->GenerateCreatureSpawnId();

@@ -29,7 +29,7 @@ int main()
     assert(Reply("R|1|0123abcd|OK|0.2.0|PONG").empty());
     std::string const capabilities = Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES");
     assert(capabilities.find("NPC_SEARCH,NPC_CATALOG,NPC_DETAIL") != std::string::npos);
-    assert(capabilities.ends_with(",NPC_CATALOG_SCROLL,PREVIEW_SET"));
+    assert(capabilities.ends_with(",NPC_CATALOG_SCROLL,PREVIEW_SET,RSP"));
     assert(capabilities.find(",NPC_INSPECT,SPAWN_INSPECT,") != std::string::npos);
     assert(Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES", true, true, true) == capabilities + ",NPC_STATS");
     assert(Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES", true, false, true) == "R|1|0123abcd|ERR|0.2.0|FORBIDDEN");
@@ -69,6 +69,20 @@ int main()
         assert(!WoWEditor::ParseStatOverrides(invalid)->IsValid());
     for (std::string_view invalid : { "1|-|0", "1|-|0|0|0", "|-|-|-", "-|0|0|", "1|-2|0|0", "1|2.0|0|0", "1|4294967296|0|0" })
         assert(!WoWEditor::ParseStatOverrides(invalid));
+
+    auto const customRespawn = WoWEditor::ParseSpawnSaveOptions("-|-|-|-|7200");
+    assert(customRespawn && !customRespawn->Overrides.HasAny() && customRespawn->RespawnSeconds == 7200);
+    auto const statsWithRespawn = WoWEditor::ParseSpawnSaveOptions("63|4096|-|0|1");
+    assert(statsWithRespawn && statsWithRespawn->Overrides == *overrides && statsWithRespawn->RespawnSeconds == 1);
+    auto const statsOnly = WoWEditor::ParseSpawnSaveOptions("63|4096|-|0");
+    assert(statsOnly && statsOnly->Overrides == *overrides && !statsOnly->RespawnSeconds);
+    for (std::string_view invalid : { "7200", "-|-|-|7200|", "-|-|-|-|", "-|-|-|-|-1", "-|-|-|-|1.5", "-|-|-|-|4294967296", "-|-|-|-|10|20" })
+        assert(!WoWEditor::ParseSpawnSaveOptions(invalid));
+    assert(WoWEditor::IsValidRespawnSeconds(1));
+    assert(WoWEditor::IsValidRespawnSeconds(WoWEditor::MaxRespawnSeconds));
+    assert(!WoWEditor::IsValidRespawnSeconds(0));
+    assert(!WoWEditor::IsValidRespawnSeconds(WoWEditor::MaxRespawnSeconds + 1));
+    assert(!WoWEditor::IsValidRespawnSeconds(4294967295u));
     assert(Reply("Q|1|0123abcd|NPC_SEARCH") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
     assert(Reply("Q|1|0123abcd|DELETE_STAGE|1234") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
     assert(Reply(std::string("Q|1|0123abcd|NPC_SEARCH|0|") + std::string(230, 'x')) ==

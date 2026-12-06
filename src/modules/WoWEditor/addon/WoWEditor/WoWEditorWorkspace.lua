@@ -51,6 +51,7 @@ local errors = {
     FORBIDDEN = "This account no longer has world editor permission.",
     INVALID_CONTEXT = "This operation is unavailable at your current location or in your current state.",
     INVALID_DISPLAY = "That display is unavailable for this template.",
+    INVALID_RESPAWN_TIME = "Enter a positive respawn time within the allowed range.",
     INVALID_TEMPLATE = "That NPC template is unavailable for placement.",
     NO_SAFE_POSITION = "No suitable position was found. Try from another spot.",
     NOT_FOUND = "This NPC template is no longer available.",
@@ -62,6 +63,7 @@ local errors = {
     RATE_LIMITED = "The server is receiving requests too quickly. Try again shortly.",
     RESPONSE_TOO_LARGE = "The server response exceeded the addon message limit.",
     SAVE_STATS_CHANGED = "The save request has different stats from the original attempt. Check the server before trying again.",
+    SAVE_RESPAWN_CHANGED = "The save request has a different respawn time from the original attempt. Check the server before trying again.",
     SELECT_PERSISTENT_CREATURE = "Target a permanent creature in the world first.",
     STALE_DELETE = "The delete confirmation expired or the spawn changed. Target it again.",
     STALE_PREVIEW = "The preview expired or is no longer available.",
@@ -321,14 +323,15 @@ local function UpdateControls()
     view.confirmDelete:SetEnabled(not busy and deleteStage ~= nil)
     view.closeDelete:SetEnabled(not busy)
     view.placementControls:Update(preview and preview.desired, CanAdjustPlacement() or false)
-    -- A retry of an uncertain save must carry the exact stats originally submitted.
+    -- A retry of an uncertain save must carry the exact settings originally submitted.
     if generalContextChanged and not saving then
         generalContextChanged = nil
         view.inspector:ContextChanged()
     end
     view.inspector:Update(Supported("NPC_INSPECT"), Supported("NPC_STATS"), view.activeTab == "GENERAL",
         not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
-        not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed))
+        not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed),
+        Supported("RSP"))
     view.save:SetEnabled(CanSavePlacement() or false)
     view.cancel:SetEnabled((not busy and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
 end
@@ -1049,9 +1052,13 @@ local function SaveSpawn()
         return
     end
     local args = { preview.token, preview.revision }
-    for _, value in ipairs(view.inspector:SaveArguments() or {}) do
+    local respawn = view.inspector:SaveRespawnSeconds()
+    local stats = view.inspector:SaveArguments()
+    if respawn and not stats then stats = { "-", "-", "-", "-" } end
+    for _, value in ipairs(stats or {}) do
         args[#args + 1] = value
     end
+    if respawn then args[#args + 1] = respawn end
     Request("SPAWN_SAVE", args, "Saving the spawn...", function(value)
         local spawnID = SpawnID(value)
         if not spawnID then

@@ -155,6 +155,8 @@ int main()
     std::string const stats = "Q|1|abcd1234|NPC_STATS|448|11|-|-|0";
     deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|SPAWN_SAVE|valid-token|1|-|-|-|-|7200", &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
 
     session.Security = SEC_GAMEMASTER;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", templateInspect, &sender);
@@ -186,14 +188,14 @@ int main()
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|PENDING" && PlacementCalls == 2);
     std::string const capabilities = "Q|1|abcd1234|GET_EDITOR_CAPABILITIES";
     deliver(CHAT_MSG_WHISPER, "WoWEditor", capabilities, &sender);
-    assert(session.LastReply.ends_with(",PREVIEW_SET"));
+    assert(session.LastReply.ends_with(",PREVIEW_SET,RSP"));
     SpawnStatsAvailable = true;
     session.CanAddTempNpc = false;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", capabilities, &sender);
-    assert(session.LastReply.ends_with(",PREVIEW_SET"));
+    assert(session.LastReply.ends_with(",PREVIEW_SET,RSP"));
     session.CanAddTempNpc = true;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", capabilities, &sender);
-    assert(session.LastReply.ends_with(",PREVIEW_SET,NPC_STATS"));
+    assert(session.LastReply.ends_with(",PREVIEW_SET,RSP,NPC_STATS"));
     deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);
     assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|448|11|11|666|666|0|0|0|0" && PlacementCalls == 3);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);

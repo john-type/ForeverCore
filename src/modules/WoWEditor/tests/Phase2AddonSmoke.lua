@@ -53,7 +53,7 @@ local function NewRegion(kind, name, owner)
         "SetColorTexture", "SetJustifyH", "SetJustifyV", "SetVerticalScroll",
         "SetTextColor", "SetAutoFocus", "SetMaxLetters",
         "SetSpacing", "SetNonSpaceWrap", "SetObeyStepOnDrag", "SetStepsPerPage",
-        "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture", "SetTexCoord",
+        "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture", "SetTexCoord", "GenerateMenu",
     }) do
         widget[method] = Noop
     end
@@ -187,6 +187,7 @@ local function NewRegion(kind, name, owner)
             handler(...)
         end
     end
+    function widget:SetupMenu(initializer) self.menuInitializer = initializer end
     function widget:RegisterEvent(event) self.events[event] = true end
     function widget:SetScrollChild(child) self.scrollChild = child end
     function widget:CreateTexture(regionName)
@@ -486,6 +487,7 @@ local scrollingCapabilities = "NPC_CATALOG_SCROLL," .. capabilities
 local sliderCapabilities = "PREVIEW_SET," .. scrollingCapabilities
 local inspectorCapabilities = "NPC_INSPECT,SPAWN_INSPECT," .. sliderCapabilities
 local editableStatCapabilities = "NPC_STATS," .. inspectorCapabilities
+local respawnCapabilities = "RSP," .. editableStatCapabilities
 
 local function CatalogName(offset)
     return ("Harbor creature %05d"):format(offset + 1)
@@ -1499,6 +1501,8 @@ do
     local mana = NamedWidget("EditBox", "WoWEditorStatMana")
     local armor = NamedWidget("EditBox", "WoWEditorStatArmor")
     assert(HasText("210 – 280") and HasText("180 – 220"), "General must show inherited stat ranges.")
+    assert(not FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorRespawnAmount" end),
+        "The older stats capability must not expose unsupported Respawn Time edits.")
     local function CheckRetainedStats()
         assert(level:GetText() == "42" and health:GetText() == "5000" and mana:GetText() == "0" and armor:GetText() == "320",
             "The selected creature must keep its last saved overrides and current inherited armor.")
@@ -1686,6 +1690,158 @@ end
 
 do
     LoadAddon(true)
+    Reply(LastRequest("HELLO"), "OK", "HELLO")
+    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", respawnCapabilities)
+    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|101,Raven")
+    Click(Row("Raven"))
+    Reply(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven||1|0|14|1")
+    Reply(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+    local defaults = "101|12|14|210|280|0|15|180|220"
+    Reply(LastRequest("NPC_STATS|101|-|-|-|-"), "OK", defaults)
+
+    local amount = NamedWidget("EditBox", "WoWEditorRespawnAmount")
+    local units = NamedWidget("DropdownButton", "WoWEditorRespawnUnit")
+    local level = NamedWidget("EditBox", "WoWEditorStatLevel")
+    assert(units.template == "WowStyle1DropdownTemplate", "Respawn units should use the native dropdown.")
+
+    local function UnitOption(name)
+        local options, description = {}, {}
+        function description:CreateRadio(label, isSelected, onSelected, value)
+            local option = { isSelected = isSelected, onSelected = onSelected, value = value }
+            options[label] = option
+            return option
+        end
+        units.menuInitializer(units, description)
+        return assert(options[name], "Missing respawn unit " .. name)
+    end
+
+    local function SelectUnit(name)
+        assert(units:IsVisible() and units:IsEnabled())
+        local option = UnitOption(name)
+        option.onSelected(option.value)
+    end
+
+    local function CheckDuration(expectedAmount, expectedUnit)
+        local option = UnitOption(expectedUnit)
+        assert(amount:GetText() == expectedAmount and option.isSelected(option.value),
+            "The displayed respawn amount and unit must describe the selected draft.")
+    end
+
+    local function Start(token)
+        Click(Button("Preview NPC"))
+        Reply(LastRequest("PREVIEW_START|101|0"), "OK", token .. "|1|101|77|103.25|200.01|12.75|45.0")
+    end
+
+    local function Save(token, suffix, spawnID)
+        Click(Button("Save"))
+        Reply(LastRequest("SPAWN_SAVE|" .. token .. "|1" .. suffix), "OK", spawnID)
+    end
+
+    CheckDuration("5", "Minutes")
+    Start("natural_respawn")
+    Save("natural_respawn", "", "700")
+    CheckDuration("5", "Minutes")
+
+    local beforeDuration = #messages
+    SelectUnit("Seconds")
+    CheckDuration("5", "Seconds")
+    EnterExact(amount, "429496729")
+    SelectUnit("Days")
+    CheckDuration("429496729", "Seconds")
+    EnterExact(amount, "300")
+    EnterExact(amount, "429496730")
+    EnterExact(amount, "2.5")
+    Advance(0.26)
+    CheckDuration("300", "Seconds")
+    assert(#messages == beforeDuration, "Changing respawn time must not re-read or change template stats.")
+    Start("equivalent_respawn")
+    Save("equivalent_respawn", "", "701")
+    CheckDuration("300", "Seconds")
+
+    local conversions = {
+        { "Minutes", "6", "360", "minute_respawn", "702" },
+        { "Days", "1", "86400", "day_respawn", "703" },
+    }
+    for _, conversion in ipairs(conversions) do
+        local unit, number, seconds, token, spawnID = unpack(conversion)
+        local before = #messages
+        SelectUnit(unit)
+        EnterExact(amount, number)
+        assert(#messages == before, "Respawn edits are a local draft until Save.")
+        Start(token)
+        Save(token, "|-|-|-|-|" .. seconds, spawnID)
+        CheckDuration(number, unit)
+    end
+
+    SelectUnit("Hours")
+    CheckDuration("1", "Hours")
+    local beforeDiscard = #messages
+    Click(Button("Cancel"))
+    assert(#messages == beforeDiscard and not Button("Cancel"):IsEnabled())
+    CheckDuration("1", "Days")
+
+    SelectUnit("Hours")
+    EnterExact(amount, "2")
+    Start("hour_respawn")
+    local beforeInvalid = #messages
+    amount:SetFocus()
+    amount:TypeText("0")
+    assert(not Button("Save"):IsEnabled(), "Save must wait for the respawn edit to finish.")
+    Fire(amount, "OnEnterPressed")
+    Advance(0.26)
+    CheckDuration("2", "Hours")
+    assert(#messages == beforeInvalid and Button("Save"):IsEnabled(), "Invalid time must restore the previous draft before Save.")
+
+    Click(Button("Save"))
+    local firstSave = LastRequest("SPAWN_SAVE|hour_respawn|1|-|-|-|-|7200")
+    local beforeRetry = #messages
+    assert(not amount:IsVisible() or not amount:IsEnabled())
+    assert(not units:IsVisible() or not units:IsEnabled())
+    Advance(5.1)
+    assert(#messages == beforeRetry and (not amount:IsVisible() or not amount:IsEnabled()), "A timed-out save must freeze its respawn payload.")
+    Click(Button("Save"))
+    local retry = ExpectNewRequest(beforeRetry, firstSave.command)
+    assert(retry.id ~= firstSave.id)
+    Reply(firstSave, "OK", "704")
+    Reply(retry, "OK", "705")
+    assert(HasText("Saved spawn 705"))
+    CheckDuration("2", "Hours")
+
+    local beforeStats = #messages
+    EnterExact(level, "42")
+    Reply(ExpectNewRequest(beforeStats, "NPC_STATS|101|42|-|-|-"), "OK", "101|42|42|670|670|95|95|320|320")
+    Start("stats_respawn")
+    Save("stats_respawn", "|42|-|-|-|7200", "706")
+    CheckDuration("2", "Hours")
+    assert(level:GetText() == "42")
+
+    Start("cancel_respawn")
+    SelectUnit("Seconds")
+    EnterExact(amount, "20")
+    Click(Button("Cancel"))
+    Reply(LastRequest("PREVIEW_CANCEL|cancel_respawn"), "OK", "CANCELED")
+    CheckDuration("2", "Hours")
+
+    local beforeReset = #messages
+    Click(NamedWidget("Button", "WoWEditorRespawnReset"))
+    CheckDuration("5", "Minutes")
+    assert(#messages == beforeReset and level:GetText() == "42", "The respawn reset must preserve other overrides.")
+    Start("reset_respawn")
+    Save("reset_respawn", "|42|-|-|-", "707")
+    CheckDuration("5", "Minutes")
+
+    SelectUnit("Seconds")
+    EnterExact(amount, "45")
+    local beforeResetAll = #messages
+    Click(NamedWidget("Button", "WoWEditorStatsReset"))
+    Reply(ExpectNewRequest(beforeResetAll, "NPC_STATS|101|-|-|-|-"), "OK", defaults)
+    CheckDuration("5", "Minutes")
+    Start("reset_all_respawn")
+    Save("reset_all_respawn", "", "708")
+end
+
+do
+    LoadAddon(true)
     UIParent:SetSize(1600, 900)
     Reply(LastRequest("HELLO"), "OK", "HELLO")
     Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
@@ -1776,4 +1932,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, catalog, header portrait, model and layout, General stat editing, Position, placement, save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, catalog, model and layout, General stats and respawn time, Position, placement, save and staged deletion in the mocked client")
