@@ -19,7 +19,7 @@ namespace WoWEditor::Catalog
 {
 namespace
 {
-std::vector<uint32> Entries;
+std::vector<uint32> SearchableEntries;
 uint32 CatalogRevision = 1;
 
 struct NamedEntry
@@ -67,6 +67,11 @@ std::string_view LocalName(CreatureTemplate const& creature, CreatureLocale cons
     return creature.Name;
 }
 
+bool IsValidDisplayID(uint32 display)
+{
+    return display && sCreatureDisplayInfoStore.LookupEntry(display);
+}
+
 std::vector<uint32> ValidDisplays(CreatureTemplate const& creature)
 {
     std::vector<uint32> displays;
@@ -74,7 +79,7 @@ std::vector<uint32> ValidDisplays(CreatureTemplate const& creature)
     for (CreatureModel const& model : creature.Models)
     {
         uint32 const display = model.CreatureDisplayID;
-        if (display && sCreatureDisplayInfoStore.LookupEntry(display) && seen.insert(display).second)
+        if (IsValidDisplayID(display) && seen.insert(display).second)
             displays.push_back(display);
     }
 
@@ -148,6 +153,9 @@ std::optional<SearchQuery> ParseSearch(std::string_view args, bool hasRevision =
 
 std::string ExactSearchRow(uint32 entry, LocaleConstant localeIndex)
 {
+    if (!std::ranges::binary_search(SearchableEntries, entry))
+        return {};
+
     if (CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry))
         return SearchRow(entry, LocalName(*creature, sObjectMgr->GetCreatureLocale(entry), localeIndex));
 
@@ -167,7 +175,7 @@ CatalogReply Search(std::string_view args, LocaleConstant localeIndex)
     std::size_t count = 0;
     uint32 last = 0;
     uint32 next = 0;
-    for (auto it = std::upper_bound(Entries.begin(), Entries.end(), search->Cursor); it != Entries.end(); ++it)
+    for (auto it = std::ranges::upper_bound(SearchableEntries, search->Cursor); it != SearchableEntries.end(); ++it)
     {
         uint32 const entry = *it;
         CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
@@ -211,15 +219,15 @@ LocaleCatalog& GetLocaleCatalog(LocaleConstant localeIndex)
         return catalog;
 
     std::vector<NamedEntry>& entries = catalog.Entries;
-    CreatureTemplateContainer const& creatures = sObjectMgr->GetCreatureTemplates();
-    entries.reserve(creatures.size());
-    for (auto const& [entry, creature] : creatures)
+    entries.reserve(SearchableEntries.size());
+    for (uint32 entry : SearchableEntries)
     {
-        if (!entry)
+        CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+        if (!creature)
             continue;
 
-        std::string_view const name = LocalName(creature, sObjectMgr->GetCreatureLocale(entry), localeIndex);
-        entries.push_back({ entry, FoldName(name), name == creature.Name ? std::wstring{} : FoldName(creature.Name),
+        std::string_view const name = LocalName(*creature, sObjectMgr->GetCreatureLocale(entry), localeIndex);
+        entries.push_back({ entry, FoldName(name), name == creature->Name ? std::wstring{} : FoldName(creature->Name),
             SearchRow(entry, name) });
     }
 
@@ -349,13 +357,13 @@ void Initialize()
         CatalogRevision = 1;
     LocaleCatalogs.clear();
     CreatureTemplateContainer const& creatures = sObjectMgr->GetCreatureTemplates();
-    Entries.clear();
-    Entries.reserve(creatures.size());
+    SearchableEntries.clear();
+    SearchableEntries.reserve(creatures.size());
     for (auto const& [entry, creature] : creatures)
-        if (entry)
-            Entries.push_back(entry);
+        if (entry && std::ranges::any_of(creature.Models, IsValidDisplayID, &CreatureModel::CreatureDisplayID))
+            SearchableEntries.push_back(entry);
 
-    std::sort(Entries.begin(), Entries.end());
+    std::ranges::sort(SearchableEntries);
 }
 
 CatalogReply Handle(Player& player, std::string_view operation, std::string_view args)

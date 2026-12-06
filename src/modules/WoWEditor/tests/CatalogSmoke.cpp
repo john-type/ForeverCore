@@ -21,15 +21,27 @@ int main()
 {
     Player player;
     auto& templates = TestObjectMgr.Templates;
-    templates[8] = { "Wolf", "Guardian", 1, 2, 3, { { 22 }, { 0 }, { 99 }, { 22 }, { 11 } } };
-    sCreatureDisplayInfoStore.ValidIDs = { 11, 22 };
+    auto addTemplate = [&](uint32 entry, std::string_view name, uint32 display = 11)
+    {
+        templates[entry].Name = name;
+        templates[entry].Models = { { display } };
+    };
+    templates[8] = { "Wolf", "Guardian", 1, 2, 3, { { 0 }, { 99 }, { 22 }, { 22 }, { 11 } } };
+    sCreatureDisplayInfoStore.ValidIDs = { 0, 11, 22 };
     TestObjectMgr.Locales[8] = { { "", "Loup % | ," }, { "", "Gardien" } };
-    templates[9].Name = "Missing model";
+    templates[9].Name = "Wolf without models";
+    addTemplate(10, "Wolf with zero display", 0);
+    addTemplate(12, "Wolf with unknown display", 99);
     std::string longName = "Bear È | , ";
     for (std::size_t i = 0; i < 50; ++i)
         longName += "日%";
+    std::vector<uint32> bearEntries;
     for (uint32 entry = 100; entry < 125; ++entry)
-        templates[entry].Name = longName;
+    {
+        bearEntries.push_back(entry);
+        addTemplate(entry, longName);
+    }
+    templates[100].Models.clear();
     for (uint32 display = 200; display < 221; ++display)
     {
         templates[100].Models.push_back({ display });
@@ -63,7 +75,15 @@ int main()
     succeeds("NPC_SEARCH", "0|Unknown", "0");
     succeeds("NPC_DETAIL", "8", "8|Loup %25 %7C %2C|Gardien|1|2|3|2");
     succeeds("NPC_DISPLAYS", "8|0", "0|22|11");
-    succeeds("NPC_DISPLAYS", "9|0", "0");
+    std::vector<uint32> const hiddenEntries = { 9, 10, 12 };
+    for (uint32 entry : hiddenEntries)
+    {
+        std::string const id = std::to_string(entry);
+        succeeds("NPC_SEARCH", "0|" + id, "0");
+        succeeds("NPC_CATALOG", "0|" + id, "0|0");
+        succeeds("NPC_DETAIL", id, id + "|" + templates.at(entry).Name + "||0|0|0|0");
+        succeeds("NPC_DISPLAYS", id + "|0", "0");
+    }
 
     fails("NPC_SEARCH", "0|0", "BAD_REQUEST");
     fails("NPC_SEARCH", "0|4294967296", "BAD_REQUEST");
@@ -80,27 +100,41 @@ int main()
     fails("NPC_DETAIL", "-1", "BAD_REQUEST");
     fails("NPC_DISPLAYS", "8|3", "BAD_REQUEST");
 
-    uint32 expected = 100;
-    std::string next = "0";
-    do
+    auto collectLegacy = [&](std::string_view query, std::vector<uint32> const& expectedEntries)
     {
-        CatalogReply const page = request("NPC_SEARCH", next + "|bear È");
-        assert(page.Ok);
-        auto const rows = Split(page.Value, '|');
-        assert(rows.size() > 1);
-        next = rows[0];
-        for (std::size_t i = 1; i < rows.size(); ++i)
+        std::size_t index = 0;
+        std::string next = "0";
+        do
         {
-            auto const row = Split(rows[i], ',');
-            assert(row.size() == 2 && row[0] == std::to_string(expected++));
-            auto const name = UnescapeField(row[1]);
-            std::wstring decoded;
-            assert(name && name->starts_with("Bear È | , ") && name->ends_with("...") && Utf8toWStr(*name, decoded));
-        }
-    } while (next != "0");
-    assert(expected == 125);
+            CatalogReply const page = request("NPC_SEARCH", next + "|" + std::string(query));
+            assert(page.Ok);
+            auto const rows = Split(page.Value, '|');
+            assert(rows.size() > 1 && rows.size() <= 13);
+            next = rows[0];
+            for (std::size_t i = 1; i < rows.size(); ++i)
+            {
+                auto const row = Split(rows[i], ',');
+                assert(index < expectedEntries.size() && row.size() == 2);
+                uint32 const entry = expectedEntries[index++];
+                assert(row[0] == std::to_string(entry));
+                auto const name = UnescapeField(row[1]);
+                std::wstring decoded;
+                assert(name && Utf8toWStr(*name, decoded));
+                if (entry >= 100 && entry < 125)
+                    assert(name->starts_with("Bear È | , ") && name->ends_with("..."));
+            }
+            assert(next == (index < expectedEntries.size() ? std::to_string(expectedEntries[index - 1]) : "0"));
+        } while (next != "0");
+        assert(index == expectedEntries.size());
+    };
 
-    expected = 200;
+    collectLegacy("bear È", bearEntries);
+    std::vector<uint32> visibleByEntry = { 8 };
+    visibleByEntry.insert(visibleByEntry.end(), bearEntries.begin(), bearEntries.end());
+    collectLegacy("", visibleByEntry);
+
+    uint32 expected = 200;
+    std::string next = "0";
     do
     {
         CatalogReply const page = request("NPC_DISPLAYS", "100|" + next);
@@ -118,13 +152,14 @@ int main()
     succeeds("NPC_SEARCH", "0|LOUP", "0");
 
     TestObjectMgr.Locales[8].Name[1] = "Loup % | ,";
-    templates[0].Name = "Ignored";
-    templates[1].Name = "zulu";
-    templates[2].Name = "ALPHA";
-    templates[3].Name = "Élan";
-    templates[4].Name = "Alpha base";
-    templates[135].Name = "Alpha";
-    templates[140].Name = "éLAN";
+    addTemplate(0, "Ignored");
+    addTemplate(1, "zulu");
+    addTemplate(2, "ALPHA");
+    addTemplate(3, "Élan");
+    addTemplate(4, "Alpha base");
+    addTemplate(71, "Alpha", 99);
+    addTemplate(135, "Alpha");
+    addTemplate(140, "éLAN");
     TestObjectMgr.Locales[4].Name = { "", "Zebra" };
     Catalog::Initialize();
 
@@ -150,9 +185,9 @@ int main()
     player.Session.Locale = 1;
 
     std::vector<uint32> alphabetical = { 2, 135 };
-    for (uint32 entry = 100; entry < 125; ++entry)
-        alphabetical.push_back(entry);
-    alphabetical.insert(alphabetical.end(), { 8, 9, 4, 1, 3, 140 });
+    alphabetical.insert(alphabetical.end(), bearEntries.begin(), bearEntries.end());
+    alphabetical.insert(alphabetical.end(), { 8, 4, 1, 3, 140 });
+    std::string const total = std::to_string(alphabetical.size());
 
     auto collect = [&](std::string_view query, std::vector<uint32> const& expectedEntries,
         std::size_t offset = 0, std::string_view revision = {})
@@ -183,25 +218,27 @@ int main()
     };
 
     collect("", alphabetical);
-    collect("bear è", { alphabetical.begin() + 2, alphabetical.begin() + 27 });
-    succeeds("NPC_CATALOG", "33|", "0|33");
+    collect("bear è", bearEntries);
+    succeeds("NPC_CATALOG", total + "|", "0|" + total);
 
-    CatalogReply const initialScroll = request("NPC_CATALOG_SCROLL", "30|0|");
+    CatalogReply const initialScroll = request("NPC_CATALOG_SCROLL", std::to_string(alphabetical.size() - 3) + "|0|");
     auto const initialFields = Split(initialScroll.Value, '|');
-    assert(initialScroll.Ok && initialFields.size() == 6 && initialFields[0] == "0" && initialFields[1] == "33");
+    assert(initialScroll.Ok && initialFields.size() == 6 && initialFields[0] == "0" && initialFields[1] == total);
     std::string const revision(initialFields[2]);
     assert(std::stoul(revision) > 0);
     assert(initialFields[3] == "1,zulu" && initialFields[4] == "3,Élan" && initialFields[5] == "140,éLAN");
 
     collect("", alphabetical, 20, revision);
-    collect("Bear È", { alphabetical.begin() + 2, alphabetical.begin() + 27 }, 15, revision);
-    collect("bear è", { alphabetical.begin() + 2, alphabetical.begin() + 27 }, 5, revision);
+    collect("Bear È", bearEntries, 15, revision);
+    collect("bear è", bearEntries, 5, revision);
+    for (uint32 entry : hiddenEntries)
+        succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|" + std::to_string(entry), "0|0|" + revision);
     succeeds("NPC_CATALOG_SCROLL", "2|" + revision + "|alpha", "0|3|" + revision + "|4,Zebra");
     succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|wolf", "0|1|" + revision + "|8,Loup %25 %7C %2C");
     succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|8", "0|1|" + revision + "|8,Loup %25 %7C %2C");
     succeeds("NPC_CATALOG_SCROLL", "1|" + revision + "|8", "0|1|" + revision);
     succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|Missing search", "0|0|" + revision);
-    succeeds("NPC_CATALOG_SCROLL", "4294967295|" + revision + "|", "0|33|" + revision);
+    succeeds("NPC_CATALOG_SCROLL", "4294967295|" + revision + "|", "0|" + total + "|" + revision);
     player.Session.Locale = 0;
     succeeds("NPC_CATALOG_SCROLL", "0|" + revision + "|wolf", "0|1|" + revision + "|8,Wolf");
     player.Session.Locale = 1;
@@ -212,8 +249,8 @@ int main()
     fails("NPC_CATALOG_SCROLL", "4294967296|0|", "BAD_REQUEST");
     fails("NPC_CATALOG_SCROLL", "0|0|unexpected|field", "BAD_REQUEST");
 
-    templates.erase(2);
-    templates[71].Name = "Alpha";
+    templates[2].Models = { { 99 } };
+    templates[71].Models = { { 11 } };
     TestObjectMgr.Locales[4].Name[1] = "Aardvark";
     Catalog::Initialize();
     fails("NPC_CATALOG_SCROLL", "0|" + revision + "|8", "CATALOG_CHANGED");
@@ -225,8 +262,17 @@ int main()
     succeeds("NPC_CATALOG_SCROLL", "1|" + reloadedRevision + "|alpha", "0|3|" + reloadedRevision + "|71,Alpha|135,Alpha");
     succeeds("NPC_CATALOG", "0|alpha", "0|3|4,Aardvark|71,Alpha|135,Alpha");
     succeeds("NPC_SEARCH", "0|alpha", "0|4,Aardvark|71,Alpha|135,Alpha");
+    succeeds("NPC_SEARCH", "0|2", "0");
+    succeeds("NPC_CATALOG", "0|71", "0|1|71,Alpha");
+    succeeds("NPC_CATALOG_SCROLL", "0|" + reloadedRevision + "|2", "0|0|" + reloadedRevision);
+    succeeds("NPC_DETAIL", "2", "2|ALPHA||0|0|0|0");
+    succeeds("NPC_DISPLAYS", "71|0", "0|11");
 
-    templates.clear();
+    sCreatureDisplayInfoStore.ValidIDs.clear();
     Catalog::Initialize();
+    succeeds("NPC_SEARCH", "0|", "0");
     succeeds("NPC_CATALOG", "0|", "0|0");
+    CatalogReply const emptyScroll = request("NPC_CATALOG_SCROLL", "0|0|");
+    auto const emptyFields = Split(emptyScroll.Value, '|');
+    assert(emptyScroll.Ok && emptyFields.size() == 3 && emptyFields[0] == "0" && emptyFields[1] == "0");
 }
