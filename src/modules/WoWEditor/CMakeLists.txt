@@ -10,6 +10,7 @@ add_library(wow-editor STATIC
   WoWEditorInspector.h
   WoWEditorInspectorCombat.cpp
   WoWEditorInspectorSpawn.cpp
+  WoWEditorNameProbe.cpp
   WoWEditorPersistence.cpp
   WoWEditorPersistence.h
   WoWEditorPlacement.cpp

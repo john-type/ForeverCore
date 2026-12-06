@@ -16,6 +16,92 @@ unsigned WorldCalls = 0;
 bool SpawnStatsAvailable = false;
 bool CorpseDecayAvailable = false;
 std::function<void(WoWEditor::CatalogReply)> RespawnCallback;
+
+void TestNameProbe()
+{
+    using Trinity::ChatCommands::Console;
+
+    assert(CommandScript::Script);
+    auto const commands = CommandScript::Script->GetCommands();
+    assert(commands.size() == 1 && commands.front().Name == "woweditor");
+    auto const subcommands = commands.front().Subcommands;
+    assert(subcommands.size() == 1 && subcommands.front().Name == "nameprobe");
+    auto const& probe = subcommands.front();
+    assert(probe.Permission == rbac::RBAC_PERM_COMMAND_NPC_ADD && probe.AllowConsole == Console::No);
+    assert(probe.Invoke);
+
+    WorldSession session;
+    Creature creature;
+    ChatHandler handler;
+    handler.Session = &session;
+    handler.Target = &creature;
+    int32& nativeNameId = creature.UnitFields.SpellOverrideNameID;
+
+    auto reject = [&](std::string_view action, std::string_view reason)
+    {
+        handler.SentError = false;
+        int32 const previous = nativeNameId;
+        unsigned const previousUpdates = creature.ForcedUpdates;
+        bool const accepted = probe.Invoke(&handler, action);
+        assert(!accepted && handler.SentError && handler.LastMessage.find(reason) != std::string::npos);
+        assert(nativeNameId == previous && creature.ForcedUpdates == previousUpdates);
+    };
+    auto succeed = [&](std::string_view action, int32 before, int32 after, unsigned updates)
+    {
+        handler.SentError = false;
+        bool const accepted = probe.Invoke(&handler, action);
+        assert(accepted && !handler.SentError && nativeNameId == after && creature.ForcedUpdates == updates);
+        assert(handler.LastMessage == "WoWEditor name probe reports entry 448, spawn 18446744073709551613, "
+            "GUID Creature:42, SpellOverrideNameID " + std::to_string(before) + " to " + std::to_string(after) + ".");
+    };
+
+    reject("apply", "WoWEditor.NameProbe.Enable");
+    ConfigState.NameProbeEnabled = true;
+    ConfigState.Enabled = false;
+    reject("apply", "WoWEditor.NameProbe.Enable");
+    ConfigState.Enabled = true;
+    handler.Session = nullptr;
+    reject("apply", "requires a GM account in game");
+    handler.Session = &session;
+    session.Security = 0;
+    reject("apply", "requires a GM account in game");
+    session.Security = SEC_GAMEMASTER;
+    reject("apply extra", "status, apply, or clear");
+
+    constexpr std::string_view PersistentTarget = "ordinary living creature with a persistent spawn";
+    handler.Target = nullptr;
+    reject("apply", PersistentTarget);
+    handler.Target = &creature;
+    creature.SpawnData = nullptr;
+    reject("apply", PersistentTarget);
+    creature.SpawnData = &creature.Data;
+    uint64 const spawnId = creature.SpawnId;
+    creature.SpawnId = 0;
+    reject("apply", PersistentTarget);
+    creature.SpawnId = spawnId;
+
+    for (bool* eligibility : { &creature.InWorld, &creature.Alive, &creature.Data.dbData, &creature.Pet,
+        &creature.Summon, &creature.Vehicle, &creature.Trigger, &creature.PrivateObject })
+    {
+        *eligibility = !*eligibility;
+        reject("apply", PersistentTarget);
+        *eligibility = !*eligibility;
+    }
+
+    succeed("status", 0, 0, 0);
+    nativeNameId = 777;
+    succeed("status", 777, 777, 0);
+    reject("apply", "another native name override");
+    reject("clear", "another native name override");
+    nativeNameId = 0;
+
+    succeed("apply", 0, 694, 1);
+    succeed("status", 694, 694, 1);
+    succeed("apply", 694, 694, 1);
+    succeed("clear", 694, 0, 2);
+    succeed("clear", 0, 0, 2);
+    ConfigState.NameProbeEnabled = false;
+}
 }
 
 namespace WoWEditor::Catalog
@@ -111,6 +197,7 @@ void Update() { ++WorldCalls; }
 int main()
 {
     AddSC_wow_editor();
+    TestNameProbe();
     assert(PlayerScript::Script);
     assert(WorldScript::Script);
     WorldScript::Script->OnWorldInitialized();
@@ -293,4 +380,5 @@ int main()
     assert(session.LastReply == "R|1|abcdabc3|OK|0.2.3|448|300|1");
     delete PlayerScript::Script;
     delete WorldScript::Script;
+    delete CommandScript::Script;
 }

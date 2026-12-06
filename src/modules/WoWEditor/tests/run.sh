@@ -52,14 +52,15 @@ done
 "$test_build/catalog-smoke"
 echo "Passed: template and display searches, localization, pagination, and encoded byte budgets"
 
-# Compile the module's actual addon hook against stand-ins for server types.
-for header in ChatPackets Common Config Define Log Player RBAC ScriptMgr WorldSession; do
+# Compile the module's addon hook and name probe against stand-ins for server types.
+for header in Chat ChatCommand ChatPackets Common Config Creature Define Log Player RBAC ScriptMgr WorldSession; do
     printf '#include "CoreMocks.h"\n' > "$test_build/$header.h"
 done
-"$cxx" "${flags[@]}" -I "$test_build" -I "$tests_dir" "$protocol" \
-    "$module_dir/WoWEditorScripts.cpp" "$tests_dir/AddonHookSmoke.cpp" -o "$test_build/addon-hook-smoke"
+"$cxx" -I "$test_build" "${flags[@]}" -I "$tests_dir" "$protocol" \
+    "$module_dir/WoWEditorScripts.cpp" "$module_dir/WoWEditorNameProbe.cpp" \
+    "$tests_dir/AddonHookSmoke.cpp" -o "$test_build/addon-hook-smoke"
 "$test_build/addon-hook-smoke"
-echo "Passed: mocked server hook filters, authorization, and responses"
+echo "Passed: mocked server hook and name probe registration, authorization, and updates"
 
 "$cxx" "${flags[@]}" "$protocol" "$tests_dir/ProtocolBridge.cpp" -o "$test_build/protocol-bridge"
 "$lua" "$tests_dir/AddonSmoke.lua" "$module_dir/addon/WoWEditor/WoWEditor.lua" "$test_build/protocol-bridge"

@@ -74,6 +74,19 @@ For detailed server-side diagnostics, add `Logger.scripts.woweditor=2,Server` to
 
 If the addon reports a timeout, record the exact client build from the login screen and the WoWEditor log. Check that the correct `worldserver` binary is running, `AddonChannel` is enabled, and the connection test was sent while out of combat. A timeout leaves the server and permission statuses unknown. Use the optional server debug logs to check whether the same request ID reached the module. A client send failure, a request rejected by chat handling, and a missing server module can all prevent a reply.
 
+## Test the native creature name override
+
+The name probe uses Forever's built-in name record **694**, which displays **Zarla Ober** in English. It writes the live creature's `SpellOverrideNameID` field and uses the normal unit update for nearby clients. This is a temporary test of individual creature naming. The original creature entry, GUID and template still supply its gameplay behavior. The name probe uses no SQL migration and the test clients can use their existing addons or none at all.
+
+1. Pull the latest `woweditor`, regenerate your CMake build with `BUILD_WOW_EDITOR=ON`, and rebuild and deploy **worldserver**. Use your existing build directory and configuration. In the running server's `worldserver.conf.d/woweditor.conf`, set `WoWEditor.Enable = 1` and `WoWEditor.NameProbe.Enable = 1`, then start the test server. [Build instructions](#download-and-build-the-module)
+2. Bring a GM with NPC-add permission and an ordinary character with WoWEditor absent to the same map and phase. Put two living, persistent copies of the same creature template near each other. Pick one copy as the test subject and leave the other as a comparison. Enable the appropriate friendly or enemy nameplates on the observer's client.
+3. Target the test subject on both clients. On the GM, run `.woweditor nameprobe status` and record the entry, spawn ID, and live GUID. Start with a creature that reports `SpellOverrideNameID 0 to 0`. Both clients can run `/dump UnitGUID("target")` to verify that they have the same creature selected.
+4. Keep the creature selected and visible on both clients. On the GM, run `.woweditor nameprobe apply` and expect `SpellOverrideNameID 0 to 694` with the same entry, spawn ID, and GUID. Check the **nameplate**, **target frame**, and **mouseover tooltip** on the ordinary client. Note what changes immediately and what refreshes after retargeting or moving the mouse away and back. If available, `/dump UnitName("target")` and `/dump UnitNameUnmodified("target")` help distinguish the displayed name from the base name. The comparison creature should keep its original name.
+5. Keep the GM nearby so the creature stays loaded. Have the ordinary player leave visibility range and return or log back in. Compare the same live GUID and check all three native surfaces again. This tests the initial unit update sent to a client that newly sees the creature. Avoid forcing a respawn during this step, since a new world object starts with its original name.
+6. On the GM, target the test subject and run `.woweditor nameprobe clear`. Expect `SpellOverrideNameID 694 to 0`. Check the original name on the ordinary client with the target still selected, then after retargeting and returning to visibility. When finished, set `WoWEditor.NameProbe.Enable = 0` in the test server config.
+
+Record the Forever client build and locale alongside the results. This probe tests a stock client name record before a later test of how to deliver newly authored names to clients already in game. Names set by the probe last for the live creature object. The separate future **Save as New Template** feature would create its own reusable catalog entry, with independent gameplay data.
+
 ## Run the local smoke tests
 
 With Bash, a C++20 compiler such as GCC or Clang, and Lua 5.1 or a compatible interpreter installed, run this from the source folder.

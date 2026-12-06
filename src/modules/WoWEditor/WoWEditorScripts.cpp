@@ -14,6 +14,8 @@
 #include <chrono>
 #include <unordered_map>
 
+void AddSC_wow_editor_name_probe();
+
 namespace
 {
 bool IsEnabled()
@@ -181,4 +183,5 @@ void AddSC_wow_editor()
 {
     new WoWEditorAddonScript();
     new WoWEditorWorldScript();
+    AddSC_wow_editor_name_probe();
 }
