@@ -153,7 +153,7 @@ end
 
 local function AddCustomizationMarker(row, label)
     local marker
-    local red, green, blue = 160 / 255, 111 / 255, 49 / 255
+    local red, green, blue = 181 / 255, 138 / 255, 64 / 255
     if C_Texture.GetAtlasExists("Pencil-Icon") then
         marker = row:CreateTexture(nil, "OVERLAY")
         marker:SetAtlas("Pencil-Icon", false)
