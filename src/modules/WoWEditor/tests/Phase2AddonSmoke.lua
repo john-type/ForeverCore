@@ -1091,8 +1091,8 @@ do
         local mode = NamedWidget("Button", "WoWEditorPlacementMode")
         local beforeMode = #messages
         assert(mode:GetText() == "Precision Buttons" and lateral:IsVisible()
-            and mode.template ~= "UIPanelButtonTemplate" and mode.fontString and mode.fontString:GetText() == mode:GetText(),
-            "The precision switch should be a subdued text control beside the slider mode.")
+            and mode.template == "UIPanelButtonTemplate" and mode.template == Button("Reset Position").template,
+            "The precision switch should share the native button style of Reset Position.")
         Click(mode)
         assert(#messages == beforeMode and mode:GetText() == "Sliders" and not lateral:IsVisible())
         local right = NamedWidget("Button", "WoWEditorNudgeRight")

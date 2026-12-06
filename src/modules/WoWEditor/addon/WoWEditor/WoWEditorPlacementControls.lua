@@ -279,14 +279,10 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         onInteraction()
     end)
 
-    local mode = CreateFrame("Button", "WoWEditorPlacementMode", parent)
+    local mode = CreateFrame("Button", "WoWEditorPlacementMode", parent, "UIPanelButtonTemplate")
     mode:SetPoint("TOPRIGHT", -12, -145)
     mode:SetSize(132, 22)
-    mode:SetFontString(AddLabel(mode, "CENTER", 0, ""))
     mode:SetText("Precision Buttons")
-    local highlight = mode:CreateTexture(nil, "HIGHLIGHT")
-    highlight:SetAllPoints()
-    highlight:SetColorTexture(0.42, 0.26, 0.12, 0.12)
     mode:SetScript("OnClick", function(button)
         if not enabled then return end
         for _, row in ipairs(rows) do
@@ -321,7 +317,6 @@ function editor.CreatePlacementControls(parent, onChange, onInteraction, onReset
         end
         reset:SetEnabled(canReset)
         mode:SetEnabled(enabled)
-        mode:SetAlpha(enabled and 1 or 0.55)
         UpdateModeEnabled()
     end
 
