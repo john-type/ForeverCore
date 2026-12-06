@@ -287,6 +287,10 @@ local function ResetClient()
             frame.ScrollDownButton:SetScript("OnClick", function() frame:SetValue(frame:GetValue() + 1) end)
         elseif template == "UISliderTemplate" then
             frame.Thumb = NewRegion("Texture", nil, frame)
+        elseif template == "WowStyle1DropdownTemplate" then
+            frame.Background = frame:CreateTexture()
+            frame.Arrow = frame:CreateTexture()
+            frame.Text = frame:CreateFontString()
         end
         frames[#frames + 1] = frame
         if name then _G[name] = frame end
@@ -1723,6 +1727,22 @@ local function DurationControls(name)
     return amount, units, SelectUnit, CheckDuration
 end
 
+local function CheckDurationSubtitle(amount, title, expected)
+    local subtitle, foundTitle
+    for _, region in ipairs(regions) do
+        if region.kind == "FontString" and region.owner == amount.owner and region:IsVisible() and region.text ~= "" then
+            if region.text == title then
+                foundTitle = true
+            else
+                assert(not subtitle, "Expected at most one subtitle for " .. title)
+                subtitle = region.text
+            end
+        end
+    end
+    assert(foundTitle, "Missing duration row title " .. title)
+    assert(subtitle == expected, "Unexpected subtitle for " .. title .. ": " .. tostring(subtitle))
+end
+
 do
     LoadAddon(true)
     Reply(LastRequest("HELLO"), "OK", "HELLO")
@@ -1888,7 +1908,7 @@ do
     CheckDuration("125", "Seconds")
     assert(not FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorCorpseDecayAmount" end),
         "The 0.2.1 Respawn capability must not expose unsupported Corpse Decay edits.")
-    assert(not HasText("Varies by spawn") and not HasText("New spawn default"))
+    CheckDurationSubtitle(amount, "Respawn Time")
     local beforeTarget = #messages
     TargetCreature("Creature-0-1-0-1-101-0000000010")
     Advance(0.5)
@@ -1901,11 +1921,15 @@ do
     assert(amount:GetText() == "—", "A stale selection response must not overwrite the new template.")
     ReplyNew(noSpawns, "OK", "303|DEFAULT|900")
     CheckDuration("15", "Minutes")
-    assert(HasText("New spawn default"))
+    CheckDurationSubtitle(amount, "Respawn Time")
+    Fire(amount, "OnEnter")
+    assert(GameTooltip:IsVisible() and GameTooltip:GetText():find("No existing spawns were found", 1, true),
+        "The source of the default respawn time must still be available in the tooltip.")
+    Fire(amount, "OnLeave")
 
     ReplyNew(Select(202, "Harbor Wolf"), "OK", "202|VARIES|900")
     CheckDuration("15", "Minutes")
-    assert(HasText("Varies by spawn"))
+    CheckDurationSubtitle(amount, "Respawn Time", "Varies by spawn")
     local beforeReset = #messages
     EnterExact(amount, "8")
     Click(NamedWidget("Button", "WoWEditorRespawnReset"))
@@ -2011,21 +2035,37 @@ do
     end
 
     local corpseRead = OpenCorpseFixture("OK", "101|UNIFORM|120")
-    local respawn, _, SelectRespawnUnit, CheckRespawn = DurationControls("Respawn")
+    local respawn, respawnUnits, SelectRespawnUnit, CheckRespawn = DurationControls("Respawn")
     local corpse, corpseUnits, SelectCorpseUnit, CheckCorpse = DurationControls("CorpseDecay")
     assert(corpse.template == respawn.template and HasText("Corpse Decay Time"))
+    for _, dropdown in ipairs({ respawnUnits, corpseUnits }) do
+        assert(dropdown:GetHeight() == 24)
+        local top, topParent, topAnchor, _, topY = dropdown.Arrow:GetPoint(1)
+        local bottom, bottomParent, bottomAnchor, _, bottomY = dropdown.Arrow:GetPoint(2)
+        assert(top == "TOPLEFT" and topParent == dropdown and topAnchor == "TOPRIGHT" and topY == -1
+            and bottom == "BOTTOMRIGHT" and bottomParent == dropdown and bottomAnchor == "BOTTOMRIGHT" and bottomY == 1,
+            "Both arrow corners must stay anchored on the native duration dropdown.")
+        local right, arrow, left, gap = dropdown.Text:GetPoint(2)
+        assert(right == "RIGHT" and arrow == dropdown.Arrow and left == "LEFT" and gap == -5,
+            "Both duration dropdown labels must leave room beside the arrow.")
+        local _, leftInset, topInset = dropdown.Background:GetPoint(1)
+        local _, rightInset, bottomInset = dropdown.Background:GetPoint(2)
+        assert(leftInset == -9 and topInset == 3 and rightInset == 8 and bottomInset == -3)
+    end
     assert(HasText("Reading corpse delay") and not corpse:IsEnabled() and not corpseUnits:IsEnabled())
     ReplyCorpse(corpseRead, "OK", "101|60|1")
     CheckRespawn("2", "Minutes")
     CheckCorpse("1", "Minutes")
-    assert(HasText("Inherited") and corpse:IsEnabled() and corpseUnits:IsEnabled())
+    CheckDurationSubtitle(corpse, "Corpse Decay Time")
+    assert(corpse:IsEnabled() and corpseUnits:IsEnabled())
 
     local beforeDraft = #messages
     SelectRespawnUnit("Seconds")
     SelectCorpseUnit("Seconds")
     EnterExact(respawn, "10")
     EnterExact(corpse, "5")
-    assert(#messages == beforeDraft and HasText("Custom"), "Both duration edits must stay local until Save.")
+    assert(#messages == beforeDraft, "Both duration edits must stay local until Save.")
+    CheckDurationSubtitle(corpse, "Corpse Decay Time", "Custom")
     Start("fast_corpse")
     Click(Button("Save"))
     ConfirmSave(LastRequest("SPAWN_SAVE|fast_corpse|1|-|-|-|-|10|5"), "800", 10)
@@ -2064,7 +2104,7 @@ do
 
     Click(NamedWidget("Button", "WoWEditorCorpseDecayReset"))
     CheckCorpse("1", "Minutes")
-    assert(HasText("Inherited"))
+    CheckDurationSubtitle(corpse, "Corpse Decay Time")
     Start("reset_corpse")
     Click(Button("Save"))
     ConfirmSave(LastRequest("SPAWN_SAVE|reset_corpse|1|-|-|-|-|5"), "802", 5)
@@ -2079,7 +2119,7 @@ do
     Click(Button("Cancel"))
     ReplyCorpse(LastRequest("PREVIEW_CANCEL|explicit_equal"), "OK", "CANCELED")
     CheckCorpse("1", "Minutes")
-    assert(HasText("Inherited"))
+    CheckDurationSubtitle(corpse, "Corpse Decay Time")
 
     TargetCreature("Creature-0-1-0-1-101-0000000010")
     Click(Button("Delete Spawn"))
@@ -2100,7 +2140,8 @@ do
     ReplyCorpse(OpenCorpseFixture("OK", "101|UNIFORM|5"), "OK", "101|0|0")
     corpse, corpseUnits, _, CheckCorpse = DurationControls("CorpseDecay")
     CheckCorpse("0", "Seconds")
-    assert(HasText("Inherited") and not corpse:IsEnabled() and not corpseUnits:IsEnabled(),
+    CheckDurationSubtitle(corpse, "Corpse Decay Time")
+    assert(not corpse:IsEnabled() and not corpseUnits:IsEnabled(),
         "An older schema must show the natural corpse duration without enabling overrides.")
     Start("read_only_corpse")
     Click(Button("Save"))

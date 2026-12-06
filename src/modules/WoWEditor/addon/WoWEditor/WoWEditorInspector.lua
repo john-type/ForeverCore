@@ -22,7 +22,7 @@ local durationUnits = { { "Seconds", 1 }, { "Minutes", 60 }, { "Hours", 3600 }, 
 local maxRespawnSeconds = 429496729
 local maxCorpseSeconds = 16777216
 local unknownDuration = { unit = 1 }
-local respawnStatusText = { VARIES = "Varies by spawn", DEFAULT = "New spawn default", UNAVAILABLE = "Unavailable" }
+local respawnStatusText = { VARIES = "Varies by spawn", UNAVAILABLE = "Unavailable" }
 local respawnSourceText = {
     UNIFORM = "Reset uses the shared delay from this creature's existing spawns.",
     VARIES = "Existing spawns use different delays. Reset uses the realm's new-spawn default.",
@@ -197,6 +197,15 @@ local function AddDurationRow(parent, title, name, index)
     local unit = CreateFrame("DropdownButton", name .. "Unit", row, "WowStyle1DropdownTemplate")
     unit:SetPoint("RIGHT", -81, 0)
     unit:SetSize(96, 24)
+    if unit.Arrow and unit.Text then
+        -- The native button swaps atlas sizes on hover and press, so anchor both arrow corners.
+        unit.Arrow:ClearAllPoints()
+        unit.Arrow:SetPoint("TOPLEFT", unit, "TOPRIGHT", -25, -1)
+        unit.Arrow:SetPoint("BOTTOMRIGHT", unit, "BOTTOMRIGHT", -3, 1)
+        unit.Text:ClearAllPoints()
+        unit.Text:SetPoint("LEFT", unit, "LEFT", 9, 0)
+        unit.Text:SetPoint("RIGHT", unit.Arrow, "LEFT", -5, 0)
+    end
     local reset = AddButton(row, name .. "Reset", "Reset", 61)
     reset:SetPoint("RIGHT", -5, 0)
     row:Hide()
@@ -207,10 +216,10 @@ local function LayoutDurationRow(field, index, count)
     LayoutRow(field.row, index, count)
     local background = field.unit.Background
     if background then
-        -- The classic dropdown's decorative insets overlap adjacent compact rows.
+        -- Keep the native holder centered with room for its decorative edge on compact rows.
         background:ClearAllPoints()
-        background:SetPoint("TOPLEFT", -9, count == 6 and 0 or 8)
-        background:SetPoint("BOTTOMRIGHT", 8, count == 6 and 0 or -9)
+        background:SetPoint("TOPLEFT", -9, count == 6 and 3 or 8)
+        background:SetPoint("BOTTOMRIGHT", 8, count == 6 and -3 or -9)
     end
 end
 
@@ -353,8 +362,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice)
                 corpseStatus = "Reading corpse delay…"
             elseif not corpse.baseline then
                 corpseStatus = "Unavailable"
-            else
-                corpseStatus = corpse.override and "Custom" or "Inherited"
+            elseif corpse.override then
+                corpseStatus = "Custom"
             end
         end
         DrawDurationRow(corpseField, showCorpse, CorpseEditable(), CorpseDraft(), corpse and corpse.dirty, corpseChanged, corpseStatus)

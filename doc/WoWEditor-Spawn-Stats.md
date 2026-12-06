@@ -6,7 +6,7 @@ Health and Mana are maximum values. Armor is the base value before temporary eff
 
 ## Respawn Time
 
-**Respawn Time** starts at the configured delay when the selected creature's existing spawns all use the same value. **Varies by spawn** means the spawns use different delays, so the new placement starts from the server's creation default. An entry with no existing spawns shows **New spawn default**. If the server can't supply the data, the row shows **Unavailable**. You can still enter a duration, or leave it blank to use the server's default. Targeting a creature in the world leaves the catalog selection intact.
+**Respawn Time** starts at the configured delay when the selected creature's existing spawns all use the same value. **Varies by spawn** means the spawns use different delays, so the new placement starts from the server's creation default. For an entry with no existing spawns, the tooltip explains that the duration comes from the server's new-spawn default. If the server can't supply the data, the row shows **Unavailable**. You can still enter a duration, or leave it blank to use the server's default. Targeting a creature in the world leaves the catalog selection intact.
 
 Choose **Seconds**, **Minutes**, **Hours**, or **Days** and enter a positive whole number. The server accepts up to 429,496,729 seconds so the Classic realm multiplier can safely scale the delay. Historical configured values outside that range are displayed as stored. Enter a supported value to use that template for a new placement. Reset restores the starting value for the catalog entry. Cancel restores the last confirmed choice for that entry, or the starting value if you have yet to save a spawn.
 
@@ -47,7 +47,7 @@ GROUP BY id
 ORDER BY id;
 ```
 
-An `UNIFORM` reply should match equal SQL bounds. A `VARIES` reply uses the server's creation default and shows **Varies by spawn**. No SQL row for a valid entry corresponds to `DEFAULT` and **New spawn default**. An older preset-based addon sends no `NPC_RESPAWN` request on selection even when its server is 0.2.1.
+An `UNIFORM` reply should match equal SQL bounds. A `VARIES` reply uses the server's creation default and shows **Varies by spawn**. No SQL row for a valid entry corresponds to `DEFAULT`, which the tooltip identifies as the server's new-spawn default. An older preset-based addon sends no `NPC_RESPAWN` request on selection even when its server is 0.2.1.
 
 For a new spawn, choose **Seconds**, enter `5`, and press **Enter**. `SPAWN_SAVE` should end in `/5`. The following `SPAWN_RESPAWN` should query the exact ID returned by Save and report `<spawn ID>/<entry>/5`. Compare that result with `creature.spawntimesecs` and the same live spawn's configured delay in `.npc info`. If those agree, compare the scheduled return and when the corpse disappears. The distributed configuration uses 300 seconds for both normal and elite corpse decay and a 5-second respawn check interval. The active realm can override both. [Distributed worldserver settings](../src/server/worldserver/worldserver.conf.dist)
 
