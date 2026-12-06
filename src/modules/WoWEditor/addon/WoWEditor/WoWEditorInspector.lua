@@ -155,10 +155,21 @@ local function AddCustomizationMarker(row, label)
     local marker
     local red, green, blue = 181 / 255, 138 / 255, 64 / 255
     if C_Texture.GetAtlasExists("Pencil-Icon") then
-        marker = row:CreateTexture(nil, "OVERLAY")
-        marker:SetAtlas("Pencil-Icon", false)
-        marker:SetDesaturated(true)
-        marker:SetVertexColor(red, green, blue, 1)
+        marker = CreateFrame("Frame", nil, row)
+        local pencil = marker:CreateTexture(nil, "OVERLAY", nil, 0)
+        pencil:SetAllPoints(marker)
+        pencil:SetAtlas("Pencil-Icon", false)
+        pencil:SetDesaturated(true)
+        pencil:SetBlendMode("BLEND")
+        pencil:SetVertexColor(red, green, blue, 1)
+
+        -- Add warmth in proportion to the original shading so dark details receive less lift.
+        local highlight = marker:CreateTexture(nil, "OVERLAY", nil, 1)
+        highlight:SetAllPoints(marker)
+        highlight:SetAtlas("Pencil-Icon", false)
+        highlight:SetDesaturated(true)
+        highlight:SetBlendMode("ADD")
+        highlight:SetVertexColor(1, 0.78, 0.34, 0.36)
     else
         marker = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         marker:SetText("✎")

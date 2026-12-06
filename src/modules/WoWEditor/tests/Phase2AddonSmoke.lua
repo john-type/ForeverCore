@@ -51,8 +51,8 @@ local function NewRegion(kind, name, owner)
     }
     -- Record window geometry and interaction without rendering the client.
     for _, method in ipairs({
-        "SetAllPoints", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
-        "EnableMouse", "RegisterForDrag", "SetUserPlaced",
+        "SetFrameStrata", "SetClampedToScreen", "SetMovable",
+        "RegisterForDrag", "SetUserPlaced",
         "SetJustifyH", "SetJustifyV", "SetVerticalScroll",
         "SetAutoFocus", "SetMaxLetters",
         "SetSpacing", "SetNonSpaceWrap", "SetObeyStepOnDrag", "SetStepsPerPage",
@@ -66,6 +66,7 @@ local function NewRegion(kind, name, owner)
     end
     function widget:ClearAllPoints() self.points = nil end
     function widget:GetPoint(index) return unpack(self.points and self.points[index or 1] or {}) end
+    function widget:SetAllPoints(target) self.allPointsTarget = target end
     function widget:SetSize(width, height)
         local changed = self.width ~= width or self.height ~= height
         self.width, self.height = width, height
@@ -183,10 +184,12 @@ local function NewRegion(kind, name, owner)
     function widget:SetAtlas(atlas, useAtlasSize) self.atlas, self.useAtlasSize = atlas, useAtlasSize end
     function widget:SetDesaturated(desaturated) self.desaturated = desaturated end
     function widget:SetVertexColor(...) self.vertexColor = { ... } end
+    function widget:SetBlendMode(blendMode) self.blendMode = blendMode end
     function widget:SetTexture(texture) self.texture, self.portraitDisplay = texture, nil end
     function widget:SetColorTexture(...) self.colorTexture = { ... } end
     function widget:AddMaskTexture(mask) self.mask = mask end
     function widget:SetScript(event, handler) self.scripts[event] = handler end
+    function widget:EnableMouse(enabled) self.mouseEnabled = enabled end
     function widget:HookScript(event, handler)
         local original = self.scripts[event]
         self.scripts[event] = function(...)
@@ -197,8 +200,9 @@ local function NewRegion(kind, name, owner)
     function widget:SetupMenu(initializer) self.menuInitializer = initializer end
     function widget:RegisterEvent(event) self.events[event] = true end
     function widget:SetScrollChild(child) self.scrollChild = child end
-    function widget:CreateTexture(regionName)
+    function widget:CreateTexture(regionName, drawLayer, _, sublevel)
         local texture = NewRegion("Texture", regionName, self)
+        texture.drawLayer, texture.sublevel = drawLayer, sublevel
         if regionName then _G[regionName] = texture end
         return texture
     end
@@ -471,7 +475,7 @@ local function HasStat(label, value)
 end
 
 local function IsPencil(region)
-    return (region.kind == "Texture" and region.atlas == "Pencil-Icon")
+    return region.kind == "Frame"
         or (region.kind == "FontString" and region.text == "✎")
 end
 
@@ -491,9 +495,26 @@ local function CheckPencil(field, title, shown)
     assert(pencil:GetWidth() == 14 and pencil:GetHeight() == 14)
     local color
     if modelSupported then
-        assert(pencil.kind == "Texture" and pencil.useAtlasSize == false and pencil.desaturated)
-        assert(not pencil.mask and not pencil.colorTexture, "The native pencil must use the atlas's own transparency.")
-        color = pencil.vertexColor
+        assert(pencil.kind == "Frame" and not pencil.mouseEnabled)
+        local layers = {}
+        for _, region in ipairs(regions) do
+            if region.owner == pencil then
+                local sublevel = region.sublevel
+                assert(region.kind == "Texture" and region.drawLayer == "OVERLAY"
+                    and (sublevel == 0 or sublevel == 1) and not layers[sublevel],
+                    "The pencil must draw the base and highlight on separate ordered sublevels.")
+                assert(region.atlas == "Pencil-Icon" and region.useAtlasSize == false and region.desaturated
+                    and region.allPointsTarget == pencil and region:IsVisible() == shown,
+                    "Both pencil layers must share one atlas, alignment and visibility.")
+                assert(not region.mask and not region.colorTexture, "The native pencil must use the atlas's own transparency.")
+                layers[sublevel] = region
+            end
+        end
+        local base, highlight = layers[0], layers[1]
+        assert(base and base.blendMode == "BLEND" and highlight and highlight.blendMode == "ADD")
+        color = base.vertexColor
+        local shine = highlight.vertexColor
+        assert(shine and shine[1] == 1 and shine[2] == 0.78 and shine[3] == 0.34 and shine[4] == 0.36)
     else
         assert(pencil.kind == "FontString" and pencil.fontTemplate == "GameFontNormal")
         color = pencil.textColor
