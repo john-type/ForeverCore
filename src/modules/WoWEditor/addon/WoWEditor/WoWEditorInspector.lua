@@ -151,37 +151,20 @@ local function LayoutRow(row, index, count)
     row:SetHeight(height)
 end
 
-local pencilShape = {
-    "...........##.",
-    "..........####",
-    "..........####",
-    "........##.##.",
-    ".......####...",
-    "......#####...",
-    ".....#####....",
-    "....#####.....",
-    "...#####......",
-    "..#####.......",
-    "..####........",
-    "..###.........",
-    ".#............",
-    "..............",
-}
-
 local function AddCustomizationMarker(row, label)
-    local marker = CreateFrame("Frame", nil, row)
-    marker:SetSize(14, 14)
-    marker:EnableMouse(false)
-    local red, green, blue = 121 / 255, 69 / 255, 31 / 255
-    -- Draw just the filled spans of the pencil, leaving the rest of the frame transparent.
-    for line, pixels in ipairs(pencilShape) do
-        for left, right in pixels:gmatch("()#+()") do
-            local stroke = marker:CreateTexture(nil, "OVERLAY")
-            stroke:SetPoint("TOPLEFT", left - 1, 1 - line)
-            stroke:SetSize(right - left, 1)
-            stroke:SetColorTexture(red, green, blue, 1)
-        end
+    local marker
+    local red, green, blue = 140 / 255, 92 / 255, 52 / 255
+    if C_Texture.GetAtlasExists("Pencil-Icon") then
+        marker = row:CreateTexture(nil, "OVERLAY")
+        marker:SetAtlas("Pencil-Icon", false)
+        marker:SetDesaturated(true)
+        marker:SetVertexColor(red, green, blue, 1)
+    else
+        marker = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+        marker:SetText("✎")
+        marker:SetTextColor(red, green, blue, 1)
     end
+    marker:SetSize(14, 14)
     marker:SetPoint("LEFT", label, "RIGHT", 6, 0)
     marker:Hide()
     return marker
