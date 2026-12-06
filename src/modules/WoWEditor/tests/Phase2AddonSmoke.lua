@@ -51,10 +51,10 @@ local function NewRegion(kind, name, owner)
     }
     -- Record window geometry and interaction without rendering the client.
     for _, method in ipairs({
-        "SetFrameStrata", "SetClampedToScreen", "SetMovable",
-        "EnableMouse", "RegisterForDrag", "SetUserPlaced",
+        "SetAllPoints", "SetFrameStrata", "SetClampedToScreen", "SetMovable",
+        "RegisterForDrag", "SetUserPlaced",
         "SetJustifyH", "SetJustifyV", "SetVerticalScroll",
-        "SetAutoFocus", "SetMaxLetters",
+        "SetTextColor", "SetAutoFocus", "SetMaxLetters",
         "SetSpacing", "SetNonSpaceWrap", "SetObeyStepOnDrag", "SetStepsPerPage",
         "SetTextInsets", "HighlightText", "SetNormalTexture", "SetPushedTexture", "SetTexCoord", "GenerateMenu",
     }) do
@@ -66,7 +66,6 @@ local function NewRegion(kind, name, owner)
     end
     function widget:ClearAllPoints() self.points = nil end
     function widget:GetPoint(index) return unpack(self.points and self.points[index or 1] or {}) end
-    function widget:SetAllPoints(target) self.allPointsTarget = target end
     function widget:SetSize(width, height)
         local changed = self.width ~= width or self.height ~= height
         self.width, self.height = width, height
@@ -96,7 +95,6 @@ local function NewRegion(kind, name, owner)
     function widget:SetWordWrap(enabled) self.wordWrap = enabled end
     function widget:SetMaxLines(lines) self.maxLines = lines end
     function widget:SetFontObject(font) self.fontObject = font end
-    function widget:SetTextColor(...) self.textColor = { ... } end
     function widget:SetFontString(fontString) self.fontString = fontString end
     function widget:SetAlpha(alpha) self.alpha = alpha end
     function widget:SetHighlightTexture(texture, blendMode)
@@ -186,6 +184,7 @@ local function NewRegion(kind, name, owner)
     function widget:SetColorTexture(...) self.colorTexture = { ... } end
     function widget:AddMaskTexture(mask) self.mask = mask end
     function widget:SetScript(event, handler) self.scripts[event] = handler end
+    function widget:EnableMouse(enabled) self.mouseEnabled = enabled end
     function widget:HookScript(event, handler)
         local original = self.scripts[event]
         self.scripts[event] = function(...)
@@ -204,10 +203,8 @@ local function NewRegion(kind, name, owner)
     function widget:CreateMaskTexture(regionName)
         return NewRegion("MaskTexture", regionName, self)
     end
-    function widget:CreateFontString(regionName, _, template)
-        local fontString = NewRegion("FontString", regionName, self)
-        fontString.fontTemplate = template
-        return fontString
+    function widget:CreateFontString(regionName)
+        return NewRegion("FontString", regionName, self)
     end
     function widget:SetDisplayInfo(id)
         self.display = id
@@ -469,15 +466,10 @@ local function HasStat(label, value)
     return false
 end
 
-local function IsPencil(region)
-    return (region.kind == "Texture" and region.mask and region.mask.atlas == "Pencil-Icon")
-        or (region.kind == "FontString" and region.text == "✎")
-end
-
 local function CheckPencil(field, title, shown)
     local pencil
     for _, region in ipairs(regions) do
-        if region.owner == field.owner and IsPencil(region) then
+        if region.kind == "Frame" and region.owner == field.owner then
             assert(not pencil, "Found more than one edit marker for " .. title)
             pencil = region
         end
@@ -487,18 +479,22 @@ local function CheckPencil(field, title, shown)
     assert(point == "LEFT" and label.owner == field.owner and label:GetText() == title
         and relativePoint == "RIGHT" and gap == 6 and y == 0,
         "The edit marker must follow the property label directly.")
-    local color
-    if modelSupported then
-        assert(pencil.kind == "Texture" and pencil:GetWidth() == 14 and pencil:GetHeight() == 14)
-        assert(pencil.mask.kind == "MaskTexture" and pencil.mask.allPointsTarget == pencil,
-            "The native pencil mask must cover the solid marker at its normalized size.")
-        color = pencil.colorTexture
-        assert(color and color[4] == 1)
-    else
-        assert(pencil.kind == "FontString" and pencil.fontTemplate == "GameFontNormal")
-        color = pencil.textColor
+    assert(pencil:GetWidth() == 14 and pencil:GetHeight() == 14 and not pencil.mouseEnabled)
+    local strokeCount = 0
+    for _, region in ipairs(regions) do
+        if region.owner == pencil then
+            local color = region.colorTexture
+            assert(region.kind == "Texture" and not region.mask and not region.atlas and color)
+            assert(color[1] == 121 / 255 and color[2] == 69 / 255 and color[3] == 31 / 255 and color[4] == 1)
+            local strokePoint, x, strokeY = region:GetPoint(1)
+            local width = region:GetWidth()
+            assert(strokePoint == "TOPLEFT" and x >= 0 and width > 0 and width < 14 and x + width <= 14
+                and strokeY <= 0 and strokeY > -14 and region:GetHeight() == 1,
+                "Each stroke must fit inside the transparent marker on one pixel row.")
+            strokeCount = strokeCount + 1
+        end
     end
-    assert(color and color[1] == 160 / 255 and color[2] == 110 / 255 and color[3] == 66 / 255)
+    assert(strokeCount == 14, "The edit marker must be drawn from fourteen strokes.")
 end
 
 local function IsPageButton(frame)
@@ -1780,8 +1776,7 @@ end
 local function CheckDurationSubtitle(amount, title, expected)
     local subtitle, foundTitle
     for _, region in ipairs(regions) do
-        if region.kind == "FontString" and region.owner == amount.owner and region:IsVisible() and region.text ~= ""
-            and not IsPencil(region) then
+        if region.kind == "FontString" and region.owner == amount.owner and region:IsVisible() and region.text ~= "" then
             if region.text == title then
                 foundTitle = true
             else
