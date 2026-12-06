@@ -17,7 +17,7 @@ local view
 local busy = false
 local nextSearchAt = 0
 local catalog, catalogInFlight, catalogTimer, pendingAction
-local generalInFlight
+local generalInFlight, generalContextChanged
 local placementTimer, nextPlacementAt = nil, 0
 local PumpCatalog, PumpPlacement
 local selected, detail, preview, deleteStage
@@ -61,6 +61,7 @@ local errors = {
     PREVIEW_LOST = "The preview is no longer present.",
     RATE_LIMITED = "The server is receiving requests too quickly. Try again shortly.",
     RESPONSE_TOO_LARGE = "The server response exceeded the addon message limit.",
+    SAVE_STATS_CHANGED = "The save request has different stats from the original attempt. Check the server before trying again.",
     SELECT_PERSISTENT_CREATURE = "Target a permanent creature in the world first.",
     STALE_DELETE = "The delete confirmation expired or the spawn changed. Target it again.",
     STALE_PREVIEW = "The preview expired or is no longer available.",
@@ -291,12 +292,18 @@ end
 
 local function CanSavePlacement()
     return not busy and preview and not preview.stale and not preview.adjustment and not preview.cancelUnconfirmed
-        and SameOffsets(preview.desired, preview.confirmed) and not view.placementControls:IsEditing() and Supported("SPAWN_SAVE")
+        and SameOffsets(preview.desired, preview.confirmed) and not view.placementControls:IsEditing()
+        and view.inspector:CanSave() and Supported("SPAWN_SAVE")
+end
+
+local function CanCancelDraft()
+    return not busy and not preview and not previewStartUnconfirmed and not deleteStage and view.inspector:HasDraft()
 end
 
 local function UpdateControls()
     local canPlace = not busy and not preview and not deleteStage
     local canBrowse = CanBrowse()
+    local saving = busy == "SPAWN_SAVE" or (preview and preview.saveUnconfirmed)
     view.search:SetEnabled(canBrowse)
     view.query:SetEnabled(canBrowse)
     if view.query.clearButton then
@@ -310,14 +317,20 @@ local function UpdateControls()
     view.displayNext:SetEnabled(canBrowse and detail and displayIndex < detail.displayCount
         and (displayIndex < #displays or nextDisplay ~= 0) or false)
     view.place:SetEnabled(canPlace and detail and Supported("PREVIEW_START") or false)
-    view.save:SetEnabled(CanSavePlacement() or false)
-    view.cancel:SetEnabled(not busy and preview and Supported("PREVIEW_CANCEL") or false)
     view.delete:SetEnabled(canBrowse and Supported("DELETE_STAGE") and Supported("DELETE_CONFIRM") or false)
     view.confirmDelete:SetEnabled(not busy and deleteStage ~= nil)
     view.closeDelete:SetEnabled(not busy)
     view.placementControls:Update(preview and preview.desired, CanAdjustPlacement() or false)
-    view.inspector:Update(Supported("NPC_INSPECT"), view.activeTab == "GENERAL"
-        and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown())
+    -- A retry of an uncertain save must carry the exact stats originally submitted.
+    if generalContextChanged and not saving then
+        generalContextChanged = nil
+        view.inspector:ContextChanged()
+    end
+    view.inspector:Update(Supported("NPC_INSPECT"), Supported("NPC_STATS"), view.activeTab == "GENERAL",
+        not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
+        not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed))
+    view.save:SetEnabled(CanSavePlacement() or false)
+    view.cancel:SetEnabled((not busy and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
 end
 
 local function ClearDelete()
@@ -331,9 +344,11 @@ local function HandleError(operation, value, localMessage, moduleVersion)
     local spawnID = #fields == 2 and SpawnID(fields[2])
     if code == "SAVED_WITHOUT_LIVE_SPAWN" and spawnID then
         preview = nil
+        view.inspector:ClearDraft()
         Notice("Saved spawn " .. spawnID .. ". It could not be loaded in the world.")
     elseif code == "SAVE_UNCONFIRMED" and spawnID then
         preview = nil
+        view.inspector:ClearDraft()
         Notice("Save unconfirmed for spawn " .. spawnID .. ". Check the server before placing it again.")
     elseif code == "DELETED_WITH_CLEANUP_ERROR" and spawnID then
         ClearDelete()
@@ -343,7 +358,7 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         Notice("Delete unconfirmed for spawn " .. spawnID .. ". Check the server before trying again.")
     elseif code == "DISABLED" or (code == "FORBIDDEN"
         and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS"
-            or operation == "NPC_INSPECT")) then
+            or operation == "NPC_INSPECT" or operation == "NPC_STATS")) then
         local shown = view.frame:IsShown() or editor.IsConnectionShown()
         capabilities, catalog = nil, nil
         preview, previewStartUnconfirmed = nil, false
@@ -412,16 +427,16 @@ local function HandleError(operation, value, localMessage, moduleVersion)
         if code == "STALE_DELETE" or (operation == "DELETE_CONFIRM" and code ~= "PENDING" and not localMessage) then
             ClearDelete()
         end
-        Notice(localMessage or errors[code] or ("The request failed (" .. code .. ")."))
+        Notice(localMessage or errors[code] or editor.GetCreatureStatError(code) or ("The request failed (" .. code .. ")."))
     end
 end
 
-local function RequestGeneral(entry, offset, onReply)
+local function RequestGeneral(operation, args, onReply)
     generalInFlight = true
-    if editor.Request("NPC_INSPECT", { entry, "COMBAT", offset }, function(result, value, moduleVersion)
+    if editor.Request(operation, args, function(result, value, moduleVersion)
         generalInFlight = nil
         if result == "ERR" and (value == "FORBIDDEN" or value == "DISABLED") then
-            HandleError("NPC_INSPECT", value, nil, moduleVersion)
+            HandleError(operation, value, nil, moduleVersion)
         end
         onReply(result, value)
         -- The command that abandoned this read will resume the request queue.
@@ -1011,6 +1026,12 @@ end
 
 local function CancelPreview()
     if not preview then
+        if CanCancelDraft() then
+            view.inspector:ClearDraft()
+            if generalInFlight then editor.AbandonBackgroundRequest() end
+            Notice("Creature stat changes discarded.")
+            UpdateControls()
+        end
         return
     end
     Request("PREVIEW_CANCEL", { preview.token }, "Removing the preview...", function(value)
@@ -1018,6 +1039,7 @@ local function CancelPreview()
             return
         end
         preview = nil
+        view.inspector:ClearDraft()
         Notice("Preview canceled.")
         return true
     end)
@@ -1027,12 +1049,17 @@ local function SaveSpawn()
     if not CanSavePlacement() then
         return
     end
-    Request("SPAWN_SAVE", { preview.token, preview.revision }, "Saving the spawn...", function(value)
+    local args = { preview.token, preview.revision }
+    for _, value in ipairs(view.inspector:SaveArguments() or {}) do
+        args[#args + 1] = value
+    end
+    Request("SPAWN_SAVE", args, "Saving the spawn...", function(value)
         local spawnID = SpawnID(value)
         if not spawnID then
             return
         end
         preview = nil
+        view.inspector:ClearDraft()
         Notice("Saved spawn " .. spawnID .. ".")
         PlayKit(SOUNDKIT.IG_MAINMENU_OPTION)
         return true
@@ -1330,6 +1357,8 @@ local function CreateWorkspace()
         if view.activeTab == section.key then return end
         if view.activeTab == "POSITION" then
             view.placementControls:FinishEditing()
+        else
+            view.inspector:FinishEditing()
         end
         view.activeTab = section.key
         for _, property in ipairs(sections) do
@@ -1359,7 +1388,7 @@ local function CreateWorkspace()
     PanelTemplates_SetNumTabs(properties, #sections)
     PanelTemplates_SetTab(properties, 1)
 
-    view.inspector = editor.CreateCreatureInspector(generalPanel, RequestGeneral)
+    view.inspector = editor.CreateCreatureInspector(generalPanel, RequestGeneral, UpdateControls, Notice)
     view.placementControls = editor.CreatePlacementControls(positionPanel, SetPlacementValue, PlacementInteraction, ResetPlacement, Notice)
 
     local toolbar = CreateFrame("Frame", "WoWEditorCreatureActions", right)
@@ -1486,6 +1515,6 @@ inspectorEvents:SetScript("OnEvent", function(_, event)
         C_Timer.After(0, function() view.layout:Refresh() end)
         return
     end
-    view.inspector:ContextChanged()
+    generalContextChanged = true
     UpdateControls()
 end)

@@ -1689,6 +1689,7 @@ bool World::SetInitialWorldSettings()
     TC_LOG_INFO("server.loading", "Loading Creature Data...");
     sObjectMgr->LoadCreatures();
     sObjectMgr->LoadCreatureClassicSpawnLevels();                // must be after LoadCreatures()
+    sObjectMgr->LoadCreatureSpawnStatOverrides();                // must be after LoadCreatures()
 
     TC_LOG_INFO("server.loading", "Loading Temporary Summon Data...");
     sObjectMgr->LoadTempSummons();                               // must be after LoadCreatureTemplates() and LoadGameObjectTemplates()

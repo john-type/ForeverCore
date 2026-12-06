@@ -71,6 +71,10 @@ class TC_DATABASE_API TransactionBase
 
         std::size_t GetSize() const { return m_queries.size(); }
 
+        // Reconnecting invalidates the transaction. Never replay an individual
+        // statement outside it and report a failed COMMIT to the caller.
+        void RequireAtomicExecution() { _requireAtomicExecution = true; }
+
     protected:
         void AppendPreparedStatement(PreparedStatementBase* statement);
         void Cleanup();
@@ -78,6 +82,7 @@ class TC_DATABASE_API TransactionBase
 
     private:
         bool _cleanedUp;
+        bool _requireAtomicExecution = false;
 };
 
 template<typename T>

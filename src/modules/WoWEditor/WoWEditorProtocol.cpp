@@ -1,6 +1,7 @@
 #include "WoWEditorProtocol.h"
 #include <algorithm>
 #include <array>
+#include <charconv>
 
 namespace WoWEditor
 {
@@ -14,9 +15,9 @@ constexpr std::array<std::string_view, 7> CatalogOperations =
 {
     "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS", "NPC_INSPECT", "SPAWN_INSPECT"
 };
-constexpr std::array<std::string_view, 7> PlacementOperations =
+constexpr std::array<std::string_view, 8> PlacementOperations =
 {
-    "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_SET", "PREVIEW_CANCEL", "SPAWN_SAVE", "DELETE_STAGE", "DELETE_CONFIRM"
+    "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_SET", "PREVIEW_CANCEL", "SPAWN_SAVE", "DELETE_STAGE", "DELETE_CONFIRM", "NPC_STATS"
 };
 
 bool IsRequestId(std::string_view id)
@@ -136,7 +137,7 @@ std::optional<Request> ParseRequest(std::string_view payload)
     return Request{ id, operation, {}, hasArguments ? fields.substr(operationEnd + 1) : std::string_view{} };
 }
 
-Reply GetReply(Request const& request, bool enabled, bool authorized)
+Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable)
 {
     if (!enabled)
         return { false, "DISABLED" };
@@ -152,10 +153,41 @@ Reply GetReply(Request const& request, bool enabled, bool authorized)
     if (request.Operation == "GET_CAPABILITIES")
         return { true, "HELLO,PING,GET_CAPABILITIES" };
     if (request.Operation == "GET_EDITOR_CAPABILITIES")
-        return { true, "NPC_SEARCH,NPC_CATALOG,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,"
-            "SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM,NPC_INSPECT,SPAWN_INSPECT,NPC_CATALOG_SCROLL,PREVIEW_SET" };
+    {
+        constexpr std::string_view capabilities =
+            "NPC_SEARCH,NPC_CATALOG,NPC_DETAIL,NPC_DISPLAYS,PREVIEW_START,PREVIEW_ADJUST,PREVIEW_CANCEL,"
+            "SPAWN_SAVE,DELETE_STAGE,DELETE_CONFIRM,NPC_INSPECT,SPAWN_INSPECT,NPC_CATALOG_SCROLL,PREVIEW_SET,NPC_STATS";
+        static_assert(capabilities.size() <= PayloadBudget);
+        return { true, spawnStatsAvailable ? capabilities : capabilities.substr(0, capabilities.rfind(',')) };
+    }
 
     return { false, "UNKNOWN_OPERATION" };
+}
+
+std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments)
+{
+    Stats::Overrides overrides;
+    std::array fields{ &overrides.Level, &overrides.Health, &overrides.Mana, &overrides.Armor };
+    for (std::size_t index = 0; index < fields.size(); ++index)
+    {
+        std::size_t const delimiter = arguments.find('|');
+        if ((delimiter == std::string_view::npos) != (index == fields.size() - 1))
+            return std::nullopt;
+        std::string_view const field = arguments.substr(0, delimiter);
+        if (field.empty())
+            return std::nullopt;
+        if (field != "-")
+        {
+            std::uint32_t value;
+            auto const [end, error] = std::from_chars(field.data(), field.data() + field.size(), value);
+            if (error != std::errc{} || end != field.data() + field.size())
+                return std::nullopt;
+            *fields[index] = value;
+        }
+        if (delimiter != std::string_view::npos)
+            arguments.remove_prefix(delimiter + 1);
+    }
+    return overrides;
 }
 
 std::string FormatReply(Request const& request, Reply const& reply)

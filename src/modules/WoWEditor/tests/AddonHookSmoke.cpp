@@ -10,6 +10,7 @@ unsigned InspectorCalls = 0;
 unsigned PlacementCalls = 0;
 unsigned CleanupCalls = 0;
 unsigned WorldCalls = 0;
+bool SpawnStatsAvailable = false;
 }
 
 namespace WoWEditor::Catalog
@@ -45,6 +46,11 @@ CatalogReply Handle(Player&, std::string_view operation, std::string_view argume
         assert(arguments == "valid-token|1|3|9|-1|25");
         return { false, "PENDING" };
     }
+    if (operation == "NPC_STATS")
+    {
+        assert(arguments == "448|11|-|-|0");
+        return { true, "448|11|11|666|666|0|0|0|0" };
+    }
     assert(operation == "PREVIEW_CANCEL" && arguments == "valid-token");
     return { true, "CANCELED" };
 }
@@ -67,6 +73,7 @@ CatalogReply Handle(Player&, std::string_view operation, std::string_view argume
 
 namespace WoWEditor::Persistence
 {
+bool CanSaveStats() { return SpawnStatsAvailable; }
 void Update() { ++WorldCalls; }
 }
 
@@ -145,6 +152,9 @@ int main()
     std::string const placement = "Q|1|abcd1234|PREVIEW_SET|valid-token|1|3|9|-1|25";
     deliver(CHAT_MSG_WHISPER, "WoWEditor", placement, &sender);
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
+    std::string const stats = "Q|1|abcd1234|NPC_STATS|448|11|-|-|0";
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|FORBIDDEN" && PlacementCalls == 0);
 
     session.Security = SEC_GAMEMASTER;
     deliver(CHAT_MSG_WHISPER, "WoWEditor", templateInspect, &sender);
@@ -174,6 +184,20 @@ int main()
     assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|0|1|1,Wolf" && CatalogCalls == 3);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", placement, &sender);
     assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|PENDING" && PlacementCalls == 2);
+    std::string const capabilities = "Q|1|abcd1234|GET_EDITOR_CAPABILITIES";
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", capabilities, &sender);
+    assert(session.LastReply.ends_with(",PREVIEW_SET"));
+    SpawnStatsAvailable = true;
+    session.CanAddTempNpc = false;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", capabilities, &sender);
+    assert(session.LastReply.ends_with(",PREVIEW_SET"));
+    session.CanAddTempNpc = true;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", capabilities, &sender);
+    assert(session.LastReply.ends_with(",PREVIEW_SET,NPC_STATS"));
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.0|448|11|11|666|666|0|0|0|0" && PlacementCalls == 3);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", stats, &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.0|RATE_LIMITED" && PlacementCalls == 3);
     delete PlayerScript::Script;
     delete WorldScript::Script;
 }

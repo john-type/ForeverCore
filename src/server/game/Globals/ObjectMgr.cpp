@@ -751,6 +751,45 @@ std::pair<uint8, uint8> const* ObjectMgr::GetCreatureClassicSpawnLevel(ObjectGui
     return Trinity::Containers::MapGetValuePtr(_creatureClassicSpawnLevelStore, spawnId);
 }
 
+void ObjectMgr::LoadCreatureSpawnStatOverrides()
+{
+    // Existing realms can continue using stock spawns before applying the optional editor migration.
+    QueryResult schema = WorldDatabase.Query("SELECT "
+        "(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
+        "AND table_name = 'woweditor_creature_stat_override' AND column_name IN ('guid', 'level', 'maxHealth', 'maxMana', 'armor')) = 5 "
+        "AND (SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() "
+        "AND table_name IN ('creature', 'woweditor_creature_stat_override') AND engine = 'InnoDB') = 2");
+    _hasCreatureSpawnStatOverridesTable = schema && schema->Fetch()[0].GetUInt64() != 0;
+    if (!_hasCreatureSpawnStatOverridesTable)
+        return;
+
+    QueryResult rows = WorldDatabase.Query("SELECT guid, `level`, maxHealth, maxMana, armor FROM woweditor_creature_stat_override");
+    if (!rows)
+        return;
+
+    do
+    {
+        Field const* fields = rows->Fetch();
+        ObjectGuid::LowType const spawnId = fields[0].GetUInt64();
+        auto spawn = _creatureDataStore.find(spawnId);
+        if (spawn == _creatureDataStore.end())
+        {
+            TC_LOG_ERROR("sql.sql", "Ignoring stat overrides for nonexistent creature spawn {}", spawnId);
+            continue;
+        }
+
+        auto value = [](Field const& field) -> std::optional<uint32>
+        {
+            return field.IsNull() ? std::nullopt : std::optional<uint32>{ field.GetUInt32() };
+        };
+        CreatureSpawnStatOverrides overrides{ value(fields[1]), value(fields[2]), value(fields[3]), value(fields[4]) };
+        if (overrides.IsValid())
+            spawn->second.StatOverrides = overrides;
+        else
+            TC_LOG_ERROR("sql.sql", "Ignoring invalid stat overrides for creature spawn {}", spawnId);
+    } while (rows->NextRow());
+}
+
 ClassicCreatureStats const* ObjectMgr::GetCreatureClassicStats(uint32 entry) const
 {
     return Trinity::Containers::MapGetValuePtr(_creatureClassicStatsStore, entry);

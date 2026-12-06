@@ -1,6 +1,7 @@
 #ifndef WOW_EDITOR_PROTOCOL_H
 #define WOW_EDITOR_PROTOCOL_H
 
+#include "WoWEditorStats.h"
 #include <cstddef>
 #include <optional>
 #include <string>
@@ -41,8 +42,9 @@ struct CatalogReply
 // Returned views refer to the caller's payload or to fixed protocol strings.
 std::optional<Request> ParseRequest(std::string_view payload);
 Route GetRoute(std::string_view operation);
-Reply GetReply(Request const& request, bool enabled, bool authorized);
+Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable = false);
 std::string FormatReply(Request const& request, Reply const& reply);
+std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments);
 std::string EscapeField(std::string_view field);
 std::optional<std::string> UnescapeField(std::string_view field);
 std::string ClipField(std::string_view field, std::size_t encodedLimit);

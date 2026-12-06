@@ -141,6 +141,7 @@ struct Receipt
     uint32 Revision;
     std::optional<CatalogReply> Reply;
     Clock::time_point Expires;
+    Stats::Overrides SavedStats;
 };
 
 struct Session
@@ -157,6 +158,11 @@ std::unordered_map<ObjectGuid, Session> Sessions;
 uint64 UpdateTick = 0;
 
 CatalogReply Error(std::string_view code) { return { false, std::string(code) }; }
+
+std::string FormatStatRange(std::optional<Stats::Range> const& range)
+{
+    return range ? Trinity::StringFormat("{}|{}", range->Minimum, range->Maximum) : "-|-";
+}
 
 std::string MakeToken()
 {
@@ -196,6 +202,26 @@ std::optional<std::array<std::string_view, Count>> Split(std::string_view text)
             text.remove_prefix(delimiter + 1);
     }
     return fields;
+}
+
+CatalogReply ReadStats(Player const& player, std::string_view arguments)
+{
+    std::size_t const separator = arguments.find('|');
+    uint32 entry;
+    if (separator == std::string_view::npos || !ReadNumber(arguments.substr(0, separator), entry) || !entry)
+        return Error("BAD_REQUEST");
+    auto const overrides = ParseStatOverrides(arguments.substr(separator + 1));
+    if (!overrides)
+        return Error("BAD_REQUEST");
+    if (!Persistence::CanSaveStats())
+        return Error("STATS_UNAVAILABLE");
+
+    Stats::Evaluation const stats = Stats::Evaluate(player, entry, *overrides);
+    if (!stats.Error.empty())
+        return Error(stats.Error);
+
+    return { true, Trinity::StringFormat("{}|{}|{}|{}|{}|{}", entry, stats.Level.Minimum, stats.Level.Maximum,
+        FormatStatRange(stats.Health), FormatStatRange(stats.Mana), FormatStatRange(stats.Armor)) };
 }
 
 bool CanUseEditor(Player const& player)
@@ -623,12 +649,13 @@ CatalogReply PersistenceReply(Persistence::Result const& result)
     return Error("DATABASE_ERROR");
 }
 
-Persistence::Callback BeginMutation(Player const& player, Session& session, MutationKind kind, std::string token, uint32 revision = 0)
+Persistence::Callback BeginMutation(Player const& player, Session& session, MutationKind kind, std::string token,
+    uint32 revision = 0, Stats::Overrides const& savedStats = {})
 {
     constexpr std::size_t MaxReceipts = 8;
     if (session.Receipts.size() == MaxReceipts)
         session.Receipts.pop_front();
-    session.Receipts.push_back({ kind, token, revision, {}, {} });
+    session.Receipts.push_back({ kind, token, revision, {}, {}, savedStats });
 
     return [owner = player.GetGUID(), kind, token = std::move(token), revision](Persistence::Result result)
     {
@@ -650,13 +677,21 @@ Persistence::Callback BeginMutation(Player const& player, Session& session, Muta
 
 CatalogReply Save(Player& player, Session& session, std::string_view arguments)
 {
-    auto const fields = Split<2>(arguments);
+    std::size_t const firstSeparator = arguments.find('|');
+    std::size_t const statSeparator = firstSeparator == std::string_view::npos ? firstSeparator : arguments.find('|', firstSeparator + 1);
+    auto const fields = Split<2>(arguments.substr(0, statSeparator));
+    auto const overrides = statSeparator == std::string_view::npos ? std::optional{ Stats::Overrides{} } :
+        ParseStatOverrides(arguments.substr(statSeparator + 1));
     uint32 revision;
-    if (!fields || !ReadNumber((*fields)[1], revision))
+    if (!fields || !overrides || !ReadNumber((*fields)[1], revision))
         return Error("BAD_REQUEST");
     std::string_view const token = (*fields)[0];
     if (Receipt const* receipt = FindReceipt(session, MutationKind::Save, token, revision))
+    {
+        if (receipt->SavedStats != *overrides)
+            return Error("SAVE_STATS_CHANGED");
         return receipt->Reply.value_or(Error("PENDING"));
+    }
     if (!CanPreview(player))
         return Error("INVALID_CONTEXT");
     if (!HasPersistablePhase(player))
@@ -680,8 +715,16 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
     uint32 const entry = preview.Entry;
     uint32 const display = preview.RequestedDisplay;
     Position const position = preview.Current.Point;
-    Persistence::Save(entry, display, *player.GetMap(), position,
-        BeginMutation(player, session, MutationKind::Save, std::string(token), revision));
+    if (overrides->HasAny())
+    {
+        if (!Persistence::CanSaveStats())
+            return Error("STATS_UNAVAILABLE");
+        Stats::Evaluation const stats = Stats::Evaluate(player, entry, *overrides);
+        if (!stats.Error.empty())
+            return Error(stats.Error);
+    }
+    Persistence::Save(entry, display, *player.GetMap(), position, *overrides,
+        BeginMutation(player, session, MutationKind::Save, std::string(token), revision, *overrides));
     return FindReceipt(session, MutationKind::Save, token, revision)->Reply.value_or(Error("PENDING"));
 }
 
@@ -799,6 +842,12 @@ CatalogReply Handle(Player& player, std::string_view operation, std::string_view
 {
     if (!CanUseEditor(player))
         return Error("FORBIDDEN");
+    if (operation == "NPC_STATS")
+    {
+        if (!player.IsInWorld() || player.IsBeingTeleported())
+            return Error("INVALID_CONTEXT");
+        return ReadStats(player, arguments);
+    }
     Session& session = Sessions[player.GetGUID()];
     Expire(player, session, Clock::now());
 

@@ -1,0 +1,42 @@
+# WoWEditor spawn statistics
+
+Edit **Level**, **Health**, **Mana**, and **Armor** in **General** before or during placement. Press Enter or leave a field to submit a whole number. A highlighted field has an explicit override. Use its reset control to restore the natural value or **Reset to Default** to clear all four. An inherited Level can be a range. Setting an exact Level recalculates the inherited stats while keeping any explicit values you entered.
+
+Health and Mana are maximum values. Armor is the base value before temporary effects. A creature that uses a different resource keeps its native power type. For templates with area-based scaling, inherited values in General reflect your current area. They are recalculated for the saved spawn's location when it loads. The editor uses the same private, inert placement marker throughout, so the draft stats are reflected in General and take effect on the persistent creature created by **Save**. **Cancel** discards the draft. Stats apply to that spawn ID only. Other creatures using the same template keep their own values.
+
+## Install the update
+
+1. Update your `woweditor` checkout. Stop the worldserver and back up the world database.
+2. Open your world database in your SQL client and run the [spawn statistics migration](../sql/custom/world/2026_12_06_00_world_woweditor_spawn_stat_overrides.sql). It creates one optional table. For the MySQL command line, run the following from the repository root, substituting the database user and world database name from `WorldDatabaseInfo`.
+
+   ```bash
+   mysql -u YOUR_DATABASE_USER -p YOUR_WORLD_DATABASE < sql/custom/world/2026_12_06_00_world_woweditor_spawn_stat_overrides.sql
+   ```
+
+3. Rebuild with `BUILD_WOW_EDITOR=ON`, install the rebuilt worldserver, and start it. Keep `WoWEditor.Enable = 1` in the realm's `worldserver.conf.d/woweditor.conf`. [Worldserver build instructions](WoWEditor.md#download-and-build-the-module)
+4. Replace your installed `WoWEditor` addon folder with the one under `src/modules/WoWEditor/addon/`, then log in or run `/reload`. Open `/we` on a GM account and select a creature. If the server starts without the table or you connect to an older server, General remains read-only and ordinary placement remains available. Apply the migration and restart to enable editing.
+
+## Persistence and protocol
+
+`woweditor_creature_stat_override` holds one optional row per saved spawn. Each nullable field inherits the original calculation when it is `NULL`. The save verifies the spawn and its overrides before making it live. Creation, respawn, and grid reload use the saved values, including after a worldserver restart. An explicit level pins the creature's level. Explicit stats replace the calculated base values after the applicable template and realm modifiers. Runtime effects can still alter combat stats. Deleting the spawn removes its overrides.
+
+The addon detects `NPC_STATS` through `GET_EDITOR_CAPABILITIES`. `NPC_STATS|entry|level|health|mana|armor` previews the result of a draft. The four override positions use a whole number or `-` to inherit. The reply identifies the entry and gives a minimum and maximum for each stat, with `-|-` for an unavailable value. `SPAWN_SAVE|token|positionRevision` accepts the same four optional suffix fields. The server validates them again against the preview's template before writing. Older addons can continue submitting the original save request.
+
+## In-game acceptance checks
+
+1. On an outdoor map, select a creature with a level range. Enter an exact level and check that the inherited stats change. Enter a distinct Health value, change Level again, and verify that Health stays fixed. Reset Health, then reset all fields and verify the original values return. Try invalid values and confirm that they cannot be saved.
+2. Repeat with an ordinary mana-using creature and with a creature that uses another resource. Check that an unsupported Mana override is rejected. Test explicit zero Armor and, for a mana-using creature, zero Mana.
+3. Set a draft before clicking **Preview NPC**. Move the marker in Position, return to General, edit again, and save. Record the returned spawn ID. Target the live creature out of combat and use `.npc info` to compare Level, maximum Health, and Armor with the confirmed values. For a mana creature, inspect its maximum Mana with `/run print(UnitPowerMax("target", 0))`. Place another creature of the same template with defaults and verify that it is unaffected.
+4. Kill and let the saved creature respawn. Leave long enough for its grid to unload, return, and check it again. Restart the worldserver and confirm the same spawn ID, position, and overrides. Test both all-four overrides and a mixture of explicit and inherited stats.
+5. Verify **Cancel** leaves no spawn or override row. Delete the test spawn with **Delete Spawn** and confirm that both rows are gone while the default spawn and the template remain. Repeat the permission check with a regular account. Use a disposable test realm for any database failure simulation.
+
+Use a known test spawn ID to check the saved values or the result of deletion in your SQL client.
+
+```sql
+SELECT c.guid, c.id, o.level, o.maxHealth, o.maxMana, o.armor
+FROM creature AS c
+LEFT JOIN woweditor_creature_stat_override AS o ON o.guid = c.guid
+WHERE c.guid = YOUR_TEST_SPAWN_ID;
+```
+
+Automated tests exercise the protocol and addon with a simulated client. The live checks above cover Forever client focus and layout behavior, the realm's actual Classic data, and the worldserver's creature lifecycle against your database.

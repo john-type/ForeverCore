@@ -19,6 +19,7 @@
 #define CreatureData_h__
 
 #include "Common.h"
+#include "CreatureSpawnStatOverrides.h"
 #include "DBCEnums.h"
 #include "EnumFlag.h"
 #include "Optional.h"
@@ -636,6 +637,7 @@ struct CreatureData : public SpawnData
     Optional<uint32> unit_flags;                                  // enum UnitFlags mask values
     Optional<uint32> unit_flags2;                                 // enum UnitFlags2 mask values
     Optional<uint32> unit_flags3;                                 // enum UnitFlags3 mask values
+    CreatureSpawnStatOverrides StatOverrides;
 };
 
 struct CreatureModelInfo

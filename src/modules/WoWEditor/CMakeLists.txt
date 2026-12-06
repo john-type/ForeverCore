@@ -16,7 +16,8 @@ add_library(wow-editor STATIC
   WoWEditorPlacement.h
   WoWEditorProtocol.cpp
   WoWEditorProtocol.h
-  WoWEditorScripts.cpp)
+  WoWEditorScripts.cpp
+  WoWEditorStats.h)
 
 target_link_libraries(wow-editor
   PRIVATE

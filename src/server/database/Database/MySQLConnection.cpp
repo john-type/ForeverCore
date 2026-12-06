@@ -188,6 +188,11 @@ bool MySQLConnection::PrepareStatements()
 
 bool MySQLConnection::Execute(char const* sql)
 {
+    return Execute(sql, nullptr);
+}
+
+bool MySQLConnection::Execute(char const* sql, uint32* transactionError)
+{
     if (!m_Mysql)
         return false;
 
@@ -201,8 +206,8 @@ bool MySQLConnection::Execute(char const* sql)
             TC_LOG_INFO("sql.sql", "SQL: {}", sql);
             TC_LOG_ERROR("sql.sql", "[{}] {}", lErrno, mysql_error(m_Mysql));
 
-            if (_HandleMySQLErrno(lErrno))  // If it returns true, an error was handled successfully (i.e. reconnection)
-                return Execute(sql);       // Try again
+            if (HandleExecuteError(lErrno, transactionError))
+                return Execute(sql, transactionError);
 
             return false;
         }
@@ -214,6 +219,11 @@ bool MySQLConnection::Execute(char const* sql)
 }
 
 bool MySQLConnection::Execute(PreparedStatementBase* stmt)
+{
+    return Execute(stmt, nullptr);
+}
+
+bool MySQLConnection::Execute(PreparedStatementBase* stmt, uint32* transactionError)
 {
     if (!m_Mysql)
         return false;
@@ -232,25 +242,23 @@ bool MySQLConnection::Execute(PreparedStatementBase* stmt)
 
     if (mysql_stmt_bind_param(msql_STMT, msql_BIND))
     {
-        uint32 lErrno = mysql_errno(m_Mysql);
+        uint32 lErrno = transactionError ? mysql_stmt_errno(msql_STMT) : mysql_errno(m_Mysql);
         TC_LOG_ERROR("sql.sql", "SQL(p): {}\n [ERROR]: [{}] {}", m_mStmt->getQueryString(), lErrno, mysql_stmt_error(msql_STMT));
 
-        if (_HandleMySQLErrno(lErrno))  // If it returns true, an error was handled successfully (i.e. reconnection)
-            return Execute(stmt);       // Try again
-
         m_mStmt->ClearParameters();
+        if (HandleExecuteError(lErrno, transactionError))
+            return Execute(stmt, transactionError);
         return false;
     }
 
     if (mysql_stmt_execute(msql_STMT))
     {
-        uint32 lErrno = mysql_errno(m_Mysql);
+        uint32 lErrno = transactionError ? mysql_stmt_errno(msql_STMT) : mysql_errno(m_Mysql);
         TC_LOG_ERROR("sql.sql", "SQL(p): {}\n [ERROR]: [{}] {}", m_mStmt->getQueryString(), lErrno, mysql_stmt_error(msql_STMT));
 
-        if (_HandleMySQLErrno(lErrno))  // If it returns true, an error was handled successfully (i.e. reconnection)
-            return Execute(stmt);       // Try again
-
         m_mStmt->ClearParameters();
+        if (HandleExecuteError(lErrno, transactionError))
+            return Execute(stmt, transactionError);
         return false;
     }
 
@@ -258,6 +266,13 @@ bool MySQLConnection::Execute(PreparedStatementBase* stmt)
 
     m_mStmt->ClearParameters();
     return true;
+}
+
+bool MySQLConnection::HandleExecuteError(uint32 error, uint32* transactionError)
+{
+    if (transactionError)
+        *transactionError = error;
+    return _HandleMySQLErrno(error) && !transactionError;
 }
 
 bool MySQLConnection::_Query(PreparedStatementBase* stmt, MySQLPreparedStatement** mysqlStmt, MySQLResult** pResult, uint64* pRowCount, uint32* pFieldCount)
@@ -392,14 +407,17 @@ int MySQLConnection::ExecuteTransaction(std::shared_ptr<TransactionBase> transac
     if (queries.empty())
         return -1;
 
-    BeginTransaction();
+    uint32 transactionError = 0;
+    uint32* const errorOnReconnect = transaction->_requireAtomicExecution ? &transactionError : nullptr;
+    if (!Execute("START TRANSACTION", errorOnReconnect) && errorOnReconnect)
+        return transactionError ? int(transactionError) : -1;
 
     for (auto itr = queries.begin(); itr != queries.end(); ++itr)
     {
-        if (!std::visit([this](auto&& data) { return this->Execute(TransactionData::ToExecutable(data)); }, itr->query))
+        if (!std::visit([this, errorOnReconnect](auto&& data) { return Execute(TransactionData::ToExecutable(data), errorOnReconnect); }, itr->query))
         {
             TC_LOG_WARN("sql.sql", "Transaction aborted. {} queries not executed.", queries.size());
-            int errorCode = GetLastError();
+            int errorCode = errorOnReconnect ? (transactionError ? int(transactionError) : -1) : GetLastError();
             RollbackTransaction();
             return errorCode;
         }
@@ -410,7 +428,11 @@ int MySQLConnection::ExecuteTransaction(std::shared_ptr<TransactionBase> transac
     // This is done in calling functions DatabaseWorkerPool<T>::DirectCommitTransaction and TransactionTask::Execute,
     // and not while iterating over every element.
 
-    CommitTransaction();
+    if (!Execute("COMMIT", errorOnReconnect) && errorOnReconnect)
+    {
+        RollbackTransaction();
+        return transactionError ? int(transactionError) : -1;
+    }
     return 0;
 }
 

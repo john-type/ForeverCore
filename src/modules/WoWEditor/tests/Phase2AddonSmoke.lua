@@ -485,6 +485,7 @@ local capabilities = "NPC_CATALOG," .. legacyCapabilities
 local scrollingCapabilities = "NPC_CATALOG_SCROLL," .. capabilities
 local sliderCapabilities = "PREVIEW_SET," .. scrollingCapabilities
 local inspectorCapabilities = "NPC_INSPECT,SPAWN_INSPECT," .. sliderCapabilities
+local editableStatCapabilities = "NPC_STATS," .. inspectorCapabilities
 
 local function CatalogName(offset)
     return ("Harbor creature %05d"):format(offset + 1)
@@ -1353,6 +1354,8 @@ do
     Advance(0.26)
     assert(#messages == statsComplete, "General needs no further requests once its four values are known.")
     assert(HasStat("Level", "11 – 12") and HasStat("Health", "666 – 721") and HasStat("Mana", "0") and HasStat("Armor", "518"))
+    local legacyLevel = FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorStatLevel" end)
+    assert(not legacyLevel or not legacyLevel:IsEnabled(), "Older servers must retain a read-only General view.")
     assert(not HasText("Unbuffed creature baseline") and not HasText("Classic table") and not HasText("Health rate")
         and not FindWidget("Button", IsPageButton), "General must keep diagnostics and pagination out of sight.")
 
@@ -1473,6 +1476,153 @@ end
 
 do
     LoadAddon(true)
+    Reply(LastRequest("HELLO"), "OK", "HELLO")
+    Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", editableStatCapabilities)
+    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|2|37|101,Raven|202,Harbor Wolf")
+
+    local ravenDefaults = "101|12|14|210|280|0|15|180|220"
+    local wolfDefaults = "202|17|17|350|350|-|-|270|270"
+    local function SelectTemplate(entry, name, display, defaults)
+        Click(Row(name))
+        Reply(LastRequest("NPC_DETAIL|" .. entry), "OK", entry .. "|" .. name .. "||1|0|14|1")
+        local before = #messages
+        Reply(LastRequest("NPC_DISPLAYS|" .. entry .. "|0"), "OK", "0|" .. display)
+        Reply(ExpectNewRequest(before, "NPC_STATS|" .. entry .. "|-|-|-|-"), "OK", defaults)
+    end
+
+    SelectTemplate(101, "Raven", 77, ravenDefaults)
+    local general = NamedWidget("Button", "WoWEditorInspectorGeneral")
+    local position = NamedWidget("Button", "WoWEditorInspectorPosition")
+    local level = NamedWidget("EditBox", "WoWEditorStatLevel")
+    local health = NamedWidget("EditBox", "WoWEditorStatHealth")
+    local mana = NamedWidget("EditBox", "WoWEditorStatMana")
+    local armor = NamedWidget("EditBox", "WoWEditorStatArmor")
+    assert(HasText("210 – 280") and HasText("180 – 220"), "General must show inherited stat ranges.")
+
+    local beforeLevel = #messages
+    level:SetFocus()
+    level:TypeText("42")
+    Click(position)
+    Reply(ExpectNewRequest(beforeLevel, "NPC_STATS|101|42|-|-|-"), "OK", "101|42|42|670|670|95|95|320|320")
+    Click(general)
+    assert(level:GetText() == "42" and Button("Preview NPC"):IsEnabled())
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|101|0"), "OK", "stat_preview|1|101|77|103.25|200.01|12.75|45.0")
+    assert(level:GetText() == "42" and Button("Save"):IsEnabled(), "A validated draft must carry into the preview.")
+
+    local beforeInvalid = #messages
+    health:SetFocus()
+    health:TypeText("0")
+    assert(not Button("Save"):IsEnabled(), "An uncommitted stat input must lock Save.")
+    Fire(health, "OnEnterPressed")
+    Advance(0.26)
+    assert(#messages == beforeInvalid and health:GetText() ~= "0" and Button("Save"):IsEnabled(),
+        "Zero health must be rejected locally without losing the earlier validated draft.")
+
+    Click(position)
+    local lateral = NamedWidget("Slider", "WoWEditorPlacementLateral")
+    local beforeMove = #messages
+    EnterExact(NamedWidget("EditBox", "WoWEditorPlacementLateralValue"), "2.7")
+    local move = ExpectNewRequest(beforeMove, "PREVIEW_SET|stat_preview|1|27|0|0|0")
+    Click(general)
+    health:SetFocus()
+    health:TypeText("5000")
+    health:ClearFocus()
+    EnterExact(mana, "0")
+    EnterExact(armor, "515")
+    assert(#messages == beforeMove + 1 and not Button("Save"):IsEnabled(), "Stat edits must queue behind the outstanding pose update.")
+
+    local beforeStats = #messages
+    Reply(move, "OK", "stat_preview|2|101|77|105.16|198.10|13.25|45.0")
+    local draft = ExpectNewRequest(beforeStats, "NPC_STATS|101|42|5000|0|515")
+    assert(not Button("Save"):IsEnabled(), "Settling placement must leave Save blocked until the latest stat draft is validated.")
+    Reply(draft, "OK", "101|42|42|5000|5000|0|0|515|515")
+    assert(Button("Save"):IsEnabled() and mana:GetText() == "0")
+
+    local beforeArmorReset = #messages
+    Click(NamedWidget("Button", "WoWEditorStatResetArmor"))
+    local armorReset = ExpectNewRequest(beforeArmorReset, "NPC_STATS|101|42|5000|0|-")
+    assert(not Button("Save"):IsEnabled())
+    Reply(armorReset, "OK", "101|42|42|5000|5000|0|0|320|320")
+
+    local beforeRejected = #messages
+    EnterExact(health, "5001")
+    local rejected = ExpectNewRequest(beforeRejected, "NPC_STATS|101|42|5001|0|-")
+    assert(not Button("Save"):IsEnabled())
+    Reply(rejected, "ERR", "INVALID_HEALTH")
+    assert(health:GetText() == "5000" and Button("Save"):IsEnabled(),
+        "A server-rejected edit must restore the previous validated health before enabling Save.")
+    Click(position)
+    assert(lateral:GetValue() == 2.7, "Validating and resetting stat values must preserve the last acknowledged pose.")
+    Click(general)
+
+    Click(Button("Save"))
+    local save = LastRequest("SPAWN_SAVE|stat_preview|2|42|5000|0|-")
+    local beforeSaveTimeout = #messages
+    assert(not health:IsVisible() or not health:IsEnabled(), "An outstanding Save must freeze the confirmed stat payload.")
+    Event("ZONE_CHANGED")
+    Advance(5.1)
+    Event("ZONE_CHANGED_NEW_AREA")
+    Advance(0.26)
+    assert(#messages == beforeSaveTimeout and (not health:IsVisible() or not health:IsEnabled()),
+        "Context refresh and editing must wait while a Save result is uncertain.")
+    Click(Button("Save"))
+    local retriedSave = ExpectNewRequest(beforeSaveTimeout, save.command)
+    assert(retriedSave.id ~= save.id, "A manual Save retry must reuse the exact token, pose revision and stat fields.")
+    Reply(save, "OK", "18446744073709551611")
+    local beforeSaved = #messages
+    Reply(retriedSave, "OK", "18446744073709551613")
+    Reply(ExpectNewRequest(beforeSaved, "NPC_STATS|101|-|-|-|-"), "OK", ravenDefaults)
+    assert(HasText("Saved spawn 18446744073709551613") and not Button("Save"):IsEnabled())
+
+    local beforeArmor = #messages
+    EnterExact(armor, "331")
+    local abandonedStats = ExpectNewRequest(beforeArmor, "NPC_STATS|101|-|-|-|331")
+    SelectTemplate(202, "Harbor Wolf", 88, wolfDefaults)
+    Reply(abandonedStats, "OK", "101|12|14|210|280|0|15|331|331")
+    assert(armor:GetText() ~= "331", "Selecting another template must discard the earlier draft.")
+
+    local beforeWolf = #messages
+    EnterExact(health, "770")
+    Reply(ExpectNewRequest(beforeWolf, "NPC_STATS|202|-|770|-|-"), "OK", "202|17|17|770|770|-|-|270|270")
+    local beforeReset = #messages
+    Click(NamedWidget("Button", "WoWEditorStatsReset"))
+    Reply(ExpectNewRequest(beforeReset, "NPC_STATS|202|-|-|-|-"), "OK", wolfDefaults)
+    assert(health:GetText() ~= "770", "Reset to Default must discard the custom health value.")
+
+    local beforeUnplaced = #messages
+    EnterExact(armor, "333")
+    local unplaced = ExpectNewRequest(beforeUnplaced, "NPC_STATS|202|-|-|-|333")
+    local beforeDismissed = #messages
+    Click(Button("Cancel"))
+    local reread = ExpectNewRequest(beforeDismissed, "NPC_STATS|202|-|-|-|-")
+    Reply(unplaced, "OK", "202|17|17|350|350|-|-|333|333")
+    Reply(reread, "OK", wolfDefaults)
+    assert(armor:GetText() ~= "333" and not Button("Cancel"):IsEnabled(),
+        "Cancel before placing a preview must dismiss the draft without sending PREVIEW_CANCEL.")
+
+    local beforeCancelDraft = #messages
+    EnterExact(armor, "444")
+    Reply(ExpectNewRequest(beforeCancelDraft, "NPC_STATS|202|-|-|-|444"), "OK", "202|17|17|350|350|-|-|444|444")
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|202|0"), "OK", "cancel_stats|1|202|88|103.25|200.01|12.75|45.0")
+    Click(Button("Cancel"))
+    local cancel = LastRequest("PREVIEW_CANCEL|cancel_stats")
+    local beforeCanceled = #messages
+    Reply(cancel, "OK", "CANCELED")
+    Advance(0.26)
+    if #messages > beforeCanceled then
+        Reply(LastRequest("NPC_STATS|202|-|-|-|-"), "OK", wolfDefaults)
+    end
+    assert(armor:GetText() ~= "444", "Cancel must discard active stat overrides.")
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|202|0"), "OK", "inherited_stats|1|202|88|103.25|200.01|12.75|45.0")
+    Click(Button("Save"))
+    Reply(LastRequest("SPAWN_SAVE|inherited_stats|1"), "OK", "18446744073709551612")
+end
+
+do
+    LoadAddon(true)
     UIParent:SetSize(1600, 900)
     Reply(LastRequest("HELLO"), "OK", "HELLO")
     Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
@@ -1563,4 +1713,4 @@ assert(Button("Save"):IsEnabled() and Button("Cancel"):IsEnabled(), "An older se
 Click(Button("Cancel"))
 Reply(LastRequest("PREVIEW_CANCEL|legacy_preview"), "OK", "CANCELED")
 
-print("Passed: Phase 2 negotiation, catalog, header portrait, companion model and saved layout, General and Position tabs, global toolbar, placement, save and staged deletion in the mocked client")
+print("Passed: Phase 2 negotiation, catalog, header portrait, model and layout, General stat editing, Position, placement, save and staged deletion in the mocked client")

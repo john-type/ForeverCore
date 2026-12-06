@@ -102,6 +102,9 @@ class TC_DATABASE_API MySQLConnection
         bool                                 m_prepareError;  //!< Was there any error while preparing statements?
 
     private:
+        bool Execute(char const* sql, uint32* transactionError);
+        bool Execute(PreparedStatementBase* stmt, uint32* transactionError);
+        bool HandleExecuteError(uint32 error, uint32* transactionError);
         bool _HandleMySQLErrno(uint32 errNo, uint8 attempts = 5);
 
         struct WorkerThread;

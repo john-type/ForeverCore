@@ -65,6 +65,7 @@ private:
     {
         Clock::time_point NextSearch;
         Clock::time_point NextPlacement;
+        Clock::time_point NextStats;
     };
 
     WoWEditor::CatalogReply Dispatch(Player& player, WorldSession& session, WoWEditor::Request const& request, bool enabled, bool authorized)
@@ -72,16 +73,19 @@ private:
         WoWEditor::Route const route = WoWEditor::GetRoute(request.Operation);
         if (route == WoWEditor::Route::Control || !enabled || !authorized || !request.Error.empty())
         {
-            WoWEditor::Reply const reply = WoWEditor::GetReply(request, enabled, authorized);
+            bool const spawnStatsAvailable = enabled && authorized && request.Operation == "GET_EDITOR_CAPABILITIES" &&
+                WoWEditor::Persistence::CanSaveStats() && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
+            WoWEditor::Reply const reply = WoWEditor::GetReply(request, enabled, authorized, spawnStatsAvailable);
             return { reply.Ok, std::string(reply.Value) };
         }
 
         bool const search = request.Operation == "NPC_SEARCH" || request.Operation == "NPC_CATALOG" ||
             request.Operation == "NPC_CATALOG_SCROLL";
+        bool const stats = request.Operation == "NPC_STATS";
         if (search || route == WoWEditor::Route::Placement)
         {
             Limits& limits = _limits[session.GetAccountId()];
-            Clock::time_point& next = search ? limits.NextSearch : limits.NextPlacement;
+            Clock::time_point& next = search ? limits.NextSearch : (stats ? limits.NextStats : limits.NextPlacement);
             Clock::time_point const now = Clock::now();
             if (now < next && request.Operation != "PREVIEW_CANCEL")
                 return { false, "RATE_LIMITED" };

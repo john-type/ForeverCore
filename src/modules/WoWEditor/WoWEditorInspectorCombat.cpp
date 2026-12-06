@@ -1,4 +1,5 @@
 #include "WoWEditorInspector.h"
+#include "WoWEditorStats.h"
 #include "Creature.h"
 #include "DB2Stores.h"
 #include "Map.h"
@@ -11,10 +12,12 @@
 #include <cmath>
 #include <limits>
 
-namespace WoWEditor::Inspector
+namespace WoWEditor
 {
 namespace
 {
+using Inspector::LevelRange;
+
 struct CreatureRates : private Creature
 {
     using Creature::GetHealthMod;
@@ -152,6 +155,93 @@ float ClassicHealthBoost(uint8 level, Map const* map)
     return 1.0f;
 }
 
+struct StatContext
+{
+    Map const* Location;
+    CreatureTemplate const& Template;
+    CreatureDifficulty const& Difficulty;
+    int32 ContentTuning;
+    ClassicCreatureStats const* Classic;
+    PowerContext Power;
+
+    float Expected(ExpectedStatType stat, uint8 level) const
+    {
+        return sDB2Manager.EvaluateExpectedStat(stat, level, Difficulty.GetHealthScalingExpansion(), ContentTuning, Classes(Template.unit_class), 0);
+    }
+};
+
+struct BaseValues
+{
+    CreatureBaseStats const* ClassStats;
+    ClassicCreatureClassLevelStats const* ClassicClass;
+    float ClassicBoost = 1.0f;
+    bool ForeverHealth = false;
+    std::optional<uint32> Health;
+    std::optional<uint32> Armor;
+    std::optional<uint32> Power;
+};
+
+std::optional<uint32> CheckedStat(double value, uint32 maximum)
+{
+    if (!std::isfinite(value) || value < 0.0 || value > maximum)
+        return std::nullopt;
+    return static_cast<uint32>(value);
+}
+
+BaseValues CalculateBaseValues(uint8 level, StatContext const& context)
+{
+    uint8 const unitClass = static_cast<uint8>(context.Template.unit_class);
+    BaseValues values{};
+    values.ClassStats = CreatureBaseStats::GetBaseStats(level, unitClass);
+    values.ClassicClass = context.Classic ? sObjectMgr->GetCreatureClassicClassLevelStats(level, unitClass) : nullptr;
+
+    float const healthRate = CreatureRates::GetHealthMod(context.Template.Classification);
+    double health;
+    double armor;
+    double mana = values.ClassStats->BaseMana;
+    if (auto const* classicClass = values.ClassicClass)
+    {
+        values.ForeverHealth = sWorld->getBoolConfig(CONFIG_CLASSIC_FOREVER_CREATURE_HEALTH) && classicClass->HealthForever;
+        uint32 const baseHealth = values.ForeverHealth ? classicClass->HealthForever : classicClass->Health;
+        values.ClassicBoost = ClassicHealthBoost(level, context.Location);
+        health = std::round(healthRate * baseHealth * context.Classic->HealthMultiplier * values.ClassicBoost);
+        armor = std::trunc(classicClass->Armor * context.Classic->ArmorMultiplier);
+        mana = std::round(classicClass->Mana * context.Classic->ManaMultiplier);
+    }
+    else
+    {
+        double const baseHealth = std::ceil(double(context.Expected(ExpectedStatType::CreatureHealth, level)) * context.Difficulty.HealthModifier);
+        health = std::trunc(float(baseHealth) * healthRate);
+        armor = std::trunc(context.Expected(ExpectedStatType::CreatureArmor, level) * context.Difficulty.ArmorModifier);
+    }
+
+    constexpr uint32 MaxHealth = std::numeric_limits<uint32>::max();
+    constexpr uint32 MaxSignedStat = std::numeric_limits<int32>::max();
+    values.Health = CheckedStat(health, MaxHealth);
+    if (values.Health && !*values.Health)
+        values.Health = 1; // Unit::SetMaxHealth clamps an otherwise empty maximum.
+    values.Armor = CheckedStat(armor, MaxSignedStat);
+
+    Powers const power = context.Power.Displayed;
+    PowerTypeEntry const* powerData = sDB2Manager.GetPowerTypeEntry(power);
+    double basePower = 0;
+    if (!powerData || powerData->GetFlags().HasFlag(PowerTypeFlags::IsUsedByNPCs))
+    {
+        if (power == POWER_MANA)
+        {
+            if (!CheckedStat(mana, MaxHealth))
+                return values;
+            basePower = mana;
+        }
+        else if (powerData && power != POWER_HAPPINESS)
+            basePower = powerData->MaxBasePower;
+    }
+
+    float const powerScale = !values.ClassicClass && context.Power.Initial == power ? context.Difficulty.ManaModifier : 1.0f;
+    values.Power = CheckedStat(std::round(float(basePower) * powerScale), MaxSignedStat);
+    return values;
+}
+
 struct CombatRanges
 {
     Range Health, Armor, Power, Melee, OffHand, Ranged, AttackPower, RangedAttackPower;
@@ -162,34 +252,31 @@ struct CombatRanges
     bool UsedVanillaHealth = false;
 };
 
-void AddLevelStats(CombatRanges& ranges, uint8 level, Map const* map, CreatureTemplate const& creature, CreatureDifficulty const& difficulty,
-    int32 contentTuning, ClassicCreatureStats const* classic, ObjectMgr::CreatureClassicMelee const* classicMelee,
-    uint32 meleeMs, uint32 rangedMs, PowerContext power)
+void AddLevelStats(CombatRanges& ranges, uint8 level, StatContext const& context,
+    ObjectMgr::CreatureClassicMelee const* classicMelee, uint32 meleeMs, uint32 rangedMs)
 {
-    auto const* classStats = CreatureBaseStats::GetBaseStats(level, creature.unit_class);
-    ranges.AttackPower.Add(classStats->AttackPower);
-    ranges.RangedAttackPower.Add(classStats->RangedAttackPower);
+    BaseValues const values = CalculateBaseValues(level, context);
+    ranges.AttackPower.Add(values.ClassStats->AttackPower);
+    ranges.RangedAttackPower.Add(values.ClassStats->RangedAttackPower);
+    if (values.Health)
+        ranges.Health.Add(*values.Health);
+    if (values.Armor)
+        ranges.Armor.Add(*values.Armor);
+    if (values.Power)
+        ranges.Power.Add(*values.Power);
 
-    auto const* classicClass = classic ? sObjectMgr->GetCreatureClassicClassLevelStats(level, creature.unit_class) : nullptr;
-    float const healthRate = CreatureRates::GetHealthMod(creature.Classification);
-    double mana = classStats->BaseMana;
+    auto const* classic = context.Classic;
     Hit melee;
     Hit offHand;
     Hit ranged;
 
-    if (classicClass)
+    if (auto const* classicClass = values.ClassicClass)
     {
         ranges.UsedClassic = true;
-        bool const foreverHealth = sWorld->getBoolConfig(CONFIG_CLASSIC_FOREVER_CREATURE_HEALTH) && classicClass->HealthForever;
-        ranges.UsedForeverHealth |= foreverHealth;
-        ranges.UsedVanillaHealth |= !foreverHealth;
-        uint32 const baseHealth = foreverHealth ? classicClass->HealthForever : classicClass->Health;
-        float const boost = ClassicHealthBoost(level, map);
-        ranges.ClassicHealthScale.Add(boost);
-        ranges.Health.Add(std::max(1.0f, std::round(healthRate * baseHealth * classic->HealthMultiplier * boost)));
-        ranges.Armor.Add(std::trunc(classicClass->Armor * classic->ArmorMultiplier));
-        mana = std::round(classicClass->Mana * classic->ManaMultiplier);
-        float const damageRate = Creature::GetDamageMod(creature.Classification);
+        ranges.UsedForeverHealth |= values.ForeverHealth;
+        ranges.UsedVanillaHealth |= !values.ForeverHealth;
+        ranges.ClassicHealthScale.Add(values.ClassicBoost);
+        float const damageRate = Creature::GetDamageMod(context.Template.Classification);
         melee = RandomHit(classicClass->MeleeDamage * classic->DamageMultiplier * damageRate, classic->DamageVariance);
         offHand = melee.Scale(0.5f);
         ranged = RandomHit(classicClass->RangedDamage * classic->DamageMultiplier * damageRate, classic->DamageVariance);
@@ -197,20 +284,12 @@ void AddLevelStats(CombatRanges& ranges, uint8 level, Map const* map, CreatureTe
     else
     {
         ranges.UsedExpected = true;
-        auto expected = [&](ExpectedStatType stat)
-        {
-            return sDB2Manager.EvaluateExpectedStat(stat, level, difficulty.GetHealthScalingExpansion(), contentTuning, Classes(creature.unit_class), 0);
-        };
-        double const baseHealth = std::ceil(double(expected(ExpectedStatType::CreatureHealth)) * difficulty.HealthModifier);
-        ranges.Health.Add(std::trunc(float(baseHealth) * healthRate));
-        ranges.Armor.Add(std::trunc(expected(ExpectedStatType::CreatureArmor) * difficulty.ArmorModifier));
-
-        float const baseDamage = expected(ExpectedStatType::CreatureAutoAttackDps);
+        float const baseDamage = context.Expected(ExpectedStatType::CreatureAutoAttackDps, level);
         Hit const baseHit = { baseDamage * 0.86f, baseDamage * 1.14f };
         // A missing class-level row uses ExpectedStats, but a Classic template still uses per-hit rules.
-        melee = classic ? baseHit : baseHit.Scale(difficulty.DamageModifier).Scale(float(meleeMs) / 1000.0f);
+        melee = classic ? baseHit : baseHit.Scale(context.Difficulty.DamageModifier).Scale(float(meleeMs) / 1000.0f);
         offHand = melee;
-        ranged = classic ? baseHit : baseHit.Scale(difficulty.DamageModifier).Scale(float(rangedMs) / 1000.0f);
+        ranged = classic ? baseHit : baseHit.Scale(context.Difficulty.DamageModifier).Scale(float(rangedMs) / 1000.0f);
     }
 
     if (classicMelee && classicMelee->DamageMax > 0.0f)
@@ -221,15 +300,35 @@ void AddLevelStats(CombatRanges& ranges, uint8 level, Map const* map, CreatureTe
     ranges.Melee.Add(melee);
     ranges.OffHand.Add(offHand.Scale(0.5f));
     ranges.Ranged.Add(ranged);
-
-    PowerTypeEntry const* powerData = GetNpcPower(power.Displayed);
-    double const basePower = power.Displayed == POWER_MANA ? mana
-        : powerData && power.Displayed != POWER_HAPPINESS ? powerData->MaxBasePower : 0;
-    float const powerScale = !classicClass && power.Initial == power.Displayed ? difficulty.ManaModifier : 1.0f;
-    ranges.Power.Add(std::round(float(basePower) * powerScale));
-}
 }
 
+struct StatBounds
+{
+    void Add(std::optional<uint32> value)
+    {
+        if (!value)
+        {
+            Complete = false;
+            return;
+        }
+        Values.Minimum = std::min(Values.Minimum, *value);
+        Values.Maximum = std::max(Values.Maximum, *value);
+    }
+
+    std::optional<Stats::Range> Get() const
+    {
+        if (!Complete || Values.Minimum > Values.Maximum)
+            return std::nullopt;
+        return Values;
+    }
+
+    Stats::Range Values{ std::numeric_limits<uint32>::max(), 0 };
+    bool Complete = true;
+};
+}
+
+namespace Inspector
+{
 std::optional<LevelRange> GetTemplateLevelRange(Player const& player, CreatureTemplate const& creature)
 {
     Map const* map = player.FindMap();
@@ -271,8 +370,9 @@ void AddCombatRows(Rows& rows, Player const& player, CreatureTemplate const& cre
     if (levels)
     {
         CombatRanges ranges;
+        StatContext const context{ map, creature, difficulty, levels->ContentTuning, classic, power };
         for (unsigned level = levels->Range.Minimum; level <= levels->Range.Maximum; ++level)
-            AddLevelStats(ranges, uint8(level), map, creature, difficulty, levels->ContentTuning, classic, classicMelee, meleeMs, rangedMs, power);
+            AddLevelStats(ranges, uint8(level), context, classicMelee, meleeMs, rangedMs);
 
         rows.emplace_back("Health", ranges.Health.Format());
         rows.emplace_back("Armor", ranges.Armor.Format());
@@ -310,5 +410,44 @@ void AddCombatRows(Rows& rows, Player const& player, CreatureTemplate const& cre
     rows.emplace_back("Melee school", creature.dmgschool < MAX_SPELL_SCHOOL ? EnumUtils::ToString(SpellSchools(creature.dmgschool)).Title : "Unknown");
     rows.emplace_back("Melee source", tableHit ? "Classic hit table (spawn-specific level overrides use formulas)" : "Level-based formula");
     rows.emplace_back("In actual combat", "Spawn overrides, target scaling, auras, scripts and mitigation can change these values.");
+}
+}
+
+namespace Stats
+{
+Evaluation Evaluate(Player const& player, std::uint32_t entry, Overrides const& overrides)
+{
+    if (std::string_view const error = Validate(overrides); !error.empty())
+        return { error, {}, {}, {}, {} };
+
+    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+    if (!creature)
+        return { "NOT_FOUND", {}, {}, {}, {} };
+
+    Map const* map = player.FindMap();
+    auto const& difficulty = *creature->GetDifficulty(map ? map->GetDifficultyID() : DIFFICULTY_NONE);
+    auto const levels = overrides.Level
+        ? std::optional<LevelContext>{ LevelContext{ { *overrides.Level, *overrides.Level, true }, 0, "Spawn level override" } }
+        : ResolveLevels(map, player.GetAreaId(), *creature, difficulty);
+    if (!levels)
+        return { "STATS_UNAVAILABLE", {}, {}, {}, {} };
+
+    PowerContext const power = ResolvePower(*creature);
+    bool const canUseMana = power.Displayed == POWER_MANA && GetNpcPower(POWER_MANA);
+    if (overrides.Mana && !canUseMana)
+        return { "MANA_UNAVAILABLE", {}, {}, {}, {} };
+
+    StatContext const context{ map, *creature, difficulty, levels->ContentTuning, sObjectMgr->GetCreatureClassicStats(entry), power };
+    StatBounds health, mana, armor;
+    for (unsigned level = levels->Range.Minimum; level <= levels->Range.Maximum; ++level)
+    {
+        BaseValues const values = CalculateBaseValues(static_cast<uint8>(level), context);
+        health.Add(overrides.Health ? overrides.Health : values.Health);
+        if (canUseMana)
+            mana.Add(overrides.Mana ? overrides.Mana : values.Power);
+        armor.Add(overrides.Armor ? overrides.Armor : values.Armor);
+    }
+    return { {}, { levels->Range.Minimum, levels->Range.Maximum }, health.Get(), mana.Get(), armor.Get() };
+}
 }
 }

@@ -257,8 +257,8 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
     if version ~= protocolVersion or id ~= request.id then
         return
     end
-    local placementUpdate = request.operation == "PREVIEW_SET"
-    local retryable = result == "ERR" and (detail == "PENDING" or (placementUpdate and detail == "RATE_LIMITED"))
+    local rapidUpdate = request.operation == "PREVIEW_SET" or request.operation == "NPC_STATS"
+    local retryable = result == "ERR" and (detail == "PENDING" or (rapidUpdate and detail == "RATE_LIMITED"))
     if request.retryScheduled and retryable then
         return
     end
@@ -270,7 +270,7 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
         request.retries = request.retries + 1
         request.attempt = request.attempt + 1
         request.retryScheduled = true
-        local delay = placementUpdate and (detail == "RATE_LIMITED" and 0.16 or 0.12) or 0.5
+        local delay = rapidUpdate and (detail == "RATE_LIMITED" and 0.16 or 0.12) or 0.5
         C_Timer.After(delay, function()
             if activeRequest == request then
                 request.retryScheduled = nil
@@ -318,7 +318,7 @@ if editor then
     editor.AbandonBackgroundRequest = function()
         local request = activeRequest
         if request and (request.operation == "NPC_SEARCH" or request.operation == "NPC_CATALOG"
-            or request.operation == "NPC_CATALOG_SCROLL" or request.operation == "NPC_INSPECT") then
+            or request.operation == "NPC_CATALOG_SCROLL" or request.operation == "NPC_INSPECT" or request.operation == "NPC_STATS") then
             FinishRequest(request, "LOCAL", "CANCELED")
         end
     end

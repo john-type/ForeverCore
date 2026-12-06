@@ -3,6 +3,7 @@ set -euo pipefail
 
 tests_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 module_dir="$(dirname -- "$tests_dir")"
+creature_dir="$(cd -- "$module_dir/../../server/game/Entities/Creature" && pwd)"
 cxx="${CXX:-c++}"
 lua="${LUA:-}"
 
@@ -23,7 +24,7 @@ fi
 test_build="$(mktemp -d "${TMPDIR:-/tmp}/woweditor-tests.XXXXXXXX")"
 trap 'rm -rf -- "$test_build"' EXIT
 
-flags=(-std=c++20 -Wall -Wextra -Wpedantic -I "$module_dir")
+flags=(-std=c++20 -Wall -Wextra -Wpedantic -I "$module_dir" -I "$creature_dir")
 if [[ "${SANITIZE:-0}" == 1 ]]; then
     flags+=(-fsanitize=address,undefined -fno-omit-frame-pointer)
 fi
@@ -42,7 +43,7 @@ mkdir "$test_build/catalog"
 for header in CreatureData DB2Stores Log ObjectMgr Player Util WorldSession; do
     printf '#include "CatalogMocks.h"\n' > "$test_build/catalog/$header.h"
 done
-"$cxx" "${flags[@]}" -I "$test_build/catalog" -I "$tests_dir" "$protocol" \
+"$cxx" -I "$test_build/catalog" "${flags[@]}" -I "$tests_dir" "$protocol" \
     "$module_dir/WoWEditorCatalog.cpp" "$tests_dir/CatalogSmoke.cpp" -o "$test_build/catalog-smoke"
 "$test_build/catalog-smoke"
 echo "Passed: template and display searches, localization, pagination, and encoded byte budgets"

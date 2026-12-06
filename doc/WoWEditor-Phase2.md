@@ -1,5 +1,7 @@
 # WoWEditor Phase 2
 
+For the editable General tab, see [WoWEditor spawn statistics](WoWEditor-Spawn-Stats.md).
+
 WoWEditor 0.2.0 adds the **Creatures** workspace to protocol 1. The working session is **find a creature → choose its appearance → preview in the world → adjust → save or cancel**. **Delete Spawn** is a separate action on a targeted persistent creature. The movable window fits smaller UI viewports and uses the native tab and parchment assets where available. The design is based on `john-type/ForeverCore` branch `woweditor` at `33698ac` and the published Forever client UI source.
 
 ## Build, install and open

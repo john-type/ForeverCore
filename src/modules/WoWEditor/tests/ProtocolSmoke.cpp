@@ -3,12 +3,12 @@
 #include <cassert>
 #include <string>
 
-static std::string Reply(std::string_view message, bool enabled = true, bool authorized = true)
+static std::string Reply(std::string_view message, bool enabled = true, bool authorized = true, bool spawnStatsAvailable = false)
 {
     auto const request = WoWEditor::ParseRequest(message);
     if (!request)
         return {};
-    return WoWEditor::FormatReply(*request, WoWEditor::GetReply(*request, enabled, authorized));
+    return WoWEditor::FormatReply(*request, WoWEditor::GetReply(*request, enabled, authorized, spawnStatsAvailable));
 }
 
 int main()
@@ -31,6 +31,8 @@ int main()
     assert(capabilities.find("NPC_SEARCH,NPC_CATALOG,NPC_DETAIL") != std::string::npos);
     assert(capabilities.ends_with(",NPC_CATALOG_SCROLL,PREVIEW_SET"));
     assert(capabilities.find(",NPC_INSPECT,SPAWN_INSPECT,") != std::string::npos);
+    assert(Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES", true, true, true) == capabilities + ",NPC_STATS");
+    assert(Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES", true, false, true) == "R|1|0123abcd|ERR|0.2.0|FORBIDDEN");
     auto const inspect = WoWEditor::ParseRequest("Q|1|0123abcd|NPC_INSPECT|448|COMBAT|0");
     assert(inspect && inspect->Error.empty() && inspect->Arguments == "448|COMBAT|0"
         && WoWEditor::GetRoute(inspect->Operation) == WoWEditor::Route::Catalog);
@@ -52,6 +54,21 @@ int main()
     assert(placement && placement->Error.empty() && placement->Arguments == "preview|1|-12|22|-1|360"
         && WoWEditor::GetRoute(placement->Operation) == WoWEditor::Route::Placement);
     assert(Reply("Q|1|0123abcd|PREVIEW_SET") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
+    auto const stats = WoWEditor::ParseRequest("Q|1|0123abcd|NPC_STATS|448|63|4096|-|0");
+    assert(stats && stats->Error.empty() && stats->Arguments == "448|63|4096|-|0"
+        && WoWEditor::GetRoute(stats->Operation) == WoWEditor::Route::Placement);
+    assert(Reply("Q|1|0123abcd|NPC_STATS") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
+    auto const overrides = WoWEditor::ParseStatOverrides("63|4096|-|0");
+    assert(overrides && overrides->HasAny() && overrides->Level == 63 && overrides->Health == 4096
+        && !overrides->Mana && overrides->Armor == 0);
+    auto const defaults = WoWEditor::ParseStatOverrides("-|-|-|-");
+    assert(defaults && !defaults->HasAny());
+    assert(defaults->IsValid() && overrides->IsValid());
+    assert(WoWEditor::ParseStatOverrides("255|16777216|0|16777216")->IsValid());
+    for (std::string_view invalid : { "0|-|-|-", "256|-|-|-", "-|0|-|-", "-|-|16777217|-", "-|-|-|16777217" })
+        assert(!WoWEditor::ParseStatOverrides(invalid)->IsValid());
+    for (std::string_view invalid : { "1|-|0", "1|-|0|0|0", "|-|-|-", "-|0|0|", "1|-2|0|0", "1|2.0|0|0", "1|4294967296|0|0" })
+        assert(!WoWEditor::ParseStatOverrides(invalid));
     assert(Reply("Q|1|0123abcd|NPC_SEARCH") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
     assert(Reply("Q|1|0123abcd|DELETE_STAGE|1234") == "R|1|0123abcd|ERR|0.2.0|BAD_REQUEST");
     assert(Reply(std::string("Q|1|0123abcd|NPC_SEARCH|0|") + std::string(230, 'x')) ==

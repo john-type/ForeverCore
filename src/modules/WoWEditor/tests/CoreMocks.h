@@ -7,7 +7,7 @@
 using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
 enum { CHAT_MSG_WHISPER = 7, CHAT_MSG_PARTY = 8, LANG_ADDON = 0, DEFAULT_LOCALE = 0, SEC_GAMEMASTER = 2 };
-namespace rbac { enum { RBAC_PERM_COMMAND_NPC_ADD = 571 }; }
+namespace rbac { enum { RBAC_PERM_COMMAND_NPC_ADD = 571, RBAC_PERM_COMMAND_NPC_ADD_TEMP = 572 }; }
 
 struct Player;
 namespace WorldPackets::Chat
@@ -34,6 +34,7 @@ struct WorldSession
 {
     bool IsRegistered = true;
     bool CanAddNpc = true;
+    bool CanAddTempNpc = true;
     uint32 Security = SEC_GAMEMASTER;
     unsigned PermissionChecks = 0;
     unsigned Sent = 0;
@@ -44,6 +45,8 @@ struct WorldSession
     uint32 GetAccountId() const { return 123; }
     bool HasPermission(uint32 perm)
     {
+        if (perm == rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP)
+            return CanAddTempNpc;
         assert(perm == rbac::RBAC_PERM_COMMAND_NPC_ADD);
         ++PermissionChecks;
         return CanAddNpc;
