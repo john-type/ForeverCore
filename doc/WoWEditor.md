@@ -59,10 +59,20 @@ The core caps addon prefixes at 16 bytes and normal addon-message bodies at 255 
 
    Use your usual configuration in place of `RelWithDebInfo` if you build `Release` or another configuration. For a fresh build, install the dependencies in [ForeverSetup.md](ForeverSetup.md) and set any compiler or dependency paths your OS setup needs. An existing working server already has the extracted game data. A repack alone contains a prebuilt executable, so use the source setup for the custom module.
 3. Look for `Modules: AddSC_wow_editor` in the CMake configure output. A standard Windows build puts `worldserver.exe` under `build/bin/<configuration>/`, and the standard Linux build layout is `build/bin/<configuration>/bin/worldserver`. Stop your **test** worldserver and deploy the new executable using your normal build/install layout. Keep the previous executable and your working config files so you can switch back. Keep using your existing test database and `DataDir` settings.
-4. Copy `src/modules/WoWEditor/conf/woweditor.conf.dist` into the running server's `worldserver.conf.d` directory as `woweditor.conf`. Keep the `[woweditor]` header and set `WoWEditor.Enable = 1`. Confirm `AddonChannel = 1` in `worldserver.conf`.
-5. Start the test worldserver and look for `Loaded additional config file` with the path to `woweditor.conf`. On Windows, the default drop-in directory is relative to the server process's working directory. Use `--config-dir "path/to/worldserver.conf.d"` to select it explicitly. Set `WoWEditor.Enable = 0` and restart to disable the module. Rebuild with `-DBUILD_WOW_EDITOR=OFF` to omit it from the executable.
+4. Keep your realm's existing `worldserver.conf.d/woweditor.conf`. For a first installation, copy `woweditor.conf.dist` to that path as `woweditor.conf`, keep the `[woweditor]` header, and set `WoWEditor.Enable = 1` there. Confirm `AddonChannel = 1` in the realm's main `worldserver.conf`. [Configuration template](../src/modules/WoWEditor/conf/woweditor.conf.dist)
+5. Start the test worldserver and look for `Loaded additional config file` with the path to your active `woweditor.conf`. Set `WoWEditor.Enable = 0` and restart to disable editor requests. Rebuild with `-DBUILD_WOW_EDITOR=OFF` to omit the editor module from the executable.
 
-For detailed server-side diagnostics, add `Logger.scripts.woweditor=2,Server` to `woweditor.conf` and restart. With stock appender settings the entries appear in `Server.log`.
+### Keep your configuration across rebuilds
+
+With `COPY_CONF=ON` (the default), CMake copies `woweditor.conf.dist` after linking worldserver and during installation. Worldserver reads the active `woweditor.conf` because the drop-in loader selects files ending in `.conf`. You can replace the executable or reinstall into the same realm directory and keep your existing `woweditor.conf` with `WoWEditor.Enable = 1`. Use the distributed template to check for new options. Both editor switches default to `0`. [Worldserver install rules](../src/server/worldserver/CMakeLists.txt)
+
+Keep the realm's `worldserver.conf` and its complete `worldserver.conf.d` directory outside any build folder you plan to delete. In a new build directory, enable `BUILD_WOW_EDITOR` again. Start the new executable with the same realm configuration as before. On Windows the default paths are relative to the working directory. To select the same files explicitly, add these arguments to your usual worldserver command, substituting the paths you already use.
+
+```cmd
+worldserver.exe --config "C:\ForeverRealm\worldserver.conf" --config-dir "C:\ForeverRealm\worldserver.conf.d"
+```
+
+The `--config-dir` argument selects the directory for **all** additional worldserver configs. Verify the reported path to `woweditor.conf` at startup. Leave `WoWEditor.NameProbe.Enable = 0` for regular name editing. Temporarily enable it to use `.woweditor nameprobe`. To enable editor debug messages, network warnings, or a native hotfix trace, copy the relevant commented examples from the template into your active file and uncomment them. If another config already defines the logger, use that existing entry. [Configuration template](../src/modules/WoWEditor/conf/woweditor.conf.dist)
 
 ## Install and test the addon
 
@@ -94,7 +104,17 @@ The migration adds an optional world-database table for name hotfix records. The
 
 Preview names stay in server memory and are offered only to the placing player's session. The server waits until it sends the requested native hotfix reply before assigning the name to the preview. A named Save persists that same name record. Check the name displayed in game to see when the client applies it. Live saves now offer only newly queued name records, with offers batched per session. The realm's existing AntiDOS rules still apply. [Preview handling](../src/modules/WoWEditor/WoWEditorPlacement.cpp) · [Native hotfix delivery](../src/server/game/Handlers/HotfixHandler.cpp)
 
-The addon checks `GET_NAME_CAPABILITIES` for `SPAWN_NAME`. With version 0.2.5, `PREVIEW_START|entry|display` accepts an optional third argument for the escaped name, and `PREVIEW_NAME|token|name` changes the active preview using the same name rules. A `-` restores the template name. A named `SPAWN_SAVE` carries the escaped name as the optional final field after the stat, respawn, corpse, and melee fields. The 0.2.4 addon can still save names with the updated server. Install the 0.2.5 addon to see and edit names during Preview NPC. [WoWEditor protocol](../src/modules/WoWEditor/WoWEditorProtocol.cpp) · [Existing placement fields](WoWEditor-Spawn-Stats.md#persistence-and-protocol)
+The addon checks `GET_NAME_CAPABILITIES` for `SPAWN_NAME`. Availability depends on the enabled editor, GM permissions, and the loaded spawn-name table. `WoWEditor.NameProbe.Enable` controls only the diagnostic chat commands. With version 0.2.5, `PREVIEW_START|entry|display` accepts an optional third argument for the escaped name, and `PREVIEW_NAME|token|name` changes the active preview using the same name rules. A `-` restores the template name. A named `SPAWN_SAVE` carries the escaped name as the optional final field after the stat, respawn, corpse, and melee fields. The 0.2.4 addon can still save names with the updated server. Install the 0.2.5 addon to see and edit names during Preview NPC. [WoWEditor protocol](../src/modules/WoWEditor/WoWEditorProtocol.cpp) · [Existing placement fields](WoWEditor-Spawn-Stats.md#persistence-and-protocol)
+
+### Live verification on 0.2.5
+
+The realm operator reported these results on 7 December 2026 with Forever client `1.60.1.71037` and WoWEditor 0.2.5 (`11e92759`).
+
+- Custom names appeared during **Preview NPC** and in the native nameplate, target frame, and mouseover tooltip.
+- Named saves for Hogger (`448`) and Patchwerk (`16028`) completed without disconnecting.
+- After a worldserver restart, a non-GM account with the WoWEditor addon disabled confirmed that **David Smashelhoff** was still present under the custom name.
+
+Death and respawn persistence and simultaneous multiplayer delivery remain pending.
 
 ### Verify a saved name in game
 
@@ -102,11 +122,9 @@ The addon checks `GET_NAME_CAPABILITIES` for `SPAWN_NAME`. With version 0.2.5, `
 2. Kill the named creature and let it respawn normally. Recheck the same spawn ID and its three name displays. Unload and reload the area, then restart the worldserver and repeat the check. Track the exact spawn ID so a neighboring creature of the same entry cannot be mistaken for the saved creature.
 3. When a second client is available, keep an ordinary player with WoWEditor disabled online while the GM saves another new name. Check all three displays when the observer first sees the creature, then after retargeting and a full reconnect. The simultaneous two-client check is pending.
 
-In the earlier native name probe, the user reported seeing the custom name on the nameplate, target frame, and mouseover tooltip after relogging with WoWEditor disabled. That result covers the probe. The permanent save, respawn, grid reload, and worldserver restart checks above remain to be run on the live realm.
-
 ### Compare named saves and investigate a disconnect
 
-On 0.2.4, the user reported a normal disconnect on named Save for Hogger and Patchwerk, and successful named saves for Jarl and Croaky. The source metadata shows different creatures sharing rank or AI across both outcomes. The disconnect cause is still unverified.
+On 0.2.4, the user reported a normal disconnect on named Save for Hogger and Patchwerk, and successful named saves for Jarl and Croaky. Both affected entries saved successfully on 0.2.5 with Forever client `1.60.1.71037`. The exact cause of the earlier disconnects remains unverified.
 
 | Creature | Entry | Rank | AI or script in source data | Reported 0.2.4 named Save |
 | --- | --- | --- | --- | --- |
@@ -127,9 +145,10 @@ The manual probe let the GM apply a name to an already-visible creature after th
    Appender.WoWEditorHotfix=2,1,1,WoWEditorHotfix.log,w
    Logger.network.hotfix=1,WoWEditorHotfix
    Logger.scripts.woweditor=2,Server
+   Logger.network=4,Server
    ```
 
-Match the `creature name hotfixes`, `Queued hotfix blob push`, and `World creation for named spawn` traces to the trial timestamp. The traces show server activity. The name observed in game shows whether the client applied the record. The four-template comparison and disconnect checks on 0.2.5 are pending.
+Match the `creature name hotfixes`, `Queued hotfix blob push`, and `World creation for named spawn` traces to the trial timestamp. The traces show server activity. The name observed in game shows whether the client applied the record.
 
 ## Test the native creature name override
 

@@ -1,7 +1,23 @@
 [woweditor]
 
-# Enable the WoW Editor addon transport for authorized GM accounts.
+# For a first installation, copy this template to the realm's
+# worldserver.conf.d/woweditor.conf. CMake copies only the .dist template.
+# Keep the active .conf with the realm configuration outside the build tree.
+
+# Enable WoWEditor requests for authorized GM accounts. The addon also
+# requires AddonChannel = 1 in the realm's main worldserver.conf.
 WoWEditor.Enable = 0
 
-# Enable GM commands for testing stock and custom native creature names.
+# Enables .woweditor nameprobe for GM diagnostics when WoWEditor is enabled.
+# Leave this at 0 for regular creature name editing and saving.
 WoWEditor.NameProbe.Enable = 0
+
+# Optional editor debug messages in the standard Server.log.
+# Logger.scripts.woweditor=2,Server
+
+# Optional realm network warnings in Server.log for disconnect diagnostics.
+# Logger.network=4,Server
+
+# Optional native hotfix trace. Uncomment both lines to write WoWEditorHotfix.log.
+# Appender.WoWEditorHotfix=2,1,1,WoWEditorHotfix.log,w
+# Logger.network.hotfix=1,WoWEditorHotfix
