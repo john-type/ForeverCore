@@ -19,6 +19,8 @@ Lua and C++ smoke checks passed, and the affected C++ translation units compiled
 
 ## Live-tested foundations
 
+The realm operator verified clean database setup. ForeverCore created and initialized the fresh test databases and automatically applied all required creature editing migrations. The only manual SQL import was `sql/manual/woweditor/item_maker/install_hotfixes.sql` in the hotfix database. Neither historical glove experiment was needed. [Installation verification](WoWEditor-Installation.md#9-clean-installation-test)
+
 | Area | Reported result |
 | --- | --- |
 | Connection and authorization | A GM connected to the editor, and an ordinary player was denied access. |
@@ -54,7 +56,7 @@ The realm operator confirmed the generalized backend’s single-client checks, i
 - Verify item use with the addon disabled on a later non-GM login. Test delivery to a second client that is online when an item is published.
 - Verify that published items, including their exact durability, still work after restart with Item Maker authoring disabled.
 - Complete named creature death, respawn, and grid reload checks, plus lifecycle checks for custom stat ranges.
-- Complete a fresh-database installation with an empty Custom library.
+- Check that the Custom library starts empty on a fresh realm as part of the in-game Item Maker checks.
 
 ## Known issues and limits
 

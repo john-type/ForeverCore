@@ -1,6 +1,6 @@
 # Installation, updates and recovery
 
-This guide covers addon **0.2.8** and server module **0.2.7**. Live acceptance of the graphical Item Maker and a clean installation from scratch are pending. [Source baseline `18cae197`](https://github.com/john-type/ForeverCore/commit/18cae197371b4e7b9a9b804490ac9cb29251a9fc) · [Verification status](WoWEditor-Status.md)
+This guide covers addon **0.2.8** and server module **0.2.7**. Clean database installation has been verified on a test realm. Live acceptance of the graphical Item Maker is pending. [Source baseline `18cae197`](https://github.com/john-type/ForeverCore/commit/18cae197371b4e7b9a9b804490ac9cb29251a9fc) · [Verification status](WoWEditor-Status.md)
 
 ## 1. Prerequisites
 
@@ -51,7 +51,7 @@ Configure database connections in the realm's `worldserver.conf` and, where appl
 
 ### World migrations for creature authoring
 
-The connection test and basic placement use the standard ForeverCore schema. Apply these files from `sql/custom/world/` in order for the full set of creature properties, if the standard database updater has left any pending.
+The connection test and basic placement use the standard ForeverCore schema. The database updater applies these creature editing migrations from `sql/custom/world/`. Use the list to check which migrations have been applied.
 
 | File | Purpose |
 | --- | --- |
@@ -63,7 +63,7 @@ The connection test and basic placement use the standard ForeverCore schema. App
 
 With `Updates.EnableDatabases = 15` and the correct update directories registered, ForeverCore applies outstanding custom updates at startup. The updater uses the source directory embedded in the build and the database's `updates_include` configuration. Back up existing data before updating, then check startup logs and the actual schema.
 
-If necessary, stop worldserver and manually execute the missing migrations against the configured world schema after the base schema exists. Update an established realm with the migrations so its existing content is preserved.
+If necessary, stop worldserver and manually execute the missing migrations in the order listed against the configured world schema after the base schema exists. Update an established realm with the migrations so its existing content is preserved.
 
 ### Manual hotfix database installation for Item Maker
 
@@ -174,7 +174,9 @@ Keep credentials, database dumps, and private keys out of version control. Stop 
 
 ## 9. Clean installation test
 
-Use separate auth, world, characters, and hotfix databases, separate realm configuration, and appropriate realm and login settings. Stop the original realm or give the test realm distinct ports and a distinct realm ID. Initialize the standard core data, apply the current Item Maker schema, and verify the automatic world migrations. Use the standard data for this test and leave out the historical glove experiments. Confirm that **Custom** starts empty, create new content, and verify it after restart. Clean installation acceptance is pending at this documentation baseline.
+The realm operator verified that ForeverCore automatically created and initialized the fresh test databases and applied all required creature editing migrations. The only manual SQL import was the Item Maker installer, run against the hotfix database. The test skipped both the Briarwood and Oakwood experiments. [Item Maker installer](../sql/manual/woweditor/item_maker/install_hotfixes.sql)
+
+To repeat the check, use separate auth, world, characters, and hotfix databases with their own realm configuration. Stop the original realm or give the test realm distinct ports and a distinct realm ID. Check the startup update log, apply the Item Maker installer, and verify the schema as described above. Checking the empty **Custom** library, publishing new content, and verifying it after restart are separate in-game acceptance checks. [Item Maker live checks](WoWEditor-Item-Maker.md#publish-and-verify-two-items-in-one-session)
 
 ## 10. Troubleshooting
 
