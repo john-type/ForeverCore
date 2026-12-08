@@ -49,7 +49,8 @@ C_ChatInfo = {
         local id, payload = message:match("^Q|1|([0-9a-f]+)|(.+)$")
         assert(payload == "HELLO" or payload == "NPC_COMBAT_DEFAULTS|448|-|1750"
             or payload == "NPC_STATS_RANGE|589|14~16|300~500|-~900|20~-|0123456789abcdef01234567|10"
-            or payload == "ITEM_DETAIL|399600" or payload == "ITEM_GRANT|399600|0123456789abcdef"
+            or payload == "ITEM_DETAIL|399600" or payload == "ITEM_DONORS|2|10|0|0|2312"
+            or payload == "ITEM_GRANT|399600|0123456789abcdef"
             or payload == "ITEM_PUBLISH|0123456789abcdef|2312|2|2|10|13|10|2|25|123|2|0|3|0|0")
         assert(#id == 8)
         sentMessages[#sentMessages + 1] = { id = id, text = message, target = target }
@@ -193,9 +194,9 @@ end
 local protocolBridge = assert(arg[2], "Pass the compiled protocol bridge as the second argument.")
 local capture = protocolBridge .. ".reply"
 for _, scenario in ipairs({
-    { "enabled", "gm", "Available (0.2.7)", "Authorized" },
-    { "enabled", "player", "Available (0.2.7)", "Forbidden" },
-    { "disabled", "gm", "Disabled (0.2.7)", "Unknown" },
+    { "enabled", "gm", "Available (0.2.8)", "Authorized" },
+    { "enabled", "player", "Available (0.2.8)", "Forbidden" },
+    { "disabled", "gm", "Disabled (0.2.8)", "Unknown" },
 }) do
     Click()
     local command = table.concat({
@@ -315,6 +316,15 @@ assert(sentMessages[#sentMessages].text == detailRequest.text)
 Reply(FormatReply(detailRequest.id, "OK", "399600|Gloves"), "Aster")
 assert(detailReply()[1] == "OK" and detailReply()[2] == "399600|Gloves")
 
+local donors, donorsReply = SendItem("ITEM_DONORS", { "2", "10", "0", "0", "2312" })
+Reply(FormatReply(donors.id, "ERR", "RATE_LIMITED"), "Aster")
+assert(lastTimerDelay == 0.16 and not donorsReply())
+LatestTimer()()
+assert(sentMessages[#sentMessages].text == donors.text)
+local donorPage = "0|7|2312,132939,Fine Leather Gloves|3058,132955,Forest%2C Leather Gloves"
+Reply(FormatReply(donors.id, "OK", donorPage), "Aster")
+assert(donorsReply()[1] == "OK" and donorsReply()[2] == donorPage)
+
 local publish, publishReply = SendItem("ITEM_PUBLISH",
     { "0123456789abcdef", "2312", "2", "2", "10", "13", "10", "2", "25", "123", "2", "0", "3", "0", "0" })
 Reply(FormatReply(publish.id, "ERR", "RATE_LIMITED"), "Aster")
@@ -333,4 +343,4 @@ sendCount = #sentMessages
 LatestTimer()()
 Reply(FormatReply(grant.id, "OK", "399600"), "Aster")
 assert(#sentMessages == sendCount and grantReply()[1] == "LOCAL" and grantReply()[2] == "TIMEOUT")
-print("Passed: Item Maker request replay and ambiguous grant timeout")
+print("Passed: Item Maker donor reads, publication replay, and ambiguous grant timeout")

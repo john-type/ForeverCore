@@ -1415,8 +1415,10 @@ local function UpdateItemAvailability()
     if available and not view.itemMaker then
         view.itemMaker = editor.CreateItemMaker(view.itemsPage, RequestItem, function(message)
             view.itemNotice:SetText(message)
-        end)
-    elseif not available and view.activePage == 2 then
+        end, Supported("ITEM_DONORS"))
+    elseif available then
+        view.itemMaker:SetDonorBrowsingAvailable(Supported("ITEM_DONORS"))
+    elseif view.activePage == 2 then
         SelectWorkspacePage(1)
     end
     view.itemTab:SetShown(not not available)

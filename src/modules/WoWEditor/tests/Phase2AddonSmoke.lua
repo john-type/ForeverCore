@@ -3021,7 +3021,7 @@ do
 end
 
 do
-    local version = "0.2.7"
+    local version = "0.2.8"
     local function ReplyWorkspace(request, status, value)
         Reply(request, status, value, version)
     end
@@ -3114,12 +3114,18 @@ do
     assert(main.selectedTab == 1 and confirmation:IsVisible(), "The active deletion confirmation must keep its Creature context.")
     Click(assert(FindWidget("Button", function(button) return button.owner == confirmation and button:GetText() == "Cancel" end)))
 
-    OpenWorkspace("OK", "ITEM_CATALOG,ITEM_DETAIL,ITEM_DETAIL_TEXT,ITEM_PREVIEW,ITEM_TEXT,ITEM_PUBLISH,ITEM_PUBLISH_STATUS,ITEM_CANCEL,ITEM_GRANT")
+    OpenWorkspace("OK", "ITEM_CATALOG,ITEM_DETAIL,ITEM_DETAIL_TEXT,ITEM_PREVIEW,ITEM_TEXT,ITEM_PUBLISH,ITEM_PUBLISH_STATUS,ITEM_CANCEL,ITEM_GRANT,ITEM_DONORS")
     ReplyWorkspace(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|0|37")
     Click(WoWEditorWorkspaceTab2)
     ReplyWorkspace(LastRequest("ITEM_CATALOG|ORIGINAL|0|0|"), "OK", "-|0|1")
     local newItem = NamedWidget("Button", "WoWEditorItemNew")
     assert(newItem:IsEnabled(), "The installed Item Maker must open through the negotiated Items tab.")
+    Click(newItem)
+    Advance(0.3)
+    ReplyWorkspace(LastRequest("ITEM_DONORS|2|10|0|0|0"), "OK", "0|2|-|2312,132939,Fine Leather Gloves")
+    Click(NamedWidget("Button", "WoWEditorItemInspectorAppearance"))
+    assert(NamedWidget("Button", "WoWEditorItemBrowseDonors"):IsVisible(),
+        "The installed Items workspace must show the picker when the server advertises ITEM_DONORS.")
     Click(WoWEditorWorkspaceTab1)
     assert(not newItem:IsVisible(), "Returning to Creatures must hide the actual Item Maker controls.")
 

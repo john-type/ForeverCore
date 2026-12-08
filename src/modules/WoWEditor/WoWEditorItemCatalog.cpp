@@ -1,4 +1,5 @@
 #include "WoWEditorItemCatalog.h"
+#include "WoWEditorArmor.h"
 #include "DB2Stores.h"
 #include "DatabaseEnv.h"
 #include "ItemTemplate.h"
@@ -11,6 +12,7 @@
 #include <algorithm>
 #include <charconv>
 #include <limits>
+#include <map>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -42,8 +44,22 @@ struct Library
     uint32 Revision = 0;
 };
 
+struct DonorEntry
+{
+    uint32 ItemId;
+    uint32 Icon;
+};
+
+struct DonorIndex
+{
+    std::vector<DonorEntry> Entries;
+    uint32 Revision = 0;
+};
+
 Library Original;
 Library Custom;
+// Loaded templates and published custom items are immutable on the world thread.
+std::map<std::pair<uint8, uint8>, DonorIndex> Donors;
 bool CatalogLoaded = false;
 bool ManagedItemsLoaded = false;
 uint32 LatestRevision = 0;
@@ -52,14 +68,38 @@ constexpr std::size_t MaxQueryBytes = 48;
 constexpr std::size_t MaxRows = 12;
 constexpr std::size_t MaxNameBytes = 80;
 constexpr std::size_t MaxHeaderBytes = 3 * (std::numeric_limits<uint32>::digits10 + 1) + 2;
+constexpr std::size_t MaxDonorNameBytes = 64;
+constexpr std::size_t MaxDonorHeaderBytes = 2 * (std::numeric_limits<uint32>::digits10 + 1) + 2;
+constexpr std::size_t MaxDonorRowBytes = 2 * (std::numeric_limits<uint32>::digits10 + 1) + 2 + MaxDonorNameBytes;
 static_assert(MaxHeaderBytes + std::numeric_limits<uint32>::digits10 + 3 + MaxNameBytes <= PayloadBudget);
+static_assert(MaxDonorHeaderBytes + 2 * MaxDonorRowBytes + 1 <= PayloadBudget);
 
-void Invalidate(Library& library)
+uint32 NextRevision()
 {
     if (!++LatestRevision)
         ++LatestRevision;
-    library.Revision = LatestRevision;
+    return LatestRevision;
+}
+
+void Invalidate(Library& library)
+{
+    library.Revision = NextRevision();
     library.Locales.clear();
+}
+
+void IndexDonor(uint32 itemId)
+{
+    auto const donor = ItemMaker::FindArmorDonor(itemId);
+    if (!donor)
+        return;
+
+    DonorIndex& index = Donors[{ donor->Basic->SubclassID, uint8(donor->Basic->InventoryType) }];
+    auto const position = std::ranges::lower_bound(index.Entries, itemId, {}, &DonorEntry::ItemId);
+    if (position != index.Entries.end() && position->ItemId == itemId)
+        return;
+
+    index.Entries.insert(position, { itemId, uint32(donor->Basic->IconFileDataID) });
+    index.Revision = NextRevision();
 }
 
 bool IsPublishedItem(uint32 itemId, uint32 appearanceId)
@@ -141,6 +181,14 @@ std::string SearchRow(uint32 itemId, std::string_view name)
     return "|" + id + "," + ClipField(name.empty() ? std::string_view(id) : name, MaxNameBytes);
 }
 
+std::string DonorRow(DonorEntry const& donor, LocaleConstant locale)
+{
+    ItemTemplate const* item = sObjectMgr->GetItemTemplate(donor.ItemId);
+    std::string const id = std::to_string(donor.ItemId);
+    std::string_view const name = item ? item->GetName(locale) : "";
+    return id + "," + std::to_string(donor.Icon) + "," + ClipField(name.empty() ? std::string_view(id) : name, MaxDonorNameBytes);
+}
+
 LocaleIndex& GetLocaleIndex(Library& library, LocaleConstant locale)
 {
     auto const [itr, inserted] = library.Locales.try_emplace(locale);
@@ -209,6 +257,7 @@ void Initialize()
     ManagedItemsLoaded = false;
     Original.ItemIds.clear();
     Custom.ItemIds.clear();
+    Donors.clear();
     Invalidate(Original);
     Invalidate(Custom);
 
@@ -223,6 +272,10 @@ void Initialize()
         if (!managed.contains(sparse->ID) && sObjectMgr->GetItemTemplate(sparse->ID))
             Original.ItemIds.push_back(sparse->ID);
     std::ranges::sort(Original.ItemIds);
+    for (uint32 itemId : Original.ItemIds)
+        IndexDonor(itemId);
+    for (uint32 itemId : Custom.ItemIds)
+        IndexDonor(itemId);
     CatalogLoaded = true;
 }
 
@@ -251,6 +304,7 @@ void Published(uint32 itemId)
 
     Custom.ItemIds.insert(position, itemId);
     Invalidate(Custom);
+    IndexDonor(itemId);
     position = std::ranges::lower_bound(Original.ItemIds, itemId);
     if (position != Original.ItemIds.end() && *position == itemId)
     {
@@ -300,5 +354,52 @@ CatalogReply Read(Player const& player, std::string_view arguments)
         return { false, "BAD_REQUEST" };
     wstrToLower(folded);
     return ReadPage(library, locale, *offset, folded);
+}
+
+CatalogReply ReadDonors(Player const& player, std::string_view arguments)
+{
+    if (arguments.size() > PayloadBudget)
+        return { false, "BAD_REQUEST" };
+    std::vector<std::string_view> const fields = Trinity::Tokenize(arguments, '|', true);
+    if (fields.size() != 5)
+        return { false, "BAD_REQUEST" };
+
+    auto const subclass = ParseUnsigned(fields[0]);
+    auto const slot = ParseUnsigned(fields[1]);
+    auto const offset = ParseUnsigned(fields[2]);
+    auto const revision = ParseUnsigned(fields[3]);
+    auto const candidate = ParseUnsigned(fields[4]);
+    if (!subclass || !slot || !offset || !revision || !candidate || (*offset && !*revision)
+        || !ItemMaker::IsSupportedArmorType(*subclass, *slot))
+        return { false, "BAD_REQUEST" };
+    if (!CatalogLoaded)
+        return { false, "ITEM_CATALOG_UNAVAILABLE" };
+
+    DonorIndex& index = Donors[{ uint8(*subclass), uint8(*slot) }];
+    if (!index.Revision)
+        index.Revision = NextRevision();
+    if (*revision && *revision != index.Revision)
+        return { false, "CATALOG_CHANGED" };
+    if (*offset && *offset >= index.Entries.size())
+        return { false, "BAD_REQUEST" };
+
+    LocaleConstant const locale = player.GetSession()->GetSessionDbcLocale();
+    std::string selected = "-";
+    if (*candidate)
+        if (auto const donor = ItemMaker::FindArmorDonor(*candidate); donor && donor->Matches(*subclass, *slot)
+            && sObjectMgr->GetItemTemplate(*candidate))
+            selected = DonorRow({ *candidate, uint32(donor->Basic->IconFileDataID) }, locale);
+
+    std::size_t end = *offset;
+    std::string rows;
+    for (std::size_t count = 0; end < index.Entries.size() && count < MaxRows; ++count, ++end)
+    {
+        std::string const row = DonorRow(index.Entries[end], locale);
+        if (MaxDonorHeaderBytes + selected.size() + rows.size() + 1 + row.size() > PayloadBudget)
+            break;
+        rows.append("|").append(row);
+    }
+
+    return { true, std::to_string(end < index.Entries.size() ? end : 0) + "|" + std::to_string(index.Revision) + "|" + selected + rows };
 }
 }

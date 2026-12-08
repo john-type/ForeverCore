@@ -68,6 +68,34 @@ local function PositiveID(value)
     if id and id > 0 and id <= 4294967295 then return id end
 end
 
+local function ReadDonorRow(row)
+    local id, icon, encoded = row:match("^(%d+),(%d+),([^,]*)$")
+    id, icon = PositiveID(id), PositiveID(icon)
+    local name = encoded and editor.DecodeItemCatalogName(encoded)
+    if id and icon and name then return { id = id, icon = icon, name = name ~= "" and name or tostring(id) } end
+end
+
+local function ReadDonorPage(value, offset, revision, candidate)
+    local fields = Fields(value)
+    local nextOffset, receivedRevision = UInt(fields[1]), PositiveID(fields[2])
+    if #fields < 3 or #fields > 15 or not nextOffset or nextOffset > 4294967295 or not receivedRevision
+        or (revision ~= 0 and receivedRevision ~= revision) or (nextOffset ~= 0 and nextOffset ~= offset + #fields - 3) then return end
+    local matched
+    if fields[3] ~= "-" then
+        matched = ReadDonorRow(fields[3])
+        if not matched or matched.id ~= candidate then return end
+    end
+    local rows, seen = {}, {}
+    for index = 4, #fields do
+        local row = ReadDonorRow(fields[index])
+        if not row or seen[row.id] then return end
+        seen[row.id] = true
+        rows[#rows + 1] = row
+    end
+    if nextOffset ~= 0 and #rows == 0 then return end
+    return { nextOffset = nextOffset, revision = receivedRevision, matched = matched, rows = rows }
+end
+
 local function Encode(text)
     if text == "" then return "-" end
     return (text:gsub(".", function(byte) return ("%02X"):format(byte:byte()) end))
@@ -129,7 +157,8 @@ local function Button(parent, name, label, width, x, y)
     return button
 end
 
-function editor.CreateItemMaker(parent, request, notice)
+function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
+    donorBrowserAvailable = not not donorBrowserAvailable
     local left = CreateFrame("Frame", nil, parent)
     left:SetPoint("TOPLEFT", 0, 0)
     left:SetPoint("BOTTOMLEFT", 0, 35)
@@ -166,6 +195,8 @@ function editor.CreateItemMaker(parent, request, notice)
     local active, inFlight, pinned, hovering = false, false, false, false
     local draft, selected, detail, detailStep, job, browser, inspector
     local previewAt, previewRevision, armor, icon, durability = nil, 0
+    local donorCheck, donorChoice, donorFirstPage, donorPicker
+    local noDonors = "No compatible appearance is available for this armor type and slot."
     local statusAt, grantKey
     local awaitingNative = {}
     local unconfirmedGrants = {}
@@ -251,7 +282,8 @@ function editor.CreateItemMaker(parent, request, notice)
         clone:SetEnabled(not editing and not job and not not (detail and detail.supported and detail.flavor ~= nil))
         preview:SetEnabled(editing or selected ~= nil)
         publish:SetText(job and (job.stage == "retry" and "Retry Publish" or "Publishing…") or "Publish")
-        publish:SetEnabled(editing and (not job or job.stage == "retry"))
+        publish:SetEnabled(editing and ((job and job.stage == "retry")
+            or (not job and (not donorBrowserAvailable or donorChoice ~= nil))) or false)
         cancel:SetEnabled(editing and not job)
         grant:SetEnabled(not not published and not grantKey and not job and NativeReady(detail.id))
         inspector:SetLocked(job ~= nil)
@@ -271,15 +303,56 @@ function editor.CreateItemMaker(parent, request, notice)
         UpdateControls()
     end
 
-    local function Change(nextDraft)
-        draft = nextDraft
+    local function RefreshDraftPreview()
         previewRevision = previewRevision + 1
-        armor, icon, durability = nil, nil, nil
-        previewAt = GetTime() + .22
+        armor, icon, durability = nil, donorChoice and donorChoice.icon, nil
+        previewAt = (not donorBrowserAvailable or donorChoice) and GetTime() + .22 or nil
         inspector:SetPreview(armor, icon)
         RenderTooltip()
         UpdateControls()
         Schedule(.22)
+    end
+
+    local function ShowDonorPage(page, offset, history, message)
+        if page then
+            donorPicker = { rows = page.rows, revision = page.revision, offset = offset, nextOffset = page.nextOffset,
+                history = history, previousOffset = history[#history], selectedId = draft.donor,
+                message = #page.rows == 0 and noDonors or nil }
+        elseif message then
+            donorPicker = { offset = offset, history = history, message = message }
+        else
+            donorPicker = nil
+        end
+        inspector:SetDonorBrowser(donorPicker)
+    end
+
+    local function QueueDonorCheck(automatic)
+        donorChoice, donorFirstPage = nil, nil
+        donorCheck = { candidate = draft.donor, automatic = automatic }
+        local message = automatic and "Finding a compatible appearance…" or "Checking the donor item…"
+        if donorPicker then
+            donorPicker = { offset = 0, history = {}, loading = true }
+            inspector:SetDonorBrowser(donorPicker)
+        end
+        inspector:SetDonorStatus(message)
+        notice(message)
+    end
+
+    local function Change(nextDraft)
+        local shapeChanged = not draft or draft.subclass ~= nextDraft.subclass or draft.slot ~= nextDraft.slot
+        local donorChanged = not draft or draft.donor ~= nextDraft.donor
+        draft = CopyDraft(nextDraft)
+        if donorBrowserAvailable and (shapeChanged or donorChanged) then QueueDonorCheck(shapeChanged or draft.donor == 0) end
+        RefreshDraftPreview()
+    end
+
+    local function UseDonor(row)
+        if not inspector:SetDraftDonor(row.id) then return false end
+        draft.donor, donorChoice = row.id, row
+        inspector:SetDonorStatus(Plain(row.name))
+        notice("")
+        RefreshDraftPreview()
+        return true
     end
 
     inspector = editor.CreateItemInspector(content, Change, function()
@@ -290,9 +363,43 @@ function editor.CreateItemMaker(parent, request, notice)
         end
         local updated = CopyDraft(draft)
         updated.donor = selected.id
-        inspector:ShowDraft(updated)
-        Change(updated)
-    end)
+        if not donorBrowserAvailable then
+            inspector:ShowDraft(updated)
+            Change(updated)
+        elseif inspector:SetDraftDonor(updated.donor) then
+            Change(updated)
+            if not donorChoice and not donorCheck then QueueDonorCheck(false); Schedule() end
+        end
+    end, function(offset)
+        if not draft or job or not donorBrowserAvailable then return end
+        if offset == nil and donorPicker then
+            ShowDonorPage()
+            return
+        end
+        if offset == nil and donorFirstPage then
+            ShowDonorPage(donorFirstPage, 0, {})
+            return
+        end
+        local current = donorPicker
+        local history = current and { unpack(current.history) } or {}
+        if offset ~= nil then
+            if not current or current.loading then return end
+            if offset == current.previousOffset then table.remove(history)
+            elseif offset ~= 0 and offset == current.nextOffset then history[#history + 1] = current.offset
+            else return end
+        end
+        donorPicker = { offset = offset or 0, revision = current and current.revision or 0, history = history, loading = true }
+        inspector:SetDonorBrowser(donorPicker)
+        Schedule()
+    end, function(id)
+        if not draft or job or not donorPicker or donorPicker.loading then return end
+        for _, row in ipairs(donorPicker.rows or {}) do
+            if row.id == id and UseDonor(row) then
+                ShowDonorPage()
+                return
+            end
+        end
+    end, donorBrowserAvailable)
 
     local function Send(operation, args, onReply)
         if not active or inFlight then return false end
@@ -307,6 +414,7 @@ function editor.CreateItemMaker(parent, request, notice)
 
     browser = editor.CreateItemBrowser(left, function(operation, args, onReply)
         if (job and job.stage ~= "retry") or (detailStep and not draft)
+            or (not job and (donorCheck or (donorPicker and donorPicker.loading)))
             or (previewAt and previewAt <= GetTime()) then return false end
         return Send(operation, args, onReply)
     end, Select)
@@ -314,13 +422,18 @@ function editor.CreateItemMaker(parent, request, notice)
     local function StartDraft(source)
         pinned, hovering = false, false
         HideTooltip()
+        notice("")
         inspector:ShowDraft(source)
         Change(source)
-        notice("")
     end
 
     local function EndDraft()
         draft, previewAt = nil, nil
+        donorCheck, donorChoice, donorFirstPage = nil, nil, nil
+        if donorBrowserAvailable then
+            ShowDonorPage()
+            inspector:SetDonorStatus("")
+        end
         previewRevision = previewRevision + 1
         pinned, hovering = false, false
         HideTooltip()
@@ -397,10 +510,55 @@ function editor.CreateItemMaker(parent, request, notice)
         end)
     end
 
+    local function PumpDonors()
+        local check, picker = donorCheck, donorPicker
+        local offset = check and 0 or picker.offset
+        local revision = check and 0 or picker.revision
+        local candidate = check and check.candidate or 0
+        local args = { draft.subclass, draft.slot, offset, revision, candidate }
+        return Send("ITEM_DONORS", args, function(result, value)
+            -- A newer filter, manual ID, or picker action owns the current UI.
+            if check then
+                if donorCheck ~= check then return end
+                donorCheck = nil
+            elseif donorPicker ~= picker then
+                return
+            end
+
+            local page = result == "OK" and ReadDonorPage(value, offset, revision, candidate)
+            if page then
+                if offset == 0 then donorFirstPage = page end
+                if check then
+                    local row = page.matched or (check.automatic and page.rows[1])
+                    if not row or not UseDonor(row) then
+                        local message = #page.rows == 0 and noDonors or errors.INVALID_APPEARANCE
+                        inspector:SetDonorStatus(message)
+                        notice(message)
+                        UpdateControls()
+                    end
+                end
+                if donorPicker then ShowDonorPage(page, offset, check and {} or picker.history) end
+            elseif not check and value == "CATALOG_CHANGED" and revision ~= 0 then
+                donorFirstPage = nil
+                donorPicker = { offset = 0, revision = 0, history = {}, loading = true }
+                inspector:SetDonorBrowser(donorPicker)
+            else
+                local message = ErrorText(value, "Could not load compatible appearances. Open Browse to retry.")
+                if check then inspector:SetDonorStatus(message) end
+                if donorPicker then ShowDonorPage(nil, offset, {}, message) end
+                notice(message)
+            end
+        end)
+    end
+
     function maker:Pump()
         if not active or inFlight then return end
         if job and job.stage ~= "retry" then
             if not PumpPublication() then Schedule() end
+            return
+        end
+        if draft and not job and (donorCheck or (donorPicker and donorPicker.loading)) then
+            if not PumpDonors() then Schedule() end
             return
         end
         if detailStep and not draft and selected then
@@ -452,6 +610,12 @@ function editor.CreateItemMaker(parent, request, notice)
                         inspector:SetPreview(armor, icon)
                         RenderTooltip()
                     else
+                        if donorBrowserAvailable and value == "INVALID_APPEARANCE" then
+                            donorChoice = nil
+                            inspector:SetDonorStatus(errors.INVALID_APPEARANCE)
+                            inspector:SetPreview(nil, nil)
+                            UpdateControls()
+                        end
                         notice(ErrorText(value, "Could not calculate the native armor preview."))
                     end
                 end) then previewAt = nil
@@ -466,6 +630,19 @@ function editor.CreateItemMaker(parent, request, notice)
         return inspector:FinishEditing()
     end
 
+    function maker:SetDonorBrowsingAvailable(value)
+        value = not not value
+        if donorBrowserAvailable == value then return end
+        donorBrowserAvailable = value
+        donorCheck, donorChoice, donorFirstPage = nil, nil, nil
+        ShowDonorPage()
+        inspector:SetDonorBrowsingAvailable(value)
+        inspector:SetDonorStatus("")
+        if not draft then return end
+        if value then QueueDonorCheck(true) else notice("") end
+        RefreshDraftPreview()
+    end
+
     function maker:SetActive(value)
         if active == value then return end
         active = value
@@ -478,7 +655,7 @@ function editor.CreateItemMaker(parent, request, notice)
     end
 
     new:SetScript("OnClick", function()
-        StartDraft({ name = "", flavor = "", donor = 2312, quality = 2, subclass = 2, slot = 10, itemLevel = 13,
+        StartDraft({ name = "", flavor = "", donor = donorBrowserAvailable and 0 or 2312, quality = 2, subclass = 2, slot = 10, itemLevel = 13,
             requiredLevel = 10, binding = 2, sellPrice = 0, attributes = { 0, 0, 0, 0, 0 } })
     end)
     clone:SetScript("OnClick", function()
@@ -514,6 +691,7 @@ function editor.CreateItemMaker(parent, request, notice)
             if job.stage ~= "retry" then return end
             job.stage, job.replayed, statusAt = "status", false, nil
         else
+            if donorBrowserAvailable and not donorChoice then return end
             local snapshot = CopyDraft(draft)
             if not snapshot.name:find("%S") then notice(errors.INVALID_NAME); return end
             job = { key = Token(), draft = snapshot, stage = "name" }

@@ -25,7 +25,7 @@ local function EncodeQuery(text)
     end))
 end
 
-local function DecodeName(text)
+function editor.DecodeItemCatalogName(text)
     if text:gsub("%%[%da-fA-F][%da-fA-F]", ""):find("%", 1, true) then return end
     local name = text:gsub("%%([%da-fA-F][%da-fA-F])", function(hex)
         return string.char(tonumber(hex, 16))
@@ -55,7 +55,7 @@ local function ReadPage(state, library, offset, value)
     for index = 1, count do
         local id, encoded = fields[index + 3]:match("^(%d+),([^,]*)$")
         id = UInt(id)
-        local name = encoded and DecodeName(encoded)
+        local name = encoded and editor.DecodeItemCatalogName(encoded)
         local position = offset + index - 1
         local previous = state.rows[position]
         if not id or id == 0 or not name or seen[id] or (previous and previous.id ~= id)

@@ -107,7 +107,153 @@ local function ItemText(label, maximum, required)
     end
 end
 
-function editor.CreateItemInspector(parent, onChange, onAppearance)
+local function CreateDonorBrowser(parent, canBrowse, onBrowse, onChoose, finishEditing)
+    local placeholder = "Interface\\Icons\\INV_Misc_QuestionMark"
+    local toggle = AddButton(parent, "WoWEditorItemBrowseDonors", 301, -45, 128, "Browse…")
+    local picker = CreateFrame("Frame", "WoWEditorItemDonorPicker", parent, "InsetFrameTemplate")
+    picker:SetPoint("TOPLEFT", 3, -80)
+    picker:SetPoint("TOPRIGHT", -3, -80)
+    picker:SetHeight(226)
+    picker:EnableMouseWheel(true)
+    local paper = picker:CreateTexture(nil, "BACKGROUND")
+    paper:SetAllPoints(picker)
+    if C_Texture and C_Texture.GetAtlasExists and C_Texture.GetAtlasExists("QuestBG-Parchment") then
+        paper:SetAtlas("QuestBG-Parchment", false)
+        paper:SetVertexColor(0.80, 0.69, 0.51, 1)
+    else
+        paper:SetColorTexture(0.78, 0.66, 0.49, 1)
+    end
+
+    local description = AddText(picker, "GameFontNormalSmall", "TOPLEFT", 11, -10)
+    description:SetPoint("TOPRIGHT", -12, -10)
+    description:SetJustifyH("LEFT")
+    description:SetWordWrap(true)
+    local list = CreateFrame("Frame", nil, picker)
+    list:SetPoint("TOPLEFT", 9, -34)
+    list:SetPoint("TOPRIGHT", -31, -34)
+    local visibleRows, rowHeight = 6, 26
+    list:SetHeight(visibleRows * rowHeight)
+    local previous = AddButton(picker, "WoWEditorItemDonorPrevious", 9, -196, 90, "Previous")
+    local nextPage = AddButton(picker, "WoWEditorItemDonorNext", 103, -196, 90, "Next")
+
+    local scroll = CreateFrame("Slider", "WoWEditorItemDonorScrollBar", picker, "UIPanelScrollBarTemplate")
+    scroll:SetPoint("TOPLEFT", list, "TOPRIGHT", 4, -17)
+    scroll:SetPoint("BOTTOMLEFT", list, "BOTTOMRIGHT", 4, 17)
+    scroll:SetOrientation("VERTICAL")
+    scroll:SetValueStep(1)
+    local state, top, settingScroll = nil, 0, false
+    local rows = {}
+
+    for index = 1, visibleRows do
+        local button = CreateFrame("Button", "WoWEditorItemDonorRow" .. index, list)
+        button:SetPoint("TOPLEFT", 0, -(index - 1) * rowHeight)
+        button:SetPoint("TOPRIGHT", 0, -(index - 1) * rowHeight)
+        button:SetHeight(rowHeight)
+        local selected = button:CreateTexture(nil, "BACKGROUND")
+        selected:SetAllPoints(button)
+        selected:SetColorTexture(0.52, 0.30, 0.12, 0.34)
+        local hover = button:CreateTexture(nil, "HIGHLIGHT")
+        hover:SetAllPoints(button)
+        hover:SetColorTexture(0.88, 0.64, 0.26, 0.29)
+        local icon = button:CreateTexture(nil, "ARTWORK")
+        icon:SetPoint("LEFT", 4, 0)
+        icon:SetSize(20, 20)
+        icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+        local name = AddText(button, "GameFontNormal", "LEFT", 31, 0)
+        name:SetPoint("RIGHT", -72, 0)
+        name:SetJustifyH("LEFT")
+        name:SetWordWrap(false)
+        local id = AddText(button, "GameFontNormalSmall", "RIGHT", -5, 0)
+        local line = button:CreateTexture(nil, "BORDER")
+        line:SetPoint("BOTTOMLEFT")
+        line:SetPoint("BOTTOMRIGHT")
+        line:SetHeight(1)
+        line:SetColorTexture(0.45, 0.28, 0.13, 0.23)
+        button.selected, button.icon, button.label, button.idLabel = selected, icon, name, id
+        rows[index] = button
+        button:SetScript("OnClick", function()
+            local item = button.item
+            if canBrowse() and state and item and not state.loading and finishEditing() and canBrowse() then
+                onChoose(item.id)
+            end
+        end)
+    end
+
+    local function DrawRows()
+        local items = state and state.rows or {}
+        local maximum = math.max(0, #items - visibleRows)
+        top = math.min(top, maximum)
+        for index, row in ipairs(rows) do
+            local item = items[top + index]
+            row.item = item
+            row:SetShown(item ~= nil)
+            row:SetEnabled(item ~= nil and not state.loading)
+            if item then
+                row.label:SetText(PlainText(item.name))
+                row.idLabel:SetText(tostring(item.id))
+                row.icon:SetTexture(item.icon and item.icon ~= 0 and item.icon or placeholder)
+                row.selected:SetShown(item.id == state.selectedId)
+            end
+        end
+        settingScroll = true
+        scroll:SetMinMaxValues(0, maximum)
+        scroll:SetValue(top)
+        settingScroll = false
+        scroll:SetShown(maximum > 0)
+    end
+
+    local function Scroll(_, delta)
+        if state and not state.loading then
+            top = math.max(0, top - delta * 2)
+            DrawRows()
+        end
+    end
+    picker:SetScript("OnMouseWheel", Scroll)
+    scroll:EnableMouseWheel(true)
+    scroll:SetScript("OnMouseWheel", Scroll)
+    for _, row in ipairs(rows) do
+        row:EnableMouseWheel(true)
+        row:SetScript("OnMouseWheel", Scroll)
+    end
+    scroll:SetScript("OnValueChanged", function(_, value)
+        if settingScroll then return end
+        top = math.floor(value + 0.5)
+        DrawRows()
+    end)
+    toggle:SetScript("OnClick", function()
+        if canBrowse() and finishEditing() then onBrowse() end
+    end)
+    previous:SetScript("OnClick", function()
+        if canBrowse() and state and not state.loading and state.previousOffset ~= nil then onBrowse(state.previousOffset) end
+    end)
+    nextPage:SetScript("OnClick", function()
+        if canBrowse() and state and not state.loading and state.nextOffset and state.nextOffset > 0 then onBrowse(state.nextOffset) end
+    end)
+
+    local browser = {}
+    function browser:Draw()
+        local available = canBrowse()
+        toggle:SetShown(available)
+        toggle:SetText(state and "Close" or "Browse…")
+        picker:SetShown(available and state ~= nil)
+        if not available or not state then return end
+        local empty = not state.rows or #state.rows == 0
+        description:SetText(state.message or (state.loading and "Loading appearances…")
+            or (empty and "No matching appearances.") or "")
+        previous:SetEnabled(not state.loading and state.previousOffset ~= nil)
+        nextPage:SetEnabled(not state.loading and (state.nextOffset or 0) > 0)
+        DrawRows()
+    end
+
+    function browser:Set(nextState)
+        if not nextState or not state or nextState.offset ~= state.offset or nextState.rows ~= state.rows then top = 0 end
+        state = nextState
+        self:Draw()
+    end
+    return browser
+end
+
+function editor.CreateItemInspector(parent, onChange, onAppearance, onBrowse, onChooseDonor, donorBrowserAvailable)
     local panels, inputs, dropdowns = {}, {}, {}
     local inspector = {}
     local mode, data, activeTab, locked = nil, nil, 1, false
@@ -326,12 +472,19 @@ function editor.CreateItemInspector(parent, onChange, onAppearance)
     edge:SetPoint("CENTER", artwork, "CENTER", 0, 0)
     edge:SetSize(59, 59)
     edge:SetTexture("Interface\\Buttons\\UI-Quickslot2")
-    AddValue(appearance, "Donor Item ID", "donor", "WoWEditorItemDonor", 79, -17, 184, 101, 10,
+    local donor = AddValue(appearance, "Donor Item ID", "donor", "WoWEditorItemDonor", 79, -17, 184, 101, 10,
         WholeNumber("donor item ID", 4294967295, 0))
     local useSelected = AddButton(appearance, "WoWEditorItemUseSelected", 301, -17, 128, "Use Selected")
     useSelected:SetScript("OnClick", function()
         if Editable() and inspector:FinishEditing() then onAppearance() end
     end)
+    local donorStatus = AddText(appearance, "GameFontNormalSmall", "TOPLEFT", 79, -46)
+    donorStatus:SetWidth(213)
+    donorStatus:SetJustifyH("LEFT")
+    donorStatus:SetWordWrap(true)
+    local donorBrowser = CreateDonorBrowser(appearance, function()
+        return not not donorBrowserAvailable and Editable()
+    end, onBrowse, onChooseDonor, function() return inspector:FinishEditing() end)
 
     renderError = function()
         for _, field in ipairs(inputs) do
@@ -396,6 +549,8 @@ function editor.CreateItemInspector(parent, onChange, onAppearance)
         addStat:SetEnabled(allowed and shown < #attributeNames)
         useSelected:SetShown(editing)
         useSelected:SetEnabled(allowed)
+        donorStatus:SetShown(editing)
+        donorBrowser:Draw()
         renderError()
     end
 
@@ -415,6 +570,26 @@ function editor.CreateItemInspector(parent, onChange, onAppearance)
         artwork:SetTexture(file)
     end
 
+    function inspector:SetDonorBrowser(state)
+        donorBrowser:Set(state)
+    end
+
+    function inspector:SetDonorBrowsingAvailable(value)
+        donorBrowserAvailable = value
+        donorBrowser:Draw()
+    end
+
+    function inspector:SetDonorStatus(message)
+        donorStatus:SetText(message or "")
+    end
+
+    function inspector:SetDraftDonor(id)
+        if mode ~= "draft" or type(id) ~= "number" or id % 1 ~= 0 or id < 0 or id > 4294967295 then return false end
+        data.donor = id
+        if not donor.dirty and donor.input:GetText() ~= tostring(id) then donor.input:SetText(tostring(id)) end
+        return true
+    end
+
     local function Show(modeName, record)
         for _, field in ipairs(inputs) do
             field.dirty, field.error = nil, nil
@@ -422,6 +597,8 @@ function editor.CreateItemInspector(parent, onChange, onAppearance)
         end
         for _, row in ipairs(statRows) do row.attribute = nil end
         mode, data = modeName, record
+        inspector:SetDonorBrowser(nil)
+        inspector:SetDonorStatus(nil)
         inspector:SetPreview(record and record.armor, record and record.icon)
         render()
     end

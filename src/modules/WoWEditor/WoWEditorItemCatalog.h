@@ -14,6 +14,7 @@ bool ContainsCustom(std::uint32_t itemId);
 // The item must already be committed, verified and available through native lookups.
 void Published(std::uint32_t itemId);
 CatalogReply Read(Player const& player, std::string_view arguments);
+CatalogReply ReadDonors(Player const& player, std::string_view arguments);
 }
 
 #endif

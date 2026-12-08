@@ -151,6 +151,8 @@ private:
         next = now + std::chrono::milliseconds(search ? 200 : (read ? 60 : 120));
         if (search)
             return WoWEditor::ItemCatalog::Read(player, request.Arguments);
+        if (request.Operation == "ITEM_DONORS")
+            return WoWEditor::ItemCatalog::ReadDonors(player, request.Arguments);
         return WoWEditor::ItemMaker::Handle(player, request.Operation, request.Arguments);
     }
 

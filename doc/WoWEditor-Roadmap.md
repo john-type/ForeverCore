@@ -4,7 +4,7 @@ The roadmap is a priority guide, not a schedule or promise of compatibility. Est
 
 ## Current: Item Maker acceptance
 
-- Deploy and live-test the first graphical Item Maker interface (addon 0.2.8 / module 0.2.7).
+- Deploy and live-test the graphical Item Maker and compatible donor picker (addon 0.2.9 / module 0.2.8).
 - Verify multiple GUI publications, retries, native tooltips and inventory grants; verify existing creature and item content.
 - Verify items published through the GUI after a non-GM login and a restart with authoring disabled. Test delivery to an already connected second client when practical.
 - Integrate the Item Maker schema with ForeverCore’s automatic database updates in a future milestone. Verify both a fresh install and an upgrade from the manual installer, preserving published items, ownership records, and allocator progress.

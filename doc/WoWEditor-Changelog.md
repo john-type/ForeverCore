@@ -2,6 +2,14 @@
 
 This changelog records major milestones. The linked commits provide the detailed history. Live observations refer to the development realm running WoW Forever 1.60.1.71037 unless another build is named.
 
+## 8 December 2026 — Compatible appearance donors
+
+Addon **0.2.9** and server module **0.2.8**.
+
+- New drafts choose a compatible donor, and changing armor type or slot can replace an incompatible donor automatically.
+- The Appearance tab lists compatible items by name and icon. Manual donor IDs remain available, and the server checks compatibility before publication.
+- This update uses the existing Item Maker schema. The new workflow still needs live verification. [Item Maker guide](WoWEditor-Item-Maker.md#make-and-preview-an-item)
+
 ## 8 December 2026 — Item Maker interface
 
 Addon **0.2.8** and server module **0.2.7**. [Commit `18cae197`](https://github.com/john-type/ForeverCore/commit/18cae197371b4e7b9a9b804490ac9cb29251a9fc)

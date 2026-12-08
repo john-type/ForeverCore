@@ -2,7 +2,7 @@ local addonDir, fixturesDir = ...
 assert(addonDir and fixturesDir, "Pass the WoWEditor addon and test fixture directories.")
 local ui = assert(loadfile(fixturesDir .. "/Phase2AddonSmoke.lua"))(addonDir, "item-fixture")
 
-local function NewFixture(savedPublication)
+local function NewFixture(savedPublication, donorSupport)
     ui.ResetClient()
     WoWEditorItemPublication = savedPublication
     local cachedItems = {}
@@ -36,7 +36,7 @@ local function NewFixture(savedPublication)
         return true
     end, function(message)
         notices[#notices + 1] = message
-    end)
+    end, donorSupport)
 
     local function NextRequest(operation, command)
         maker:Pump()
@@ -140,6 +140,10 @@ assert(not Field("Search"):HasFocus() and not WoWEditorItemName:IsVisible(),
 
 Click("WoWEditorItemClone")
 assert(Field("Name"):IsEnabled() and fixture.CanClick("WoWEditorItemCancel"))
+Click("WoWEditorItemInspectorAppearance")
+assert(not fixture.CanClick("WoWEditorItemBrowseDonors") and Field("Donor"):GetText() == "2312",
+    "Legacy servers must keep their existing appearance donor field without the new picker.")
+Click("WoWEditorItemInspectorGeneral")
 ui.EnterExact(Field("Name"), "Discarded Draft")
 Click("WoWEditorItemCancel")
 assert(not WoWEditorItemName:IsVisible() and not fixture.CanClick("WoWEditorItemPublish"),
@@ -368,4 +372,94 @@ do
     assert(ui.HasText("Invalid item catalog reply. Search to retry."), "Oversized replies must not populate a page.")
 end
 
-print("Passed: Item Maker browsing, continuous paging, draft controls, publication resume, read-only details and explicit inventory grant")
+do
+    local donors = NewFixture(nil, true)
+    local function Choose(name, wanted)
+        local dropdown = ui.NamedWidget("DropdownButton", "WoWEditorItem" .. name)
+        local choice, value
+        dropdown.menuInitializer(dropdown, { CreateRadio = function(_, label, isSelected, onSelect, option)
+            if label == wanted then choice, value = onSelect, option end
+        end })
+        assert(choice, "Missing " .. wanted .. " in " .. name)(value)
+    end
+
+    local function PreviewDonor(id, subclass, slot, preview)
+        donors.Next("ITEM_PREVIEW", ("ITEM_PREVIEW|%d|2|%d|%d|13|10|2|-|0|0|0|0|0|0"):format(id, subclass, slot))
+        donors.Reply("OK", preview)
+    end
+
+    donors.Maker:SetActive(true)
+    donors.Next("ITEM_CATALOG", "ITEM_CATALOG|ORIGINAL|0|0|")
+    donors.Reply("OK", "0|0|11")
+    Click("WoWEditorItemNew")
+    ui.EnterExact(Field("Name"), "Thistle Thread Gloves")
+    donors.Next("ITEM_DONORS", "ITEM_DONORS|2|10|0|0|0")
+    assert(not donors.CanClick("WoWEditorItemPublish"), "Publish must wait for effective donor validation.")
+    donors.Reply("OK", "2|17|-|2312,132939,Fine Leather Gloves|3058,132955,Forest Leather Gloves")
+    PreviewDonor(2312, 2, 10, "41|132939|25")
+    assert(donors.CanClick("WoWEditorItemPublish"), "New Item must adopt the first compatible donor on a capable server.")
+
+    Click("WoWEditorItemInspectorAppearance")
+    assert(Field("Donor"):GetText() == "2312")
+    Click("WoWEditorItemBrowseDonors")
+    local first = ui.NamedWidget("Button", "WoWEditorItemDonorRow1")
+    assert(first.label:GetText():find("Fine Leather Gloves", 1, true) and first.icon.texture == 132939,
+        "Browse must display the compatible donor name and native icon supplied by the server.")
+    Click("WoWEditorItemDonorNext")
+    donors.Next("ITEM_DONORS", "ITEM_DONORS|2|10|2|17|0")
+    donors.Reply("OK", "0|17|-|3333,132944,Moor%7CClaw Gloves")
+    assert(first.label:GetText():find("Moor||Claw Gloves", 1, true) and first.icon.texture == 132944,
+        "The picker must update recycled rows and render escaped labels safely.")
+    ui.Click(first)
+    assert(Field("Donor"):GetText() == "3333")
+    PreviewDonor(3333, 2, 10, "41|132944|25")
+
+    ui.EnterExact(Field("Donor"), "99666")
+    donors.Next("ITEM_DONORS", "ITEM_DONORS|2|10|0|0|99666")
+    donors.Reply("OK", "0|17|-|2312,132939,Fine Leather Gloves")
+    assert(Field("Donor"):GetText() == "99666" and not donors.CanClick("WoWEditorItemPublish")
+        and ui.HasText("same armor type and equipment slot"),
+        "An incompatible explicit ID must remain visible for correction and cannot be published.")
+
+    ui.EnterExact(Field("Donor"), "3058")
+    donors.Next("ITEM_DONORS", "ITEM_DONORS|2|10|0|0|3058")
+    donors.Reply("OK", "0|17|3058,132955,Forest Leather Gloves|2312,132939,Fine Leather Gloves")
+    PreviewDonor(3058, 2, 10, "41|132955|25")
+    assert(Field("Donor"):GetText() == "3058" and donors.CanClick("WoWEditorItemPublish"),
+        "A valid explicit donor must be preserved even when it is outside the returned page.")
+
+    Click("WoWEditorItemInspectorGeneral")
+    Choose("Slot", "Chest")
+    donors.Next("ITEM_DONORS", "ITEM_DONORS|2|5|0|0|3058")
+    Choose("Slot", "Waist")
+    donors.Reply("OK", "0|21|-|7111,132907,Chest Donor")
+    donors.Next("ITEM_DONORS", "ITEM_DONORS|2|6|0|0|3058")
+    donors.Reply("OK", "0|22|-")
+    local emptyRequests = #donors.Requests
+    ui.Advance(0.8)
+    assert(#donors.Requests == emptyRequests and not donors.CanClick("WoWEditorItemPublish"),
+        "An empty current filter must block publication and ignore the stale preview for the previous slot.")
+
+    Choose("Subclass", "Cloth")
+    local clothArgs = donors.Next("ITEM_DONORS")
+    assert(table.concat(clothArgs, "|", 1, 4) == "1|6|0|0", "Every donor lookup must use the current armor type and slot.")
+    donors.Reply("OK", "0|23|-|2283,132486,Cloth Belt")
+    PreviewDonor(2283, 1, 6, "20|132486|20")
+    assert(donors.CanClick("WoWEditorItemPublish"), "A compatible donor must restore draft usability.")
+    Click("WoWEditorItemPublish")
+    StagePublication(donors, "Thistle Thread Gloves", "", "2283|2|1|6|13|10|2|-|0|0|0|0|0|0")
+    donors.Reply("ERR", "INVALID_ITEM_DRAFT")
+
+    Click("WoWEditorItemInspectorAppearance")
+    donors.Maker:SetDonorBrowsingAvailable(false)
+    assert(Field("Donor"):GetText() == "2283" and not donors.CanClick("WoWEditorItemBrowseDonors"),
+        "Losing the optional capability must retain the manual donor field and the current draft.")
+    donors.Maker:SetDonorBrowsingAvailable(true)
+    donors.Next("ITEM_DONORS", "ITEM_DONORS|1|6|0|0|2283")
+    donors.Reply("OK", "0|23|2283,132486,Cloth Belt|2250,132490,Another Belt")
+    assert(Field("Donor"):GetText() == "2283" and donors.CanClick("WoWEditorItemBrowseDonors"),
+        "Rediscovery must verify and retain the existing donor when it still fits.")
+    AssertNoGrant(donors)
+end
+
+print("Passed: Item Maker browsing, continuous paging, draft controls, compatible donors, publication resume, read-only details and explicit inventory grant")

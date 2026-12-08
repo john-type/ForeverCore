@@ -134,6 +134,7 @@ inline void RecordCatalogLog(std::string_view category, std::string_view format,
 struct WorldSession
 {
     LocaleConstant GetSessionDbLocaleIndex() const { return Locale; }
+    LocaleConstant GetSessionDbcLocale() const { return Locale; }
 
     LocaleConstant Locale = 1;
 };

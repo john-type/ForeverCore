@@ -54,13 +54,18 @@ echo "Passed: template and display searches, localization, pagination, and encod
 
 # Reuse the catalog player, locale and DB2 mocks for native item details and grants.
 mkdir "$test_build/item-native"
-for header in DB2Stores GameTables ItemEnchantmentMgr ObjectMgr Player StringFormat TransmogMgr Util WorldSession; do
+for header in DB2Stores DB2Structure DatabaseEnv GameTables ItemEnchantmentMgr ItemTemplate Log ObjectMgr Player StringFormat TransmogMgr Util WorldSession; do
     printf '#include "ItemNativeMocks.h"\n' > "$test_build/item-native/$header.h"
 done
 "$cxx" -I "$test_build/item-native" "${flags[@]}" -I "$tests_dir" \
     "$module_dir/WoWEditorItemNative.cpp" "$tests_dir/ItemNativeSmoke.cpp" -o "$test_build/item-native-smoke"
 "$test_build/item-native-smoke"
 echo "Passed: native item details, flavor encoding, inventory grants, and replay receipts"
+
+"$cxx" -I "$test_build/item-native" "${flags[@]}" -I "$tests_dir" "$protocol" \
+    "$module_dir/WoWEditorArmor.cpp" "$module_dir/WoWEditorItemCatalog.cpp" "$tests_dir/ItemDonorSmoke.cpp" -o "$test_build/item-donor-smoke"
+"$test_build/item-donor-smoke"
+echo "Passed: native appearance eligibility, donor pagination, candidate validation, and catalog revisions"
 
 # Compile the module's addon hook and name probe against stand-ins for server types.
 for header in Chat ChatCommand ChatCommandTags ChatPackets Common Config Creature DB2Stores Define Log Player RBAC ScriptMgr World WorldSession; do

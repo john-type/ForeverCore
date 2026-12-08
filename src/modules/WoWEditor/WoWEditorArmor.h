@@ -35,6 +35,17 @@ struct CompiledArmor
     uint32 Armor;
 };
 
+struct ArmorDonor
+{
+    ItemEntry const* Basic;
+    ItemSparseEntry const* Sparse;
+    ItemModifiedAppearanceEntry const* ModifiedAppearance;
+
+    bool Matches(uint32 subclass, uint32 slot) const { return Basic->SubclassID == subclass && uint32(Basic->InventoryType) == slot; }
+};
+
+bool IsSupportedArmorType(uint32 subclass, uint32 slot);
+std::optional<ArmorDonor> FindArmorDonor(uint32 itemId);
 std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& error);
 }
 

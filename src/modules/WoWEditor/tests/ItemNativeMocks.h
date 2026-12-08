@@ -3,7 +3,10 @@
 
 #include "CatalogMocks.h"
 #include <array>
+#include <memory>
+#include <optional>
 
+using int8 = std::int8_t;
 using uint8 = std::uint8_t;
 using uint16 = std::uint16_t;
 using uint64 = std::uint64_t;
@@ -21,6 +24,7 @@ enum
     ITEM_CLASS_ARMOR = 4, ITEM_SUBCLASS_ARMOR_CLOTH = 1, ITEM_SUBCLASS_ARMOR_PLATE = 4, ITEM_QUALITY_EPIC = 4, BIND_ON_EQUIP = 2,
     MIN_ITEM_LEVEL = 1, MAX_ITEM_LEVEL = 1000, MAX_ITEM_QUALITY = 8, MAX_ITEM_PROTO_STATS = 10
 };
+constexpr int ITEM_FLAG2_NO_SOURCE_FOR_ITEM_VISUAL = 1;
 enum
 {
     ITEM_MOD_AGILITY = 3, ITEM_MOD_STRENGTH = 4, ITEM_MOD_INTELLECT = 5, ITEM_MOD_SPIRIT = 6, ITEM_MOD_STAMINA = 7,
@@ -31,13 +35,40 @@ struct ItemEntry
 {
     int32 IconFileDataID = 132955;
     int InventoryType = INVTYPE_HANDS;
+    uint8 SubclassID = 2;
+    int32 ClassID = ITEM_CLASS_ARMOR;
+    uint8 Material = 8;
+    int8 SoundOverrideSubclassID = -1;
+    uint32 ItemGroupSoundsID = 7;
+};
+
+struct ItemLocalizedString
+{
+    std::array<char const*, 2> Str{};
+    char const* operator[](std::size_t locale) const { return Str.at(locale); }
+    char const*& operator[](std::size_t locale) { return Str.at(locale); }
 };
 
 struct ItemSparseEntry
 {
     int InventoryType = INVTYPE_HANDS;
     int OverallQualityID = 2;
-    std::array<char const*, 2> Description{};
+    ItemLocalizedString Description{};
+    uint32 ID = 0;
+    uint16 ItemLevel = 13;
+    uint8 RequiredLevel = 10;
+    uint8 Bonding = BIND_ON_EQUIP;
+    uint8 Material = 8;
+    int32 Stackable = 1;
+    int32 AllowableClass = -1;
+    uint32 SellPrice = 0;
+    uint32 VendorStackCount = 1;
+    float PriceVariance = 1.0f;
+    float PriceRandomValue = 1.0f;
+    struct { std::array<int32, 2> RawValue{}; } AllowableRace{};
+    std::array<int32, 2> Flags{};
+    std::array<int32, MAX_ITEM_PROTO_STATS> StatModifierBonusStat{}, StatPercentEditor{};
+    ItemLocalizedString Display{}, Display1{}, Display2{}, Display3{};
 };
 
 struct ItemTemplate
@@ -50,6 +81,12 @@ struct ItemTemplate
     std::array<int32, MAX_ITEM_PROTO_STATS> StatTypes{}, Allocations{};
 
     uint32 GetId() const { return Id; }
+    char const* GetDefaultLocaleName() const { return ExtendedData->Display[LOCALE_enUS] ? ExtendedData->Display[LOCALE_enUS] : ""; }
+    char const* GetName(LocaleConstant locale) const
+    {
+        char const* name = ExtendedData->Display[locale];
+        return name && *name ? name : GetDefaultLocaleName();
+    }
     uint32 GetClass() const { return ITEM_CLASS_ARMOR; }
     uint32 GetQuality() const { return ExtendedData->OverallQualityID; }
     uint32 GetSubClass() const { return 2; }
@@ -68,14 +105,68 @@ struct ItemTemplate
 };
 
 struct ItemAppearanceEntry { int32 ItemDisplayInfoID; };
-struct ItemModifiedAppearanceEntry { int32 ItemAppearanceID; };
+struct ItemModifiedAppearanceEntry
+{
+    int32 ItemAppearanceID;
+    uint32 ID = 0;
+    uint32 ItemID = 0;
+    int32 ItemAppearanceModifierID = 0;
+    uint8 TransmogSourceTypeEnum = 0;
+};
+inline CatalogStore<ItemEntry> sItemStore;
+struct ItemSparseStore : CatalogStore<ItemSparseEntry>
+{
+    std::vector<ItemSparseEntry const*> Stock;
+    auto begin() const { return Stock.begin(); }
+    auto end() const { return Stock.end(); }
+};
+inline ItemSparseStore sItemSparseStore;
 inline CatalogStore<ItemAppearanceEntry> sItemAppearanceStore;
+inline CatalogStore<ItemModifiedAppearanceEntry> sItemModifiedAppearanceStore;
 
 namespace TransmogMgr
 {
-inline CatalogStore<ItemModifiedAppearanceEntry> ModifiedAppearances;
-inline ItemModifiedAppearanceEntry const* GetDefaultItemModifiedAppearance(uint32 id) { return ModifiedAppearances.LookupEntry(id); }
+inline auto& ModifiedAppearances = sItemModifiedAppearanceStore;
+inline std::unordered_map<uint32, uint32> ModifiedByItem;
+inline ItemModifiedAppearanceEntry const* GetDefaultItemModifiedAppearance(uint32 id)
+{
+    auto const itr = ModifiedByItem.find(id);
+    return ModifiedAppearances.LookupEntry(itr == ModifiedByItem.end() ? id : itr->second);
 }
+}
+
+struct Field
+{
+    std::optional<uint64> Value;
+    bool IsNull() const { return !Value; }
+    uint32 GetUInt32() const { return uint32(GetUInt64()); }
+    uint64 GetUInt64() const { return Value.value_or(0); }
+};
+using ManagedItemFields = std::array<Field, 2>;
+inline std::vector<ManagedItemFields> ManagedItemRows;
+struct ItemQueryResult
+{
+    Field const* Fetch() const { return Rows.at(Position).data(); }
+    bool NextRow() { return ++Position < Rows.size(); }
+
+    std::vector<ManagedItemFields> Rows;
+    std::size_t Position = 0;
+};
+using QueryResult = std::shared_ptr<ItemQueryResult>;
+struct HotfixPool
+{
+    QueryResult Query(std::string_view statement) const
+    {
+        if (statement.starts_with("SELECT EXISTS"))
+            return std::make_shared<ItemQueryResult>(ItemQueryResult{ { ManagedItemFields{ Field{ 1 }, Field{ 1 } } } });
+        assert(statement.find("LEFT JOIN woweditor_item") != std::string_view::npos);
+        return std::make_shared<ItemQueryResult>(ItemQueryResult{ ManagedItemRows.empty()
+            ? std::vector<ManagedItemFields>{ {} } : ManagedItemRows });
+    }
+};
+inline HotfixPool HotfixDatabase;
+
+#define TC_LOG_WARN(...) do {} while (false)
 
 struct GtItemSocketCostPerLevelEntry { float SocketCost; };
 struct GtStaminaMultByILvl { float ArmorMultiplier; };
@@ -89,7 +180,7 @@ struct ItemGameTable : CatalogStore<Entry>
 inline ItemGameTable<GtItemSocketCostPerLevelEntry> sItemSocketCostPerLevelGameTable;
 inline ItemGameTable<GtStaminaMultByILvl> sStaminaMultByILvlGameTable;
 inline float GetIlvlStatMultiplier(GtStaminaMultByILvl const* row, InventoryType) { return row->ArmorMultiplier; }
-inline float GetRandomPropertyPoints(uint32, uint32, InventoryType, uint32) { return 2.0f; }
+inline float GetRandomPropertyPoints(uint32, uint32, uint32, uint32) { return 2.0f; }
 inline uint32 FillMaxDurability(uint32 itemClass, uint32 subclass, uint32 slot, uint32 quality, uint32 level)
 {
     assert(itemClass == ITEM_CLASS_ARMOR && subclass == 2 && slot == INVTYPE_HANDS && quality == 2 && level == 13);
@@ -98,6 +189,21 @@ inline uint32 FillMaxDurability(uint32 itemClass, uint32 subclass, uint32 slot, 
 
 namespace Trinity
 {
+inline std::vector<std::string_view> Tokenize(std::string_view input, char delimiter, bool keepEmpty)
+{
+    std::vector<std::string_view> fields;
+    while (true)
+    {
+        std::size_t const end = input.find(delimiter);
+        std::string_view const field = input.substr(0, end);
+        if (keepEmpty || !field.empty())
+            fields.push_back(field);
+        if (end == std::string_view::npos)
+            return fields;
+        input.remove_prefix(end + 1);
+    }
+}
+
 template <typename... Args>
 std::string StringFormat(std::string_view format, Args... args)
 {

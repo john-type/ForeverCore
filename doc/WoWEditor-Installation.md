@@ -1,6 +1,6 @@
 # Installation, updates and recovery
 
-This guide covers addon **0.2.8** and server module **0.2.7**. Clean database installation has been verified on a test realm. Live acceptance of the graphical Item Maker is pending. [Source baseline `18cae197`](https://github.com/john-type/ForeverCore/commit/18cae197371b4e7b9a9b804490ac9cb29251a9fc) · [Verification status](WoWEditor-Status.md)
+This guide covers addon **0.2.9** and server module **0.2.8**. Clean database installation has been verified on a test realm. Live acceptance of the graphical Item Maker is pending. [Verification status](WoWEditor-Status.md)
 
 ## 1. Prerequisites
 
@@ -124,7 +124,7 @@ The installed directory should have this path.
 <World of Warcraft>\_forever_\Interface\AddOns\WoWEditor
 ```
 
-The installed `WoWEditor.toc` must be directly inside that folder. Start the client, enable **WoW Editor** at character selection, log in with an authorized GM, and enter `/we` or `/woweditor`. Use **Test Connection** if prompted. Expect addon **0.2.8** and server module **0.2.7**. The shared workspace requires GM access and NPC-add permission. Creature placement and its privileged property edits require NPC-add-temp permission, and **Delete Spawn** requires NPC-delete permission. Item Maker requires `.additem` permission and its enabled capability.
+The installed `WoWEditor.toc` must be directly inside that folder. Start the client, enable **WoW Editor** at character selection, log in with an authorized GM, and enter `/we` or `/woweditor`. Use **Test Connection** if prompted. Expect addon **0.2.9** and server module **0.2.8**. The shared workspace requires GM access and NPC-add permission. Creature placement and its privileged property edits require NPC-add-temp permission, and **Delete Spawn** requires NPC-delete permission. Item Maker requires `.additem` permission and its enabled capability.
 
 A full client exit and restart is recommended when replacing the addon, particularly when its `.toc` or SavedVariables declarations change.
 

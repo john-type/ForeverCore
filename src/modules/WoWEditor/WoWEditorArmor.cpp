@@ -36,26 +36,6 @@ bool IsSafeText(std::string const& text, std::size_t limit)
     });
 }
 
-bool IsArmorSlot(uint8 slot)
-{
-    switch (slot)
-    {
-        case INVTYPE_HEAD:
-        case INVTYPE_SHOULDERS:
-        case INVTYPE_CHEST:
-        case INVTYPE_WAIST:
-        case INVTYPE_LEGS:
-        case INVTYPE_FEET:
-        case INVTYPE_WRISTS:
-        case INVTYPE_HANDS:
-        case INVTYPE_CLOAK:
-        case INVTYPE_ROBE:
-            return true;
-        default:
-            return false;
-    }
-}
-
 std::optional<int32> EncodeAttribute(uint32 amount, float points, float multiplier)
 {
     if (amount > uint32(std::numeric_limits<int32>::max()) || !std::isfinite(points) || points <= 0.0f
@@ -92,6 +72,50 @@ std::optional<int32> EncodeAttribute(uint32 amount, float points, float multipli
 }
 }
 
+bool IsSupportedArmorType(uint32 subclass, uint32 slot)
+{
+    if (subclass < ITEM_SUBCLASS_ARMOR_CLOTH || subclass > ITEM_SUBCLASS_ARMOR_PLATE)
+        return false;
+
+    switch (slot)
+    {
+        case INVTYPE_HEAD:
+        case INVTYPE_SHOULDERS:
+        case INVTYPE_CHEST:
+        case INVTYPE_WAIST:
+        case INVTYPE_LEGS:
+        case INVTYPE_FEET:
+        case INVTYPE_WRISTS:
+        case INVTYPE_HANDS:
+        case INVTYPE_CLOAK:
+        case INVTYPE_ROBE:
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::optional<ArmorDonor> FindArmorDonor(uint32 itemId)
+{
+    ItemEntry const* basic = itemId ? sItemStore.LookupEntry(itemId) : nullptr;
+    if (!basic || basic->ClassID != ITEM_CLASS_ARMOR || basic->IconFileDataID <= 0
+        || !IsSupportedArmorType(basic->SubclassID, uint32(basic->InventoryType)))
+        return std::nullopt;
+
+    ItemSparseEntry const* sparse = sItemSparseStore.LookupEntry(itemId);
+    if (!sparse || sparse->InventoryType != basic->InventoryType)
+        return std::nullopt;
+
+    ItemModifiedAppearanceEntry const* modified = TransmogMgr::GetDefaultItemModifiedAppearance(itemId);
+    if (!modified || modified->ItemID != itemId || modified->ItemAppearanceModifierID || modified->ItemAppearanceID <= 0)
+        return std::nullopt;
+    ItemAppearanceEntry const* appearance = sItemAppearanceStore.LookupEntry(modified->ItemAppearanceID);
+    if (!appearance || appearance->ItemDisplayInfoID <= 0)
+        return std::nullopt;
+
+    return ArmorDonor{ basic, sparse, modified };
+}
+
 std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& error)
 {
     error.clear();
@@ -105,33 +129,26 @@ std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& 
         return reject("INVALID_NAME");
     if (!IsSafeText(draft.Flavor, MaxFlavorBytes))
         return reject("INVALID_FLAVOR");
-    if (draft.Quality > ITEM_QUALITY_EPIC || draft.Subclass < ITEM_SUBCLASS_ARMOR_CLOTH
-        || draft.Subclass > ITEM_SUBCLASS_ARMOR_PLATE || !IsArmorSlot(draft.Slot)
+    if (draft.Quality > ITEM_QUALITY_EPIC || !IsSupportedArmorType(draft.Subclass, draft.Slot)
         || draft.RequiredLevel > std::numeric_limits<int8>::max() || draft.Bonding > BIND_ON_EQUIP)
         return reject("INVALID_ARMOR");
 
-    ItemEntry const* donor = sItemStore.LookupEntry(draft.Donor);
-    ItemSparseEntry const* donorSparse = sItemSparseStore.LookupEntry(draft.Donor);
-    ItemModifiedAppearanceEntry const* donorVariant = TransmogMgr::GetDefaultItemModifiedAppearance(draft.Donor);
-    if (!donor || !donorSparse || !donorVariant || donor->ClassID != ITEM_CLASS_ARMOR || donor->SubclassID != draft.Subclass
-        || donor->InventoryType != draft.Slot || donor->IconFileDataID <= 0 || donorVariant->ItemAppearanceID <= 0)
-        return reject("INVALID_APPEARANCE");
-    ItemAppearanceEntry const* model = sItemAppearanceStore.LookupEntry(donorVariant->ItemAppearanceID);
-    if (!model || model->ItemDisplayInfoID <= 0)
+    auto const donor = FindArmorDonor(draft.Donor);
+    if (!donor || !donor->Matches(draft.Subclass, draft.Slot))
         return reject("INVALID_APPEARANCE");
 
-    uint16 const level = draft.ItemLevel ? draft.ItemLevel : donorSparse->ItemLevel;
+    uint16 const level = draft.ItemLevel ? draft.ItemLevel : donor->Sparse->ItemLevel;
     if (level < MIN_ITEM_LEVEL || level > MAX_ITEM_LEVEL)
         return reject("INVALID_ITEM_LEVEL");
 
     CompiledArmor result{};
     result.Basic.ClassID = ITEM_CLASS_ARMOR;
     result.Basic.SubclassID = draft.Subclass;
-    result.Basic.Material = donor->Material;
+    result.Basic.Material = donor->Basic->Material;
     result.Basic.InventoryType = int8(draft.Slot);
-    result.Basic.SoundOverrideSubclassID = donor->SoundOverrideSubclassID;
-    result.Basic.IconFileDataID = donor->IconFileDataID;
-    result.Basic.ItemGroupSoundsID = donor->ItemGroupSoundsID;
+    result.Basic.SoundOverrideSubclassID = donor->Basic->SoundOverrideSubclassID;
+    result.Basic.IconFileDataID = donor->Basic->IconFileDataID;
+    result.Basic.ItemGroupSoundsID = donor->Basic->ItemGroupSoundsID;
 
     result.Sparse.StatModifierBonusStat.fill(-1);
     result.Sparse.Stackable = 1;
@@ -143,7 +160,7 @@ std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& 
     result.Sparse.Flags[1] = ITEM_FLAG2_NO_SOURCE_FOR_ITEM_VISUAL;
     result.Sparse.ItemLevel = level;
     result.Sparse.AllowableClass = -1;
-    result.Sparse.Material = donorSparse->Material;
+    result.Sparse.Material = donor->Sparse->Material;
     result.Sparse.Bonding = draft.Bonding;
     result.Sparse.RequiredLevel = int8(draft.RequiredLevel);
     result.Sparse.InventoryType = int8(draft.Slot);
@@ -172,8 +189,8 @@ std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& 
     if (!result.Armor)
         return reject("INVALID_ARMOR");
 
-    result.Appearance.ItemAppearanceID = donorVariant->ItemAppearanceID;
-    result.Appearance.TransmogSourceTypeEnum = donorVariant->TransmogSourceTypeEnum;
+    result.Appearance.ItemAppearanceID = donor->ModifiedAppearance->ItemAppearanceID;
+    result.Appearance.TransmogSourceTypeEnum = donor->ModifiedAppearance->TransmogSourceTypeEnum;
 
     auto const text = std::make_shared<ArmorText const>(ArmorText{ draft.Name, draft.Flavor });
     result.Sparse.Display.Str.fill(text->Name.c_str());

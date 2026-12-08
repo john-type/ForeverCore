@@ -1,6 +1,6 @@
 # User manual
 
-This manual covers addon **0.2.8** and server module **0.2.7**. The realm operator reported earlier live tests of the Creature Editor and command-driven item publication. The graphical Item Maker still needs its in-game acceptance test. Complete the setup before starting. [Verification status](WoWEditor-Status.md) · [Installation](WoWEditor-Installation.md)
+This manual covers addon **0.2.9** and server module **0.2.8**. The realm operator reported earlier live tests of the Creature Editor and command-driven item publication. The graphical Item Maker still needs its in-game acceptance test. Complete the setup before starting. [Verification status](WoWEditor-Status.md) · [Installation](WoWEditor-Installation.md)
 
 ## Opening the workshop
 
@@ -73,7 +73,7 @@ Set the item name, quality, armor type, slot, item level, required level, bindin
 
 Use **Add Stat** to add Strength, Agility, Stamina, Intellect, or Spirit. Enter whole-number amounts and use **Remove** to drop an attribute. The server calculates native armor from item level, quality, armor type, and slot. Correct the draft if validation reports values that the native item tables cannot represent. An integrated balance calculator is planned.
 
-In **Appearance**, enter a compatible Donor Item ID or select a browser item and choose **Use Selected**. The donor supplies both stock icon and appearance. Independent asset browsers are planned.
+Item Maker selects a compatible appearance donor for each new draft. Changing **Armor Type** or **Slot** keeps the donor if it still fits and selects a replacement otherwise. In **Appearance**, click **Browse** to choose from compatible items by name and icon. The donor supplies both the icon and the worn appearance. **Donor Item ID** and **Use Selected** are still available. **Publish** becomes available after the server verifies a compatible donor. If there are no matches, choose another armor type or slot.
 
 Hover over **Preview Tooltip** or click it to keep the preview open. The **Draft Preview** shows the server-validated draft in the editor. The native item tooltip becomes available after publication and delivery. **Cancel** abandons an unpublished draft.
 
