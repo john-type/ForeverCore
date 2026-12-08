@@ -47,7 +47,8 @@ C_ChatInfo = {
         assert(prefix == "WoWEditor" and distribution == "WHISPER")
         assert(target == "Aster")
         local id, payload = message:match("^Q|1|([0-9a-f]+)|(.+)$")
-        assert(payload == "HELLO" or payload == "NPC_COMBAT_DEFAULTS|448|-|1750")
+        assert(payload == "HELLO" or payload == "NPC_COMBAT_DEFAULTS|448|-|1750"
+            or payload == "NPC_STATS_RANGE|589|14~16|300~500|-~900|20~-|0123456789abcdef01234567|10")
         assert(#id == 8)
         sentMessages[#sentMessages + 1] = { id = id, text = message, target = target }
         if cannedResponse then
@@ -190,9 +191,9 @@ end
 local protocolBridge = assert(arg[2], "Pass the compiled protocol bridge as the second argument.")
 local capture = protocolBridge .. ".reply"
 for _, scenario in ipairs({
-    { "enabled", "gm", "Available (0.2.5)", "Authorized" },
-    { "enabled", "player", "Available (0.2.5)", "Forbidden" },
-    { "disabled", "gm", "Disabled (0.2.5)", "Unknown" },
+    { "enabled", "gm", "Available (0.2.6)", "Authorized" },
+    { "enabled", "player", "Available (0.2.6)", "Forbidden" },
+    { "disabled", "gm", "Disabled (0.2.6)", "Unknown" },
 }) do
     Click()
     local command = table.concat({
@@ -273,3 +274,25 @@ cancelledRetry()
 Reply(FormatReply(combat.id, "OK", "448|100|400|2000|1"), "Aster")
 assert(#sentMessages == sendCount and #combatReplies == 2 and combatReplies[2][1] == "LOCAL" and combatReplies[2][2] == "CANCELED")
 print("Passed: melee defaults rate-limited retry and background cancellation")
+
+local previewToken = "0123456789abcdef01234567"
+local rangeReply
+SlashCmdList.WESTATTRACE("on")
+assert(editor.Request("NPC_STATS_RANGE", { "589", "14~16", "300~500", "-~900", "20~-", previewToken, "10" }, function(result, detail)
+    assert(result == "OK")
+    rangeReply = detail
+end))
+local range = sentMessages[#sentMessages]
+assert(range.text:find("|" .. previewToken .. "|10", 1, true))
+Reply(FormatReply(range.id, "ERR", "RATE_LIMITED"), "Aster")
+assert(lastTimerDelay == 0.16)
+LatestTimer()()
+assert(sentMessages[#sentMessages].text == range.text)
+Reply(FormatReply(range.id, "OK", "589|14|16|300|500|710|900|20|340"), "Aster")
+assert(rangeReply == "589|14|16|300|500|710|900|20|340")
+SlashCmdList.WESTATTRACE("off")
+local rangeTrace = table.concat(WoWEditorStatTrace, "\n")
+assert(rangeTrace:find("|NPC_STATS_RANGE|589|14~16|300~500|-~900|20~-|REDACTED|10", 1, true))
+assert(rangeTrace:find("NPC_STATS_RANGE retry", 1, true) and rangeTrace:find(rangeReply, 1, true))
+assert(not rangeTrace:find(previewToken, 1, true))
+print("Passed: stat range retry and preview token redaction")

@@ -80,6 +80,8 @@ local errors = {
     STALE_DELETE = "The delete confirmation expired or the spawn changed. Target it again.",
     STALE_PREVIEW = "The preview expired or is no longer available.",
     STALE_REVISION = "The preview changed on the server. Cancel it and place the NPC again.",
+    STAT_ENDPOINTS_CONFLICT = "At a single level, both custom values for a stat must match.",
+    STAT_RANGES_UNAVAILABLE = "Stat ranges are unavailable on this realm.",
     UNKNOWN_OPERATION = "This server does not support that action.",
     VERSION_MISMATCH = "The server rejected this protocol version.",
 }
@@ -341,10 +343,16 @@ local function UpdateControls()
         generalContextChanged = nil
         view.inspector:ContextChanged()
     end
+    local previewContext = preview and not preview.stale and not preview.cancelUnconfirmed
+        and { token = preview.token, revision = preview.revision } or nil
+    local statRanges = Supported("STAT_RANGES")
+    local placementSettled = not statRanges or not preview or (not preview.adjustment and SameOffsets(preview.desired, preview.confirmed)
+        and not view.placementControls:IsEditing())
     view.inspector:Update(Supported("NPC_INSPECT"), Supported("NPC_STATS"), view.activeTab == "GENERAL",
-        not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
+        placementSettled and not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
         not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed),
-        Supported("RSP"), Supported("NPC_RESPAWN"), Supported("NPC_CORPSE"), Supported("NPC_COMBAT_DEFAULTS"), Supported("SPAWN_NAME"))
+        Supported("RSP"), Supported("NPC_RESPAWN"), Supported("NPC_CORPSE"), Supported("NPC_COMBAT_DEFAULTS"), Supported("SPAWN_NAME"),
+        statRanges, previewContext)
     view.save:SetEnabled(CanSavePlacement() or false)
     view.cancel:SetEnabled((not busy and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
 end
@@ -371,6 +379,7 @@ local function HandleError(operation, value, localMessage, moduleVersion)
     elseif code == "DISABLED" or (code == "FORBIDDEN"
         and (IsSearchOperation(operation) or operation == "NPC_DETAIL" or operation == "NPC_DISPLAYS"
             or operation == "NPC_INSPECT" or operation == "NPC_STATS" or operation == "NPC_COMBAT_DEFAULTS"
+            or operation == "NPC_STATS_RANGE" or operation == "NPC_COMBAT_RANGE"
             or operation == "NPC_RESPAWN" or operation == "SPAWN_RESPAWN" or operation == "NPC_CORPSE")) then
         local shown = view.frame:IsShown() or editor.IsConnectionShown()
         capabilities, catalog = nil, nil
@@ -1592,6 +1601,33 @@ function editor.CheckCapabilities()
             end
         end
 
+        local function DiscoverStatRanges()
+            if not (discovered.NPC_STATS and major and (major > 0 or minor > 2 or (minor == 2 and patch >= 6))) then
+                OpenWorkspace()
+                return
+            end
+            if not editor.Request("GET_STAT_RANGE_CAPABILITIES", nil, function(rangeResult, rangeValue, rangeVersion)
+                if rangeResult == "ERR" and rangeValue == "DISABLED" then
+                    editor.ShowDisabled(rangeVersion, editor.IsConnectionShown())
+                    return
+                end
+                if rangeResult == "ERR" and rangeValue == "FORBIDDEN" then
+                    editor.ShowForbidden(rangeVersion, editor.IsConnectionShown())
+                    return
+                end
+                if rangeResult == "OK" then
+                    local rangeCapabilities = {}
+                    for _, operation in ipairs(Fields(rangeValue, ",")) do
+                        rangeCapabilities[operation] = true
+                    end
+                    discovered.STAT_RANGES = rangeCapabilities.STAT_RANGES and rangeCapabilities.NPC_STATS_RANGE and rangeCapabilities.NPC_COMBAT_RANGE
+                end
+                OpenWorkspace()
+            end) then
+                OpenWorkspace()
+            end
+        end
+
         if major and (major > 0 or minor > 2 or (minor == 2 and patch >= 4))
             and editor.Request("GET_NAME_CAPABILITIES", nil, function(nameResult, nameValue, nameVersion)
                 if nameResult == "ERR" and nameValue == "DISABLED" then
@@ -1608,11 +1644,11 @@ function editor.CheckCapabilities()
                     nameMajor, nameMinor, namePatch = tonumber(nameMajor), tonumber(nameMinor), tonumber(namePatch)
                     discovered.PREVIEW_NAME = nameMajor and (nameMajor > 0 or nameMinor > 2 or (nameMinor == 2 and namePatch >= 5))
                 end
-                OpenWorkspace()
+                DiscoverStatRanges()
             end) then
             return
         end
-        OpenWorkspace()
+        DiscoverStatRanges()
     end)
 end
 

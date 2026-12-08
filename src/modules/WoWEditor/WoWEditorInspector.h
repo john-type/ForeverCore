@@ -24,6 +24,8 @@ struct LevelRange
 
 CatalogReply Handle(Player& player, std::string_view operation, std::string_view arguments);
 CatalogReply ReadCombatDefaults(Player const& player, std::string_view arguments, bool editablePermission);
+CatalogReply ReadCombatRange(Player const& player, std::uint32_t entry, Stats::Overrides const& levelAndAttackTime,
+    std::optional<std::uint32_t> sample, std::uint32_t areaId, bool editablePermission);
 CatalogReply ReadCorpseDecay(std::string_view arguments, bool editable);
 void ReadRespawn(WorldSession& session, std::string_view operation, std::string_view arguments, std::function<void(CatalogReply)> callback);
 std::optional<LevelRange> GetTemplateLevelRange(Player const& player, CreatureTemplate const& creature);

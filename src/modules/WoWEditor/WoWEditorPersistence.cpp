@@ -35,6 +35,7 @@ struct SpawnReadback
     bool CorpseDecay;
     bool Melee;
     bool Name;
+    bool StatRanges;
 };
 
 struct DeferredSpawn
@@ -58,7 +59,7 @@ QueryCallback ReadWorldSpawnWithExtras(uint64 spawnId, SpawnReadback read)
     std::string const query = Trinity::StringFormat(
         "SELECT c.guid, c.id, c.map, c.modelid, CAST(c.position_x AS DOUBLE) AS position_x, CAST(c.position_y AS DOUBLE) AS position_y, "
         "CAST(c.position_z AS DOUBLE) AS position_z, CAST(c.orientation AS DOUBLE) AS orientation, c.StringId, c.spawntimesecs, "
-        "{}, {} AS overrideCorpseDecay, {}, {} "
+        "{}, {} AS overrideCorpseDecay, {}, {}, {} "
         "FROM (SELECT CAST({} AS UNSIGNED) AS guid) requested LEFT JOIN creature c ON c.guid = requested.guid{}{}",
         read.Stats ? "o.guid AS overrideGuid, o.`level`, o.maxHealth, o.maxMana, o.armor"
             : "NULL AS overrideGuid, NULL AS overrideLevel, NULL AS maxHealth, NULL AS maxMana, NULL AS armor",
@@ -66,7 +67,10 @@ QueryCallback ReadWorldSpawnWithExtras(uint64 spawnId, SpawnReadback read)
         read.Melee ? "o.meleeDamageMinX100, o.meleeDamageMaxX100, o.meleeAttackTimeMs"
             : "NULL AS meleeDamageMinX100, NULL AS meleeDamageMaxX100, NULL AS meleeAttackTimeMs",
         read.Name ? "n.guid AS nameGuid, n.recordId, n.uniqueId, n.entry AS nameEntry, n.name AS nameText"
-            : "NULL AS nameGuid, NULL AS recordId, NULL AS uniqueId, NULL AS nameEntry, NULL AS nameText", spawnId,
+            : "NULL AS nameGuid, NULL AS recordId, NULL AS uniqueId, NULL AS nameEntry, NULL AS nameText",
+        read.StatRanges ? "o.levelMin, o.levelMax, o.healthAtMinLevel, o.healthAtMaxLevel, o.manaAtMinLevel, o.manaAtMaxLevel, o.armorAtMinLevel, o.armorAtMaxLevel"
+            : "NULL AS levelMin, NULL AS levelMax, NULL AS healthAtMinLevel, NULL AS healthAtMaxLevel, "
+              "NULL AS manaAtMinLevel, NULL AS manaAtMaxLevel, NULL AS armorAtMinLevel, NULL AS armorAtMaxLevel", spawnId,
         read.Stats ? " LEFT JOIN woweditor_creature_stat_override o ON o.guid = requested.guid" : "",
         read.Name ? " LEFT JOIN woweditor_spawn_name n ON n.guid = requested.guid" : "");
     return WorldDatabase.AsyncQuery(query.c_str());
@@ -100,7 +104,11 @@ bool MatchesSavedStats(Field const* fields, CreatureData const& expected)
     return fields[10].GetUInt64() == expected.spawnId && matches(fields[11], overrides.Level)
         && matches(fields[12], overrides.Health) && matches(fields[13], overrides.Mana) && matches(fields[14], overrides.Armor)
         && matches(fields[15], expected.CorpseDecaySeconds) && matches(fields[16], overrides.MeleeDamageMinHundredths)
-        && matches(fields[17], overrides.MeleeDamageMaxHundredths) && matches(fields[18], overrides.MeleeAttackTimeMs);
+        && matches(fields[17], overrides.MeleeDamageMaxHundredths) && matches(fields[18], overrides.MeleeAttackTimeMs)
+        && matches(fields[24], overrides.LevelMin) && matches(fields[25], overrides.LevelMax)
+        && matches(fields[26], overrides.HealthEndpoints.AtMinLevel) && matches(fields[27], overrides.HealthEndpoints.AtMaxLevel)
+        && matches(fields[28], overrides.ManaEndpoints.AtMinLevel) && matches(fields[29], overrides.ManaEndpoints.AtMaxLevel)
+        && matches(fields[30], overrides.ArmorEndpoints.AtMinLevel) && matches(fields[31], overrides.ArmorEndpoints.AtMaxLevel);
 }
 
 bool MatchesSavedName(Field const* fields, CreatureData const& expected, std::optional<PreparedName> const& name)
@@ -182,9 +190,16 @@ void AppendSpawnStats(WorldDatabaseTransaction const& transaction, CreatureData 
     std::string_view const meleeColumns = overrides.HasMeleeOverrides() ? ", meleeDamageMinX100, meleeDamageMaxX100, meleeAttackTimeMs" : "";
     std::string const meleeValues = overrides.HasMeleeOverrides() ? Trinity::StringFormat(", {}, {}, {}",
         sqlValue(overrides.MeleeDamageMinHundredths), sqlValue(overrides.MeleeDamageMaxHundredths), sqlValue(overrides.MeleeAttackTimeMs)) : "";
-    transaction->PAppend("INSERT INTO woweditor_creature_stat_override (guid, `level`, maxHealth, maxMana, armor{}{}) "
-        "VALUES ({}, {}, {}, {}, {}{}{})", corpseColumn, meleeColumns, data.spawnId, sqlValue(overrides.Level),
-        sqlValue(overrides.Health), sqlValue(overrides.Mana), sqlValue(overrides.Armor), corpseValue, meleeValues);
+    std::string_view const rangeColumns = overrides.HasRangeOverrides() ?
+        ", levelMin, levelMax, healthAtMinLevel, healthAtMaxLevel, manaAtMinLevel, manaAtMaxLevel, armorAtMinLevel, armorAtMaxLevel" : "";
+    std::string const rangeValues = overrides.HasRangeOverrides() ? Trinity::StringFormat(", {}, {}, {}, {}, {}, {}, {}, {}",
+        sqlValue(overrides.LevelMin), sqlValue(overrides.LevelMax),
+        sqlValue(overrides.HealthEndpoints.AtMinLevel), sqlValue(overrides.HealthEndpoints.AtMaxLevel),
+        sqlValue(overrides.ManaEndpoints.AtMinLevel), sqlValue(overrides.ManaEndpoints.AtMaxLevel),
+        sqlValue(overrides.ArmorEndpoints.AtMinLevel), sqlValue(overrides.ArmorEndpoints.AtMaxLevel)) : "";
+    transaction->PAppend("INSERT INTO woweditor_creature_stat_override (guid, `level`, maxHealth, maxMana, armor{}{}{}) "
+        "VALUES ({}, {}, {}, {}, {}{}{}{})", corpseColumn, meleeColumns, rangeColumns, data.spawnId, sqlValue(overrides.Level),
+        sqlValue(overrides.Health), sqlValue(overrides.Mana), sqlValue(overrides.Armor), corpseValue, meleeValues, rangeValues);
 }
 
 void AppendSpawnName(WorldDatabaseTransaction const& transaction, CreatureData const& data, std::optional<PreparedName> const& name)
@@ -365,6 +380,11 @@ bool CanSaveStats()
     return sObjectMgr->HasCreatureSpawnStatOverridesTable();
 }
 
+bool CanSaveStatRanges()
+{
+    return sObjectMgr->HasCreatureSpawnStatRangeColumns();
+}
+
 bool CanSaveName()
 {
     return sObjectMgr->HasCreatureSpawnNameTable();
@@ -465,10 +485,15 @@ void Save(uint32 entry, uint32 display, Map& map, Position const& position, Stat
         callback({ Status::Invalid, 0, "INVALID_NAME" });
         return;
     }
-    SpawnReadback const read{ CanSaveStats(), CanSaveCorpseDecay(), CanSaveCombat(), CanSaveName() };
+    SpawnReadback const read{ CanSaveStats(), CanSaveCorpseDecay(), CanSaveCombat(), CanSaveName(), CanSaveStatRanges() };
     if (overrides.HasAny() && !read.Stats)
     {
         callback({ Status::Invalid, 0, "STATS_UNAVAILABLE" });
+        return;
+    }
+    if (overrides.HasRangeOverrides() && !read.StatRanges)
+    {
+        callback({ Status::Invalid, 0, "STAT_RANGES_UNAVAILABLE" });
         return;
     }
     if (corpseDecaySeconds && !read.CorpseDecay)

@@ -9,7 +9,7 @@ namespace WoWEditor
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.2.5";
+constexpr std::string_view ModuleVersion = "0.2.6";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
 constexpr std::array<std::string_view, 11> CatalogOperations =
@@ -17,10 +17,10 @@ constexpr std::array<std::string_view, 11> CatalogOperations =
     "NPC_SEARCH", "NPC_CATALOG", "NPC_CATALOG_SCROLL", "NPC_DETAIL", "NPC_DISPLAYS", "NPC_INSPECT", "SPAWN_INSPECT",
     "NPC_RESPAWN", "SPAWN_RESPAWN", "NPC_CORPSE", "NPC_COMBAT_DEFAULTS"
 };
-constexpr std::array<std::string_view, 9> PlacementOperations =
+constexpr std::array<std::string_view, 11> PlacementOperations =
 {
     "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_SET", "PREVIEW_CANCEL", "PREVIEW_NAME", "SPAWN_SAVE",
-    "DELETE_STAGE", "DELETE_CONFIRM", "NPC_STATS"
+    "DELETE_STAGE", "DELETE_CONFIRM", "NPC_STATS", "NPC_STATS_RANGE", "NPC_COMBAT_RANGE"
 };
 
 bool IsRequestId(std::string_view id)
@@ -100,6 +100,43 @@ bool ParseOptionalNumber(std::string_view field, bool allowDash, std::optional<s
     result = value;
     return true;
 }
+
+struct StatSpec
+{
+    std::optional<std::uint32_t> Fixed;
+    std::optional<std::uint32_t> Minimum;
+    std::optional<std::uint32_t> Maximum;
+};
+
+std::optional<StatSpec> ParseStatSpec(std::string_view field, bool allowRanges)
+{
+    StatSpec spec;
+    std::size_t const separator = field.find('~');
+    if (separator == std::string_view::npos)
+        return ParseOptionalNumber(field, true, spec.Fixed) ? std::optional{ spec } : std::nullopt;
+
+    if (!allowRanges || !ParseOptionalNumber(field.substr(0, separator), true, spec.Minimum)
+        || !ParseOptionalNumber(field.substr(separator + 1), true, spec.Maximum) || (!spec.Minimum && !spec.Maximum))
+        return std::nullopt;
+
+    // Legacy fixed values and full pairs of equal endpoints have identical save semantics.
+    if (spec.Minimum == spec.Maximum)
+        return StatSpec{ spec.Minimum, {}, {} };
+    return spec;
+}
+
+std::optional<Stats::Overrides> ParseLevelSpec(std::string_view field, bool allowRanges)
+{
+    auto const spec = ParseStatSpec(field, allowRanges);
+    if (!spec || spec->Minimum.has_value() != spec->Maximum.has_value())
+        return std::nullopt;
+
+    Stats::Overrides overrides;
+    overrides.Level = spec->Fixed;
+    overrides.LevelMin = spec->Minimum;
+    overrides.LevelMax = spec->Maximum;
+    return overrides;
+}
 }
 
 Route GetRoute(std::string_view operation)
@@ -155,7 +192,8 @@ std::optional<Request> ParseRequest(std::string_view payload)
     return Request{ id, operation, {}, hasArguments ? fields.substr(operationEnd + 1) : std::string_view{} };
 }
 
-Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable, bool spawnNameAvailable)
+Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable, bool spawnNameAvailable,
+    bool spawnStatRangesAvailable)
 {
     if (!enabled)
         return { false, "DISABLED" };
@@ -172,6 +210,9 @@ Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawn
         return { true, "HELLO,PING,GET_CAPABILITIES" };
     if (request.Operation == "GET_NAME_CAPABILITIES")
         return spawnNameAvailable ? Reply{ true, "SPAWN_NAME" } : Reply{ false, "NAME_UNAVAILABLE" };
+    if (request.Operation == "GET_STAT_RANGE_CAPABILITIES")
+        return spawnStatRangesAvailable ? Reply{ true, "NPC_STATS_RANGE,NPC_COMBAT_RANGE,STAT_RANGES" }
+            : Reply{ false, "STAT_RANGES_UNAVAILABLE" };
     if (request.Operation == "GET_EDITOR_CAPABILITIES")
     {
         constexpr std::string_view capabilities =
@@ -184,17 +225,34 @@ Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawn
     return { false, "UNKNOWN_OPERATION" };
 }
 
-std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments)
+std::optional<Stats::Overrides> ParseLevelOverride(std::string_view field)
 {
-    Stats::Overrides overrides;
-    std::array fields{ &overrides.Level, &overrides.Health, &overrides.Mana, &overrides.Armor };
+    return ParseLevelSpec(field, true);
+}
+
+std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments, bool allowRanges)
+{
+    std::size_t const levelSeparator = arguments.find('|');
+    if (levelSeparator == std::string_view::npos)
+        return std::nullopt;
+    auto overrides = ParseLevelSpec(arguments.substr(0, levelSeparator), allowRanges);
+    if (!overrides)
+        return std::nullopt;
+    arguments.remove_prefix(levelSeparator + 1);
+
+    std::array fields{ &overrides->Health, &overrides->Mana, &overrides->Armor };
+    std::array endpoints{ &overrides->HealthEndpoints, &overrides->ManaEndpoints, &overrides->ArmorEndpoints };
     for (std::size_t index = 0; index < fields.size(); ++index)
     {
         std::size_t const delimiter = arguments.find('|');
         if ((delimiter == std::string_view::npos) != (index == fields.size() - 1))
             return std::nullopt;
-        if (!ParseOptionalNumber(arguments.substr(0, delimiter), true, *fields[index]))
+        auto const spec = ParseStatSpec(arguments.substr(0, delimiter), allowRanges);
+        if (!spec)
             return std::nullopt;
+        *fields[index] = spec->Fixed;
+        endpoints[index]->AtMinLevel = spec->Minimum;
+        endpoints[index]->AtMaxLevel = spec->Maximum;
         if (delimiter != std::string_view::npos)
             arguments.remove_prefix(delimiter + 1);
     }
@@ -207,7 +265,7 @@ std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments
     for (unsigned field = 1; field < 4 && respawnSeparator != std::string_view::npos; ++field)
         respawnSeparator = arguments.find('|', respawnSeparator + 1);
 
-    auto const overrides = ParseStatOverrides(arguments.substr(0, respawnSeparator));
+    auto const overrides = ParseStatOverrides(arguments.substr(0, respawnSeparator), true);
     if (!overrides)
         return std::nullopt;
 

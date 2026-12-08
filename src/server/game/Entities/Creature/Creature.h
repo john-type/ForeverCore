@@ -26,6 +26,8 @@
 #include "GridObject.h"
 #include "MapObject.h"
 #include <list>
+#include <optional>
+#include <string_view>
 
 class CreatureAI;
 class CreatureGroup;
@@ -212,6 +214,31 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
         void ApplyLevelScaling();
         void ApplyLevelScaling(int32 contentTuningId, int32 scalingLevelDelta);
         uint8 GetLevelForTarget(WorldObject const* target) const override;
+
+        struct SpawnLevelRange
+        {
+            uint8 Minimum;
+            uint8 Maximum;
+            int32 ContentTuningID;
+            std::string_view Source;
+            bool IsFixedPerSpawn;
+        };
+
+        static std::optional<SpawnLevelRange> ResolveSpawnLevelRange(Map const* map, uint32 areaId, CreatureTemplate const& creature,
+            CreatureDifficulty const& difficulty, CreatureSpawnStatOverrides const& overrides = {}, ObjectGuid::LowType spawnId = 0);
+
+        struct NaturalSpawnStats
+        {
+            double Health;
+            double Mana;
+            float Armor;
+            float ManaModifier;
+            float ClassicHealthBoost;
+            bool UsedForeverHealth;
+        };
+
+        static NaturalSpawnStats GetNaturalSpawnStats(CreatureTemplate const& creature, CreatureDifficulty const& difficulty,
+            uint8 level, int32 contentTuningId, Map const* map, bool isPet = false);
 
         uint64 GetMaxHealthByLevel(uint8 level) const;
         float GetHealthMultiplierForTarget(WorldObject const* target) const override;
@@ -593,6 +620,8 @@ class TC_GAME_API Creature : public Unit, public GridObject<Creature>, public Ma
 
     private:
         static Optional<std::pair<float, float>> GetClassicMeleeTableRange(uint32 entry);
+        std::optional<uint8> _spawnLevelRoll;
+        std::optional<std::pair<uint8, uint8>> _statEndpointLevelRange;
         void PrepareSpawnData(CreatureData& data, uint32 mapId, std::vector<Difficulty> const& difficulties, uint32 displayId) const;
         void AppendSpawnInsert(WorldDatabaseTransaction const& transaction, CreatureData const& data, uint32 mapId, std::string_view stringId) const;
 

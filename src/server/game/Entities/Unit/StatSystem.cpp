@@ -1401,7 +1401,7 @@ void Creature::CalculateMinMaxDamage(WeaponAttackType attType, bool normalized, 
     // Classic 1.60 (vanilla): the VMaNGOS hit of the creature, per hit whatever its swing time (the client's damage per second table and the
     // old damage modifiers are 0-60% off per creature, and scale the hit with the swing). A spawn with its own level
     // is not at the vanilla level that hit belongs to: it hits for its class and level below.
-    if (attType != RANGED_ATTACK && !IsPet() && !IsGuardian() && !(m_creatureData && m_creatureData->StatOverrides.Level)
+    if (attType != RANGED_ATTACK && !IsPet() && !IsGuardian() && !(m_creatureData && m_creatureData->StatOverrides.HasLevelOverride())
         && !sObjectMgr->GetCreatureClassicSpawnLevel(GetSpawnId()))
         if (auto const classic = GetClassicMeleeTableRange(GetEntry()))
         {

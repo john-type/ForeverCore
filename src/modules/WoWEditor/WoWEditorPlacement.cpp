@@ -1,5 +1,6 @@
 #include "WoWEditorPlacement.h"
 #include "WoWEditorCatalog.h"
+#include "WoWEditorInspector.h"
 #include "WoWEditorPersistence.h"
 #include "Config.h"
 #include "Creature.h"
@@ -226,6 +227,68 @@ CatalogReply ReadStats(Player const& player, std::string_view arguments)
 
     return { true, Trinity::StringFormat("{}|{}|{}|{}|{}|{}", entry, stats.Level.Minimum, stats.Level.Maximum,
         FormatStatRange(stats.Health), FormatStatRange(stats.Mana), FormatStatRange(stats.Armor)) };
+}
+
+CatalogReply ReadStatRanges(Player& player, Session const& session, bool stats, std::string_view arguments)
+{
+    if (!player.IsInWorld() || player.IsBeingTeleported())
+        return Error("INVALID_CONTEXT");
+    if (!Persistence::CanSaveStatRanges())
+        return Error("STAT_RANGES_UNAVAILABLE");
+
+    std::size_t const separator = arguments.find('|');
+    uint32 entry;
+    if (separator == std::string_view::npos || !ReadNumber(arguments.substr(0, separator), entry) || !entry)
+        return Error("BAD_REQUEST");
+    arguments.remove_prefix(separator + 1);
+
+    uint32 areaId = player.GetAreaId();
+    auto const separatorCount = std::ranges::count(arguments, '|');
+    auto const draftSeparators = stats ? 3 : 2;
+    if (separatorCount == draftSeparators + 2)
+    {
+        std::size_t const revisionSeparator = arguments.rfind('|');
+        std::size_t const tokenSeparator = arguments.rfind('|', revisionSeparator - 1);
+        auto const tail = Split<2>(arguments.substr(tokenSeparator + 1));
+        uint32 revision;
+        if (!tail || !ReadNumber((*tail)[1], revision))
+            return Error("BAD_REQUEST");
+        if (!session.ActivePreview || session.ActivePreview->Token != (*tail)[0] || session.ActivePreview->Entry != entry)
+            return Error("STALE_PREVIEW");
+        Preview const& preview = *session.ActivePreview;
+        if (preview.Revision != revision)
+            return Error("STALE_REVISION");
+        areaId = player.GetMap()->GetAreaId(player.GetPhaseShift(), preview.Current.Point);
+        arguments = arguments.substr(0, tokenSeparator);
+    }
+    else if (separatorCount != draftSeparators)
+        return Error("BAD_REQUEST");
+
+    if (!stats)
+    {
+        auto const fields = Split<3>(arguments);
+        if (!fields)
+            return Error("BAD_REQUEST");
+        auto options = ParseLevelOverride((*fields)[0]);
+        uint32 speed = 0, level = 0;
+        if (!options || ((*fields)[1] != "-" && !ReadNumber((*fields)[1], speed)) || ((*fields)[2] != "-" && !ReadNumber((*fields)[2], level)))
+            return Error("BAD_REQUEST");
+        if ((*fields)[1] != "-")
+            options->MeleeAttackTimeMs = speed;
+        if ((*fields)[2] != "-" && (!level || level > Stats::Overrides::MaxLevel))
+            return Error("INVALID_LEVEL");
+        std::optional<uint32> const sample = (*fields)[2] == "-" ? std::nullopt : std::optional{ level };
+        return Inspector::ReadCombatRange(player, entry, *options, sample, areaId, true);
+    }
+
+    auto const overrides = ParseStatOverrides(arguments, true);
+    if (!overrides)
+        return Error("BAD_REQUEST");
+    Stats::Evaluation const result = Stats::EvaluateEndpoints(player, entry, *overrides, areaId);
+    if (!result.Error.empty())
+        return Error(result.Error);
+    return { true, Trinity::StringFormat("{}|{}|{}|{}|{}|{}", entry, result.Level.Minimum, result.Level.Maximum,
+        FormatStatRange(result.Health), FormatStatRange(result.Mana), FormatStatRange(result.Armor)) };
 }
 
 bool CanUseEditor(Player const& player)
@@ -819,11 +882,14 @@ CatalogReply Save(Player& player, Session& session, std::string_view arguments)
     Position const position = preview.Current.Point;
     if (std::string_view error = Stats::Validate(options->Overrides); !error.empty())
         return Error(error);
-    if (options->Overrides.Level || options->Overrides.Health || options->Overrides.Mana || options->Overrides.Armor)
+    if (options->Overrides.HasRangeOverrides() && !Persistence::CanSaveStatRanges())
+        return Error("STAT_RANGES_UNAVAILABLE");
+    if (options->Overrides.HasLevelOverride() || options->Overrides.HasHealthOverride() || options->Overrides.HasManaOverride() || options->Overrides.HasArmorOverride())
     {
         if (!Persistence::CanSaveStats())
             return Error("STATS_UNAVAILABLE");
-        Stats::Evaluation const stats = Stats::Evaluate(player, entry, options->Overrides);
+        uint32 const areaId = player.GetMap()->GetAreaId(player.GetPhaseShift(), position);
+        Stats::Evaluation const stats = Stats::EvaluateEndpoints(player, entry, options->Overrides, areaId);
         if (!stats.Error.empty())
             return Error(stats.Error);
     }
@@ -973,6 +1039,8 @@ CatalogReply Handle(Player& player, std::string_view operation, std::string_view
     }
     if (!HasPermission(player, rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP))
         return Error("FORBIDDEN");
+    if (operation == "NPC_STATS_RANGE" || operation == "NPC_COMBAT_RANGE")
+        return ReadStatRanges(player, session, operation == "NPC_STATS_RANGE", arguments);
     if (operation == "SPAWN_SAVE")
         return Save(player, session, arguments);
     if (!CanPreview(player))

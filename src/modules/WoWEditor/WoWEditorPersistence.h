@@ -45,6 +45,7 @@ struct PreparedName
 
 bool IsSupportedMap(Map const& map);
 bool CanSaveStats();
+bool CanSaveStatRanges();
 bool CanSaveName();
 bool CanSaveCorpseDecay();
 bool CanSaveCombat();

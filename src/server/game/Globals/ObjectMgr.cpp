@@ -763,18 +763,25 @@ void ObjectMgr::LoadCreatureSpawnStatOverrides()
         "EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = DATABASE() "
         "AND table_name = 'woweditor_creature_stat_override' AND column_name = 'corpseDecaySeconds') AS hasCorpseDecay, "
         "(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
-        "AND table_name = 'woweditor_creature_stat_override' AND column_name IN ('meleeDamageMinX100', 'meleeDamageMaxX100', 'meleeAttackTimeMs')) = 3 AS hasMeleeOverrides");
+        "AND table_name = 'woweditor_creature_stat_override' AND column_name IN ('meleeDamageMinX100', 'meleeDamageMaxX100', 'meleeAttackTimeMs')) = 3 AS hasMeleeOverrides, "
+        "(SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() "
+        "AND table_name = 'woweditor_creature_stat_override' AND column_name IN ('levelMin', 'levelMax', 'healthAtMinLevel', 'healthAtMaxLevel', "
+        "'manaAtMinLevel', 'manaAtMaxLevel', 'armorAtMinLevel', 'armorAtMaxLevel')) = 8 AS hasStatRanges");
     _hasCreatureSpawnStatOverridesTable = schema && schema->Fetch()[0].GetUInt64() != 0;
     _hasCreatureSpawnCorpseDecayColumn = _hasCreatureSpawnStatOverridesTable && schema->Fetch()[1].GetUInt64() != 0;
     _hasCreatureSpawnMeleeOverrideColumns = _hasCreatureSpawnStatOverridesTable && schema->Fetch()[2].GetUInt64() != 0;
+    _hasCreatureSpawnStatRangeColumns = _hasCreatureSpawnStatOverridesTable && schema->Fetch()[3].GetUInt64() != 0;
     if (!_hasCreatureSpawnStatOverridesTable)
         return;
 
     std::string const query = Trinity::StringFormat(
-        "SELECT guid, `level`, maxHealth, maxMana, armor, {}, {} FROM woweditor_creature_stat_override",
+        "SELECT guid, `level`, maxHealth, maxMana, armor, {}, {}, {} FROM woweditor_creature_stat_override",
         _hasCreatureSpawnCorpseDecayColumn ? "corpseDecaySeconds" : "NULL AS corpseDecaySeconds",
         _hasCreatureSpawnMeleeOverrideColumns ? "meleeDamageMinX100, meleeDamageMaxX100, meleeAttackTimeMs"
-            : "NULL AS meleeDamageMinX100, NULL AS meleeDamageMaxX100, NULL AS meleeAttackTimeMs");
+            : "NULL AS meleeDamageMinX100, NULL AS meleeDamageMaxX100, NULL AS meleeAttackTimeMs",
+        _hasCreatureSpawnStatRangeColumns ? "levelMin, levelMax, healthAtMinLevel, healthAtMaxLevel, manaAtMinLevel, manaAtMaxLevel, armorAtMinLevel, armorAtMaxLevel"
+            : "NULL AS levelMin, NULL AS levelMax, NULL AS healthAtMinLevel, NULL AS healthAtMaxLevel, "
+              "NULL AS manaAtMinLevel, NULL AS manaAtMaxLevel, NULL AS armorAtMinLevel, NULL AS armorAtMaxLevel");
     QueryResult rows = WorldDatabase.Query(query.c_str());
     if (!rows)
         return;
@@ -794,24 +801,59 @@ void ObjectMgr::LoadCreatureSpawnStatOverrides()
         {
             return field.IsNull() ? std::nullopt : std::optional<uint32>{ field.GetUInt32() };
         };
-        CreatureSpawnStatOverrides overrides{ value(fields[1]), value(fields[2]), value(fields[3]), value(fields[4]) };
-        if (overrides.IsValid())
-            spawn->second.StatOverrides = overrides;
-        else
-            TC_LOG_ERROR("sql.sql", "Ignoring invalid stat overrides for creature spawn {}", spawnId);
-
+        CreatureSpawnStatOverrides overrides;
+        overrides.Level = value(fields[1]);
+        overrides.Health = value(fields[2]);
+        overrides.Mana = value(fields[3]);
+        overrides.Armor = value(fields[4]);
         overrides.MeleeDamageMinHundredths = value(fields[6]);
         overrides.MeleeDamageMaxHundredths = value(fields[7]);
         overrides.MeleeAttackTimeMs = value(fields[8]);
+        overrides.LevelMin = value(fields[9]);
+        overrides.LevelMax = value(fields[10]);
+        overrides.HealthEndpoints = { value(fields[11]), value(fields[12]) };
+        overrides.ManaEndpoints = { value(fields[13]), value(fields[14]) };
+        overrides.ArmorEndpoints = { value(fields[15]), value(fields[16]) };
+
+        CreatureSpawnStatOverrides& stored = spawn->second.StatOverrides;
+        if (overrides.IsValidLevel())
+        {
+            stored.Level = overrides.Level;
+            stored.LevelMin = overrides.LevelMin;
+            stored.LevelMax = overrides.LevelMax;
+        }
+        else
+            TC_LOG_ERROR("sql.sql", "Ignoring invalid level override for creature spawn {}", spawnId);
+        if (overrides.IsValidHealth())
+        {
+            stored.Health = overrides.Health;
+            stored.HealthEndpoints = overrides.HealthEndpoints;
+        }
+        else
+            TC_LOG_ERROR("sql.sql", "Ignoring invalid health override for creature spawn {}", spawnId);
+        if (overrides.IsValidMana())
+        {
+            stored.Mana = overrides.Mana;
+            stored.ManaEndpoints = overrides.ManaEndpoints;
+        }
+        else
+            TC_LOG_ERROR("sql.sql", "Ignoring invalid mana override for creature spawn {}", spawnId);
+        if (overrides.IsValidArmor())
+        {
+            stored.Armor = overrides.Armor;
+            stored.ArmorEndpoints = overrides.ArmorEndpoints;
+        }
+        else
+            TC_LOG_ERROR("sql.sql", "Ignoring invalid armor override for creature spawn {}", spawnId);
         if (overrides.IsValidMeleeDamage())
         {
-            spawn->second.StatOverrides.MeleeDamageMinHundredths = overrides.MeleeDamageMinHundredths;
-            spawn->second.StatOverrides.MeleeDamageMaxHundredths = overrides.MeleeDamageMaxHundredths;
+            stored.MeleeDamageMinHundredths = overrides.MeleeDamageMinHundredths;
+            stored.MeleeDamageMaxHundredths = overrides.MeleeDamageMaxHundredths;
         }
         else
             TC_LOG_ERROR("sql.sql", "Ignoring invalid melee damage range for creature spawn {}", spawnId);
         if (overrides.IsValidMeleeAttackTime())
-            spawn->second.StatOverrides.MeleeAttackTimeMs = overrides.MeleeAttackTimeMs;
+            stored.MeleeAttackTimeMs = overrides.MeleeAttackTimeMs;
         else
             TC_LOG_ERROR("sql.sql", "Ignoring invalid melee attack time for creature spawn {}", spawnId);
 

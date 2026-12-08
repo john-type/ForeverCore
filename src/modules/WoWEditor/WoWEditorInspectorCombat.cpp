@@ -7,7 +7,6 @@
 #include "Player.h"
 #include "SmartEnum.h"
 #include "StringFormat.h"
-#include "World.h"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -32,49 +31,12 @@ struct LevelContext
 };
 
 std::optional<LevelContext> ResolveLevels(Map const* map, uint32 areaId, CreatureTemplate const& creature, CreatureDifficulty const& difficulty,
-    std::optional<uint32> selectedLevel = std::nullopt)
+    Stats::Overrides const& overrides = {})
 {
-    if (selectedLevel)
-        return LevelContext{ { *selectedLevel, *selectedLevel, true }, 0, "Spawn level override" };
-
-    auto clampLevel = [](int32 level) -> unsigned { return std::clamp<int32>(level, 1, STRONG_MAX_LEVEL); };
-    if (auto const* levels = sObjectMgr->GetCreatureClassicLevel(creature.Entry))
-        return LevelContext{ { clampLevel(levels->first), clampLevel(levels->second), true }, 0, "Classic template range" };
-
-    int32 contentTuning = difficulty.ContentTuningID;
-    std::string_view source = "Template difficulty ContentTuning";
-    if (!contentTuning && creature.type != CREATURE_TYPE_CRITTER)
-    {
-        if (!map)
-            return std::nullopt;
-        if (MapDifficultyEntry const* mapDifficulty = map->GetMapDifficulty(); mapDifficulty && mapDifficulty->ContentTuningID)
-        {
-            contentTuning = mapDifficulty->ContentTuningID;
-            source = "Map difficulty ContentTuning";
-        }
-        else
-        {
-            for (AreaTableEntry const* area = sAreaTableStore.LookupEntry(areaId); area; area = sAreaTableStore.LookupEntry(area->ParentAreaID))
-            {
-                if (!area->ContentTuningID)
-                    continue;
-                contentTuning = area->ContentTuningID;
-                source = "Area ContentTuning";
-                break;
-            }
-        }
-    }
-
-    if (!contentTuning)
-        return LevelContext{ { 1, 1, false }, 0, "Fresh-spawn fallback (no ContentTuning)" };
-
-    Optional<ContentTuningLevels> const tuning = sDB2Manager.GetContentTuningData(contentTuning, {});
-    // SelectLevel uses ScalingLevelMax plus the rolled difficulty delta for an unscaled spawn.
-    int32 const base = tuning ? tuning->MaxLevel : 0;
-    auto const [minDelta, maxDelta] = std::minmax(difficulty.DeltaLevelMin, difficulty.DeltaLevelMax);
-    if (!tuning)
-        source = "Fresh-spawn fallback (missing ContentTuning)";
-    return LevelContext{ { clampLevel(base + minDelta), clampLevel(base + maxDelta), false }, contentTuning, source };
+    auto const levels = Creature::ResolveSpawnLevelRange(map, areaId, creature, difficulty, overrides);
+    if (!levels)
+        return std::nullopt;
+    return LevelContext{ { levels->Minimum, levels->Maximum, levels->IsFixedPerSpawn }, levels->ContentTuningID, levels->Source };
 }
 
 struct Hit
@@ -151,15 +113,6 @@ PowerContext ResolvePower(CreatureTemplate const& creature)
     return { initial, displayed };
 }
 
-float ClassicHealthBoost(uint8 level, Map const* map)
-{
-    uint32 const from = sWorld->getIntConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAISE_FROM_LEVEL);
-    uint32 const percent = sWorld->getIntConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAISE_AT_60_PCT);
-    if (percent && level > from && from < 60 && (!map || !map->IsRaid() || sWorld->getBoolConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAIDS)))
-        return 1.0f + float(percent) / 100.0f * float(std::min<uint32>(level, 60) - from) / float(60 - from);
-    return 1.0f;
-}
-
 struct StatContext
 {
     Map const* Location;
@@ -200,32 +153,17 @@ BaseValues CalculateBaseValues(uint8 level, StatContext const& context)
     values.ClassStats = CreatureBaseStats::GetBaseStats(level, unitClass);
     values.ClassicClass = context.Classic ? sObjectMgr->GetCreatureClassicClassLevelStats(level, unitClass) : nullptr;
 
-    float const healthRate = CreatureRates::GetHealthMod(context.Template.Classification);
-    double health;
-    double armor;
-    double mana = values.ClassStats->BaseMana;
-    if (auto const* classicClass = values.ClassicClass)
-    {
-        values.ForeverHealth = sWorld->getBoolConfig(CONFIG_CLASSIC_FOREVER_CREATURE_HEALTH) && classicClass->HealthForever;
-        uint32 const baseHealth = values.ForeverHealth ? classicClass->HealthForever : classicClass->Health;
-        values.ClassicBoost = ClassicHealthBoost(level, context.Location);
-        health = std::round(healthRate * baseHealth * context.Classic->HealthMultiplier * values.ClassicBoost);
-        armor = std::trunc(classicClass->Armor * context.Classic->ArmorMultiplier);
-        mana = std::round(classicClass->Mana * context.Classic->ManaMultiplier);
-    }
-    else
-    {
-        double const baseHealth = std::ceil(double(context.Expected(ExpectedStatType::CreatureHealth, level)) * context.Difficulty.HealthModifier);
-        health = std::trunc(float(baseHealth) * healthRate);
-        armor = std::trunc(context.Expected(ExpectedStatType::CreatureArmor, level) * context.Difficulty.ArmorModifier);
-    }
+    Creature::NaturalSpawnStats const natural = Creature::GetNaturalSpawnStats(context.Template, context.Difficulty, level,
+        context.ContentTuning, context.Location);
+    values.ForeverHealth = natural.UsedForeverHealth;
+    values.ClassicBoost = natural.ClassicHealthBoost;
 
     constexpr uint32 MaxHealth = std::numeric_limits<uint32>::max();
     constexpr uint32 MaxSignedStat = std::numeric_limits<int32>::max();
-    values.Health = CheckedStat(health, MaxHealth);
+    values.Health = CheckedStat(natural.Health, MaxHealth);
     if (values.Health && !*values.Health)
         values.Health = 1; // Unit::SetMaxHealth clamps an otherwise empty maximum.
-    values.Armor = CheckedStat(armor, MaxSignedStat);
+    values.Armor = CheckedStat(std::trunc(natural.Armor), MaxSignedStat);
 
     Powers const power = context.Power.Displayed;
     PowerTypeEntry const* powerData = sDB2Manager.GetPowerTypeEntry(power);
@@ -234,15 +172,15 @@ BaseValues CalculateBaseValues(uint8 level, StatContext const& context)
     {
         if (power == POWER_MANA)
         {
-            if (!CheckedStat(mana, MaxHealth))
+            if (!CheckedStat(natural.Mana, MaxHealth))
                 return values;
-            basePower = mana;
+            basePower = natural.Mana;
         }
         else if (powerData && power != POWER_HAPPINESS)
             basePower = powerData->MaxBasePower;
     }
 
-    float const powerScale = !values.ClassicClass && context.Power.Initial == power ? context.Difficulty.ManaModifier : 1.0f;
+    float const powerScale = context.Power.Initial == power ? natural.ManaModifier : 1.0f;
     values.Power = CheckedStat(std::round(float(basePower) * powerScale), MaxSignedStat);
     return values;
 }
@@ -376,7 +314,9 @@ CatalogReply ReadCombatDefaults(Player const& player, std::string_view arguments
 
     Map const* map = player.FindMap();
     auto const& difficulty = *creature->GetDifficulty(map ? map->GetDifficultyID() : DIFFICULTY_NONE);
-    auto const levels = ResolveLevels(map, player.GetAreaId(), *creature, difficulty, level);
+    Stats::Overrides levelOverride;
+    levelOverride.Level = level;
+    auto const levels = ResolveLevels(map, player.GetAreaId(), *creature, difficulty, levelOverride);
     uint32 const naturalAttackTime = Creature::GetDefaultMeleeAttackTime(*creature);
     uint32 const effectiveAttackTime = attackTime.value_or(naturalAttackTime);
     StatBounds hits;
@@ -393,6 +333,46 @@ CatalogReply ReadCombatDefaults(Player const& player, std::string_view arguments
     return { true, Trinity::StringFormat("{}|{}|{}|{}|{}", *entry,
         damage ? std::to_string(damage->Minimum) : "-", damage ? std::to_string(damage->Maximum) : "-",
         naturalAttackTime, editable ? 1 : 0) };
+}
+
+CatalogReply ReadCombatRange(Player const& player, uint32 entry, Stats::Overrides const& levelAndAttackTime,
+    std::optional<uint32> sample, uint32 areaId, bool editablePermission)
+{
+    if (std::string_view const error = Stats::Validate(levelAndAttackTime); !error.empty())
+        return { false, std::string(error) };
+
+    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+    if (!creature)
+        return { false, "NOT_FOUND" };
+
+    Map const* map = player.FindMap();
+    auto const& difficulty = *creature->GetDifficulty(map ? map->GetDifficultyID() : DIFFICULTY_NONE);
+    auto const levels = ResolveLevels(map, areaId, *creature, difficulty, levelAndAttackTime);
+    if (!levels)
+        return { false, "STATS_UNAVAILABLE" };
+
+    uint32 const naturalAttackTime = Creature::GetDefaultMeleeAttackTime(*creature);
+    uint32 const effectiveAttackTime = levelAndAttackTime.MeleeAttackTimeMs.value_or(naturalAttackTime);
+    auto hitsAt = [&](uint32 level)
+    {
+        auto const [minimum, maximum] = Creature::GetUnbuffedMeleeDamage(*creature, difficulty, static_cast<uint8>(level),
+            levels->ContentTuning, !levelAndAttackTime.HasLevelOverride(), effectiveAttackTime);
+        return std::pair{ HitHundredths(minimum), HitHundredths(maximum) };
+    };
+
+    uint32 const low = levels->Range.Minimum;
+    uint32 const high = levels->Range.Maximum;
+    uint32 const selected = std::clamp(sample.value_or(low), low, high);
+    auto const damage = hitsAt(selected);
+    bool varies = false;
+    for (uint32 level = low; level <= high && !varies; ++level)
+        varies = level != selected && hitsAt(level) != damage;
+
+    bool const editable = editablePermission && map && sObjectMgr->HasCreatureSpawnMeleeOverrideColumns();
+    bool const hasDamage = damage.first && damage.second;
+    return { true, Trinity::StringFormat("{}|{}|{}|{}|{}|{}|{}|{}|{}", entry, low, high, selected,
+        hasDamage ? std::to_string(*damage.first) : "-", hasDamage ? std::to_string(*damage.second) : "-",
+        naturalAttackTime, editable ? 1 : 0, varies ? 1 : 0) };
 }
 
 std::optional<LevelRange> GetTemplateLevelRange(Player const& player, CreatureTemplate const& creature)
@@ -492,7 +472,7 @@ Evaluation Evaluate(Player const& player, std::uint32_t entry, Overrides const& 
 
     Map const* map = player.FindMap();
     auto const& difficulty = *creature->GetDifficulty(map ? map->GetDifficultyID() : DIFFICULTY_NONE);
-    auto const levels = ResolveLevels(map, player.GetAreaId(), *creature, difficulty, overrides.Level);
+    auto const levels = ResolveLevels(map, player.GetAreaId(), *creature, difficulty, overrides);
     if (!levels)
         return { "STATS_UNAVAILABLE", {}, {}, {}, {} };
 
@@ -512,6 +492,61 @@ Evaluation Evaluate(Player const& player, std::uint32_t entry, Overrides const& 
         armor.Add(overrides.Armor ? overrides.Armor : values.Armor);
     }
     return { {}, { levels->Range.Minimum, levels->Range.Maximum }, health.Get(), mana.Get(), armor.Get() };
+}
+
+Evaluation EvaluateEndpoints(Player const& player, uint32 entry, Overrides const& overrides, std::optional<uint32> areaId)
+{
+    if (std::string_view const error = Validate(overrides); !error.empty())
+        return { error, {}, {}, {}, {} };
+
+    CreatureTemplate const* creature = sObjectMgr->GetCreatureTemplate(entry);
+    if (!creature)
+        return { "NOT_FOUND", {}, {}, {}, {} };
+
+    Map const* map = player.FindMap();
+    auto const& difficulty = *creature->GetDifficulty(map ? map->GetDifficultyID() : DIFFICULTY_NONE);
+    auto const levels = ResolveLevels(map, areaId.value_or(player.GetAreaId()), *creature, difficulty, overrides);
+    if (!levels)
+        return { "STATS_UNAVAILABLE", {}, {}, {}, {} };
+
+    PowerContext const power = ResolvePower(*creature);
+    bool const canUseMana = power.Displayed == POWER_MANA && GetNpcPower(POWER_MANA);
+    if (overrides.HasManaOverride() && !canUseMana)
+        return { "MANA_UNAVAILABLE", {}, {}, {}, {} };
+
+    uint32 const low = levels->Range.Minimum;
+    uint32 const high = levels->Range.Maximum;
+    auto conflicts = [](Overrides::Endpoints const& endpoints)
+    {
+        return endpoints.AtMinLevel && endpoints.AtMaxLevel && endpoints.AtMinLevel != endpoints.AtMaxLevel;
+    };
+    if (low == high && (conflicts(overrides.HealthEndpoints) || conflicts(overrides.ManaEndpoints) || conflicts(overrides.ArmorEndpoints)))
+        return { "STAT_ENDPOINTS_CONFLICT", {}, {}, {}, {} };
+
+    StatContext const context{ map, *creature, difficulty, levels->ContentTuning, sObjectMgr->GetCreatureClassicStats(entry), power };
+    BaseValues const lowNatural = CalculateBaseValues(static_cast<uint8>(low), context);
+    BaseValues const highNatural = low == high ? lowNatural : CalculateBaseValues(static_cast<uint8>(high), context);
+    auto resolve = [singleLevel = low == high](std::optional<uint32> fixed, Overrides::Endpoints const& endpoints,
+        std::optional<uint32> naturalLow, std::optional<uint32> naturalHigh) -> std::optional<Range>
+    {
+        if (singleLevel && !fixed)
+            fixed = endpoints.AtMinLevel ? endpoints.AtMinLevel : endpoints.AtMaxLevel;
+        if (fixed)
+            return Range{ *fixed, *fixed };
+
+        std::optional<uint32> const lower = endpoints.AtMinLevel ? endpoints.AtMinLevel : naturalLow;
+        std::optional<uint32> const upper = endpoints.AtMaxLevel ? endpoints.AtMaxLevel : naturalHigh;
+        if (lower && upper)
+            return Range{ *lower, *upper };
+        return std::nullopt;
+    };
+
+    auto const health = resolve(overrides.Health, overrides.HealthEndpoints, lowNatural.Health, highNatural.Health);
+    auto const mana = canUseMana ? resolve(overrides.Mana, overrides.ManaEndpoints, lowNatural.Power, highNatural.Power) : std::nullopt;
+    auto const armor = resolve(overrides.Armor, overrides.ArmorEndpoints, lowNatural.Armor, highNatural.Armor);
+    if ((overrides.HasHealthOverride() && !health) || (overrides.HasManaOverride() && !mana) || (overrides.HasArmorOverride() && !armor))
+        return { "STATS_UNAVAILABLE", {}, {}, {}, {} };
+    return { {}, { low, high }, health, mana, armor };
 }
 }
 }

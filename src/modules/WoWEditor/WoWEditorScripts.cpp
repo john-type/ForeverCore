@@ -124,13 +124,17 @@ private:
                 WoWEditor::Persistence::CanSaveStats() && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
             bool const spawnNameAvailable = enabled && authorized && request.Operation == "GET_NAME_CAPABILITIES" &&
                 request.Error.empty() && WoWEditor::Persistence::CanSaveName() && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
-            WoWEditor::Reply const reply = WoWEditor::GetReply(request, enabled, authorized, spawnStatsAvailable, spawnNameAvailable);
+            bool const spawnStatRangesAvailable = enabled && authorized && request.Operation == "GET_STAT_RANGE_CAPABILITIES" &&
+                request.Error.empty() && WoWEditor::Persistence::CanSaveStatRanges() && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
+            WoWEditor::Reply const reply = WoWEditor::GetReply(request, enabled, authorized, spawnStatsAvailable, spawnNameAvailable,
+                spawnStatRangesAvailable);
             return { reply.Ok, std::string(reply.Value) };
         }
 
         bool const search = request.Operation == "NPC_SEARCH" || request.Operation == "NPC_CATALOG" ||
             request.Operation == "NPC_CATALOG_SCROLL";
-        bool const stats = request.Operation == "NPC_STATS" || request.Operation == "NPC_COMBAT_DEFAULTS";
+        bool const stats = request.Operation == "NPC_STATS" || request.Operation == "NPC_COMBAT_DEFAULTS" ||
+            request.Operation == "NPC_STATS_RANGE" || request.Operation == "NPC_COMBAT_RANGE";
         if (search || stats || route == WoWEditor::Route::Placement)
         {
             Limits& limits = _limits[session.GetAccountId()];

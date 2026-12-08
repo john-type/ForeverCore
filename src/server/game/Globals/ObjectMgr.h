@@ -1293,6 +1293,7 @@ class TC_GAME_API ObjectMgr
         Optional<std::pair<int32, uint32>> AllocateCreatureSpawnName();
         bool RegisterCreatureSpawnName(int32 recordId, uint32 uniqueId, std::string_view name) const;
         bool HasCreatureSpawnStatOverridesTable() const { return _hasCreatureSpawnStatOverridesTable; }
+        bool HasCreatureSpawnStatRangeColumns() const { return _hasCreatureSpawnStatRangeColumns; }
         bool HasCreatureSpawnCorpseDecayColumn() const { return _hasCreatureSpawnCorpseDecayColumn; }
         bool HasCreatureSpawnMeleeOverrideColumns() const { return _hasCreatureSpawnMeleeOverrideColumns; }
         // Classic 1.60: vanilla (VMaNGOS) melee hit and swing time of a creature, nullptr when it has none
@@ -1912,6 +1913,7 @@ class TC_GAME_API ObjectMgr
         std::unordered_map<uint32, std::pair<uint8, uint8>> _creatureClassicLevelStore;
         std::unordered_map<ObjectGuid::LowType, std::pair<uint8, uint8>> _creatureClassicSpawnLevelStore;
         bool _hasCreatureSpawnStatOverridesTable = false;
+        bool _hasCreatureSpawnStatRangeColumns = false;
         bool _hasCreatureSpawnNameTable = false;
         uint32 _creatureSpawnNameLocaleMask = 0;
         int32 _nextCreatureSpawnNameRecordId = 0;

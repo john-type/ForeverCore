@@ -42,6 +42,69 @@ void CheckOverrideValidation()
     assert(overrides.IsValid() && overrides.HasAny() && !overrides.HasMeleeOverrides());
 }
 
+void CheckStatRangeValidation()
+{
+    using Overrides = CreatureSpawnStatOverrides;
+    Overrides overrides;
+    overrides.Level = 14;
+    overrides.Health = 300;
+    overrides.Mana = 0;
+    overrides.Armor = 0;
+    assert(overrides.IsValid() && overrides.HasAny() && !overrides.HasRangeOverrides());
+    assert(overrides.HasLevelOverride() && overrides.HasHealthOverride() && overrides.HasManaOverride() && overrides.HasArmorOverride());
+
+    overrides.LevelMin = 14;
+    assert(!overrides.IsValid());
+    overrides.LevelMax = 16;
+    assert(!overrides.IsValid());
+    overrides.Level.reset();
+    assert(overrides.IsValid() && overrides.HasRangeOverrides() && overrides.HasLevelOverride());
+    overrides.LevelMax = 14;
+    assert(!overrides.IsValid());
+    overrides.LevelMax = 13;
+    assert(!overrides.IsValid());
+    overrides.LevelMax = Overrides::MaxLevel + 1;
+    assert(!overrides.IsValid());
+    overrides.LevelMax = Overrides::MaxLevel;
+    overrides.LevelMin = 0;
+    assert(!overrides.IsValid());
+    overrides.LevelMin.reset();
+    assert(!overrides.IsValid());
+
+    overrides = {};
+    overrides.HealthEndpoints.AtMinLevel = 500;
+    assert(overrides.IsValid() && overrides.HasAny() && overrides.HasRangeOverrides());
+    assert(overrides.HealthEndpoints.HasAny() && overrides.HasHealthOverride() && !overrides.HasLevelOverride());
+    overrides.HealthEndpoints.AtMaxLevel = 300;
+    overrides.ManaEndpoints.AtMaxLevel = 0;
+    overrides.ArmorEndpoints.AtMinLevel = 0;
+    assert(overrides.IsValid() && overrides.HasManaOverride() && overrides.HasArmorOverride());
+    overrides.HealthEndpoints.AtMinLevel = 0;
+    assert(!overrides.IsValid());
+    overrides.HealthEndpoints.AtMinLevel = Overrides::MaxValue;
+    assert(overrides.IsValid());
+    overrides.ArmorEndpoints.AtMaxLevel = Overrides::MaxValue + 1;
+    assert(!overrides.IsValid());
+    overrides.ArmorEndpoints.AtMaxLevel.reset();
+    overrides.Mana = 0;
+    assert(!overrides.IsValid());
+}
+
+void CheckStatInterpolation()
+{
+    using Overrides = CreatureSpawnStatOverrides;
+    static_assert(Overrides::Interpolate(300, 500, 14, 16, 14) == 300);
+    static_assert(Overrides::Interpolate(300, 500, 14, 16, 15) == 400);
+    static_assert(Overrides::Interpolate(300, 500, 14, 16, 16) == 500);
+    static_assert(Overrides::Interpolate(300, 500, 14, 16, 13) == 300);
+    static_assert(Overrides::Interpolate(300, 500, 14, 16, 17) == 500);
+    static_assert(Overrides::Interpolate(500, 300, 14, 16, 15) == 400);
+    static_assert(Overrides::Interpolate(10, 11, 14, 16, 15) == 11);
+    static_assert(Overrides::Interpolate(11, 10, 14, 16, 15) == 11);
+    static_assert(Overrides::Interpolate(0, 3, 14, 16, 15) == 2);
+    static_assert(Overrides::Interpolate(Overrides::MaxValue, Overrides::MaxValue, 1, 255, 128) == Overrides::MaxValue);
+}
+
 void CheckDamageMath()
 {
     auto const [classicMin, classicMax] = CreatureMeleeMath::ClassicWeaponRange(40.0f, 0.25f);
@@ -62,5 +125,7 @@ void CheckDamageMath()
 int main()
 {
     CheckOverrideValidation();
+    CheckStatRangeValidation();
+    CheckStatInterpolation();
     CheckDamageMath();
 }

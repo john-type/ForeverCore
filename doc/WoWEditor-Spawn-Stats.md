@@ -1,13 +1,35 @@
 # WoWEditor spawn statistics
 
-Edit **Level**, **Health**, **Mana**, and **Armor** in **General** before or during placement. Press Enter or leave a field to submit a whole number. A highlighted field has an explicit override. Use its reset control to restore the natural value or **Reset to Default** to restore the whole tab. An inherited Level can be a range. Setting an exact Level recalculates the inherited stats while keeping any explicit values you entered.
+Edit **Level**, **Health**, **Mana**, and **Armor** in **General** before or during placement. Press Enter or leave a field to submit a whole number. The golden pencil marks a customization. Use a row's **Reset** to restore inheritance or **Reset to Default** to restore the whole tab.
 
 Health and Mana are maximum values. Armor is the base value before temporary effects. A creature that uses a different resource keeps its native power type. For templates with area-based scaling, inherited values in General reflect your current area. They are recalculated for the saved spawn's location when it loads. The editor uses the same private, inert placement marker throughout, so the draft stats are reflected in General and take effect on the persistent creature created by **Save**. The editor keeps confirmed values for another placement while that creature remains selected. **Cancel** discards subsequent edits. Stats apply to that spawn ID only. Other creatures using the same template keep their own values.
 
+## Level and stat endpoints
+
+The two **Level** fields set the inclusive level interval. Equal values pin the level. When you edit one end, the other keeps the level displayed in its field. Each new live creature rolls within the saved interval. A respawn, grid recreation, or worldserver restart can produce a different level from the same interval.
+
+The two **Health**, **Mana**, and **Armor** values are shown in level order. An unedited property uses ForeverCore's exact value at the rolled level. Editing one end uses the natural value for the other end. Editing both ends sets both values, with whole-number linear interpolation between them. Equal explicit values give a fixed stat. At a single level, either field can set the stat. When both ends are explicit they must agree. Use **Reset** to inherit the property again.
+
+In **Melee Damage**, the two inputs show the low and high damage of one hit. A level selector appears when inherited hit damage differs across the level interval. Changing the sampled level is read-only. A custom damage pair still applies at all levels.
+
+### Install endpoint editing
+
+1. Pull `woweditor`. Stop worldserver and back up your world database. If the `woweditor_creature_stat_override` table is missing, apply the [base stat migration](../sql/custom/world/2026_12_06_00_world_woweditor_spawn_stat_overrides.sql) first.
+2. Apply the [endpoint migration](../sql/custom/world/2026_12_06_04_world_woweditor_stat_ranges.sql) to the world database. Existing fixed overrides keep their values. Apply the optional corpse decay, melee, and name migrations separately if you are setting up a realm for the first time.
+3. Rebuild and deploy worldserver with `BUILD_WOW_EDITOR=ON`, then replace the installed `WoWEditor` addon folder. Connection reports module **0.2.6** and addon **0.2.7**. With the earlier stat schema, the editor still supports its single-value fields. [Build and addon installation](WoWEditor.md#download-and-build-the-module)
+
+### Check Defias Pillager in game
+
+1. Select **Defias Pillager (589)**. Verify that the General fields show levels **14–15** and mana **710–790** with the original Classic data. Clicking one field should leave the other visible. Check each inherited melee hit pair against its sampled level when the level selector is available.
+2. Set Level to **14–16** and Health to **300–500**. Leave Mana and Armor inherited. Preview, give it a custom name, and save. Target the persistent spawn and run `.npc info`. Compare its level and maximum Health with **14 → 300**, **15 → 400**, or **16 → 500**. Check maximum Mana with `/run print(UnitPowerMax("target", 0))`. The original Classic class rows give **710**, **790**, and **856** at those levels. Repeat after respawn, grid reload, and worldserver restart. A roll can repeat the previous level.
+3. Verify equal endpoints, resetting one row, and cancelling unsaved edits. Also verify a previously saved fixed-override spawn and a separate default Pillager. Check the custom name in the native target frame and tooltip after restart, then delete the test spawn and verify its override row was removed.
+
+The server advertises paired editing through `GET_STAT_RANGE_CAPABILITIES`. `NPC_STATS_RANGE` returns stat values at the two effective levels. `NPC_COMBAT_RANGE` returns an inherited per-hit range for a sampled level. Reads during placement use the preview's acknowledged token and revision to resolve the spawn area. The existing `SPAWN_SAVE` stat slots accept `-`, a fixed integer, or `low~high` with `-` at an inherited stat endpoint. Saved pairs share the original spawn transaction and readback with the existing override fields. The name hotfix still uses the existing preview and save flow.
+
 ## Capture a reverting stat edit
 
-1. Replace the installed `WoWEditor` addon folder with the current one and run `/reload`. The diagnostic addon reports **0.2.6**. It works with the existing server module and database. [Addon installation](WoWEditor.md#install-and-test-the-addon)
-2. Run `/westattrace on` in game. Open `/we`, select Defias Pillager (entry **589**), and wait until its inherited stats appear. Click **Health**, press **Ctrl+A**, enter `400`, and press **Enter**. Wait for the field to settle. Try one other field if the value reverts. This test only edits the draft.
+1. Replace the installed `WoWEditor` addon folder with the current one and run `/reload`. Stat tracing is available in addon **0.2.6** and later. [Addon installation](WoWEditor.md#install-and-test-the-addon)
+2. Run `/westattrace on` in game. Open `/we`, select Defias Pillager (entry **589**), and wait until its inherited stats appear. Click the first **Health** field, press **Ctrl+A**, enter `400`, and press **Enter**. Wait for the field to settle. Try one other field if the value reverts. This test only edits the draft.
 3. Run `/westattrace off`, then `/reload` to write the capture. Open `_forever_/WTF/Account/<account-folder>/SavedVariables/WoWEditor.lua` and share the `WoWEditorStatTrace` block.
 
 The capture records the addon and client build, input events and validation, stat requests and replies, and field redraws. It keeps up to 256 lines and starts disabled after each reload. `/westattrace on` replaces the previous capture. `/westattrace clear` clears it.

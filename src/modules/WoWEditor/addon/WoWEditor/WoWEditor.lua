@@ -102,9 +102,13 @@ local function AppendStatTrace(format, ...)
     lines[#lines + 1] = ("%.3f %s"):format(GetTime(), format:format(...)):sub(1, maxStatTraceLineLength)
 end
 
+local function IsBasicStatsRead(operation)
+    return operation == "NPC_STATS" or operation == "NPC_STATS_RANGE"
+end
+
 local function TraceStatsRequest(request, format, ...)
-    if traceStats and request.operation == "NPC_STATS" then
-        traceStats(format, request.id, ...)
+    if traceStats and IsBasicStatsRead(request.operation) then
+        traceStats(request.operation .. " " .. format, request.id, ...)
     end
 end
 
@@ -149,12 +153,12 @@ local function FinishTest(module, authorization, message)
 end
 
 local function FinishRequest(request, result, detail, version, message)
-    if traceStats and request.operation == "NPC_STATS" then
+    if traceStats and IsBasicStatsRead(request.operation) then
         if result == "OK" then
-            traceStats("NPC_STATS finish id=%s result=OK", request.id)
+            TraceStatsRequest(request, "finish id=%s result=OK")
         else
             local status = type(detail) == "string" and detail:match("^[A-Z_]+$") and detail or "REDACTED"
-            traceStats("NPC_STATS finish id=%s result=%s detail=%s", request.id, result, status)
+            TraceStatsRequest(request, "finish id=%s result=%s detail=%s", result, status)
         end
     end
     activeRequest = nil
@@ -164,13 +168,19 @@ end
 local function SendActiveRequest(request)
     request.attempt = request.attempt + 1
     local attempt = request.attempt
-    TraceStatsRequest(request, "NPC_STATS send id=%s attempt=%d payload=%s", request.retries + 1, request.payload)
+    if traceStats and IsBasicStatsRead(request.operation) then
+        local payload = request.payload
+        if request.operation == "NPC_STATS_RANGE" then
+            payload = payload:gsub("^(Q|[^|]+|[^|]+|NPC_STATS_RANGE|[^|]*|[^|]*|[^|]*|[^|]*|[^|]*|)[^|]*", "%1REDACTED")
+        end
+        TraceStatsRequest(request, "send id=%s attempt=%d payload=%s", request.retries + 1, payload)
+    end
     local result = C_ChatInfo.SendAddonMessage(prefix, request.payload, "WHISPER", request.target)
     if activeRequest ~= request or request.attempt ~= attempt then
         return
     end
     if result ~= Enum.SendAddonMessageResult.Success then
-        TraceStatsRequest(request, "NPC_STATS send rejected id=%s code=%s", tostring(result))
+        TraceStatsRequest(request, "send rejected id=%s code=%s", tostring(result))
         local message = sendErrors[result] or "Addon message could not be sent (code " .. tostring(result) .. ")."
         FinishRequest(request, "LOCAL", "SEND_FAILED", nil, message)
         return
@@ -184,15 +194,15 @@ local function SendActiveRequest(request)
 end
 
 local function StartRequest(operation, arguments, onReply, onSend)
-    local trace = operation == "NPC_STATS" and traceStats
+    local trace = IsBasicStatsRead(operation) and traceStats
     if activeRequest then
-        if trace then trace("NPC_STATS rejected reason=busy") end
+        if trace then trace("%s rejected reason=busy", operation) end
         return false
     end
     if not prefixRegistered then
         local result = RegisterPrefix()
         if not prefixRegistered then
-            if trace then trace("NPC_STATS rejected reason=prefix_registration code=%s", tostring(result)) end
+            if trace then trace("%s rejected reason=prefix_registration code=%s", operation, tostring(result)) end
             onReply("LOCAL", "CLIENT_UNAVAILABLE", nil, "Addon prefix registration failed (code " .. tostring(result) .. ").")
             return true
         end
@@ -200,7 +210,7 @@ local function StartRequest(operation, arguments, onReply, onSend)
 
     local target, senderNames = GetSelfWhisperNames()
     if not target then
-        if trace then trace("NPC_STATS rejected reason=self_whisper_unavailable") end
+        if trace then trace("%s rejected reason=self_whisper_unavailable", operation) end
         onReply("LOCAL", "CLIENT_UNAVAILABLE", nil, "Character name unavailable. Try again after entering the world.")
         return true
     end
@@ -212,7 +222,7 @@ local function StartRequest(operation, arguments, onReply, onSend)
         payload = payload .. "|" .. table.concat(arguments, "|")
     end
     if #payload > 240 then
-        if trace then trace("NPC_STATS rejected id=%s reason=size bytes=%d", id, #payload) end
+        if trace then trace("%s rejected id=%s reason=size bytes=%d", operation, id, #payload) end
         onReply("LOCAL", "BAD_MESSAGE", nil, "The request is too long.")
         return true
     end
@@ -279,48 +289,49 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
         return
     end
     if distribution ~= "WHISPER" or type(sender) ~= "string" then
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=envelope")
+        TraceStatsRequest(request, "ignore id=%s reason=envelope")
         return
     end
     if not request.senderNames[sender:match("^%s*(.-)%s*$")] then
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=sender")
+        TraceStatsRequest(request, "ignore id=%s reason=sender")
         return
     end
     if type(payload) ~= "string" then
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=shape")
+        TraceStatsRequest(request, "ignore id=%s reason=shape")
         return
     end
     if #payload > 255 then
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=size bytes=%d", #payload)
+        TraceStatsRequest(request, "ignore id=%s reason=size bytes=%d", #payload)
         return
     end
 
     local version, id, result, moduleVersion, detail = payload:match("^R|(%d+)|([0-9a-f]+)|([A-Z]+)|(%d+%.%d+%.%d+)|(.*)$")
     if not version then
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=%s bytes=%d", payload == request.payload and "echo" or "shape", #payload)
+        TraceStatsRequest(request, "ignore id=%s reason=%s bytes=%d", payload == request.payload and "echo" or "shape", #payload)
         return
     end
     if id ~= request.id then
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=id")
+        TraceStatsRequest(request, "ignore id=%s reason=id")
         return
     end
     if version ~= protocolVersion then
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=version actual=%s expected=%s", version, protocolVersion)
+        TraceStatsRequest(request, "ignore id=%s reason=version actual=%s expected=%s", version, protocolVersion)
         return
     end
-    if traceStats and request.operation == "NPC_STATS" then
+    if traceStats and IsBasicStatsRead(request.operation) then
         -- A matching stats response can contain only numbers, separators, or a fixed error code.
         if (result == "OK" and detail:match("^[%d|%-]+$")) or (result == "ERR" and detail:match("^[A-Z_]+$")) then
-            traceStats("NPC_STATS reply id=%s bytes=%d payload=%s", id, #payload, payload)
+            TraceStatsRequest(request, "reply id=%s bytes=%d payload=%s", #payload, payload)
         else
-            traceStats("NPC_STATS reply id=%s bytes=%d payload=REDACTED", id, #payload)
+            TraceStatsRequest(request, "reply id=%s bytes=%d payload=REDACTED", #payload)
         end
     end
-    local rapidUpdate = request.operation == "PREVIEW_SET" or request.operation == "NPC_STATS"
+    local rapidUpdate = request.operation == "PREVIEW_SET" or IsBasicStatsRead(request.operation)
         or request.operation == "NPC_RESPAWN" or request.operation == "SPAWN_RESPAWN" or request.operation == "NPC_COMBAT_DEFAULTS"
+        or request.operation == "NPC_COMBAT_RANGE"
     local retryable = result == "ERR" and (detail == "PENDING" or (rapidUpdate and detail == "RATE_LIMITED"))
     if request.retryScheduled and retryable then
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=retry_already_scheduled")
+        TraceStatsRequest(request, "ignore id=%s reason=retry_already_scheduled")
         return
     end
     if request.operation == "HELLO" then
@@ -332,7 +343,7 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
         request.attempt = request.attempt + 1
         request.retryScheduled = true
         local delay = rapidUpdate and (detail == "RATE_LIMITED" and 0.16 or 0.12) or 0.5
-        TraceStatsRequest(request, "NPC_STATS retry id=%s reason=%s delay=%.2f", detail, delay)
+        TraceStatsRequest(request, "retry id=%s reason=%s delay=%.2f", detail, delay)
         C_Timer.After(delay, function()
             if activeRequest == request then
                 request.retryScheduled = nil
@@ -346,10 +357,10 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
             or errorCode == "SAVE_UNCONFIRMED" or errorCode == "DELETE_UNCONFIRMED")) then
             FinishRequest(request, result, detail, moduleVersion)
         else
-            TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=error_shape bytes=%d", #payload)
+            TraceStatsRequest(request, "ignore id=%s reason=error_shape bytes=%d", #payload)
         end
     else
-        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=result_shape")
+        TraceStatsRequest(request, "ignore id=%s reason=result_shape")
     end
 end
 
@@ -410,8 +421,8 @@ if editor then
         local request = activeRequest
         if request and (request.operation == "NPC_SEARCH" or request.operation == "NPC_CATALOG"
             or request.operation == "NPC_CATALOG_SCROLL" or request.operation == "NPC_INSPECT"
-            or request.operation == "NPC_STATS" or request.operation == "NPC_RESPAWN" or request.operation == "NPC_CORPSE"
-            or request.operation == "NPC_COMBAT_DEFAULTS") then
+            or IsBasicStatsRead(request.operation) or request.operation == "NPC_RESPAWN" or request.operation == "NPC_CORPSE"
+            or request.operation == "NPC_COMBAT_DEFAULTS" or request.operation == "NPC_COMBAT_RANGE") then
             FinishRequest(request, "LOCAL", "CANCELED")
         end
     end

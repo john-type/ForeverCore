@@ -305,6 +305,7 @@ local function ResetClient()
             frame.Background = frame:CreateTexture()
             frame.Arrow = frame:CreateTexture()
             frame.Text = frame:CreateFontString()
+            frame.SetSelectionText = Noop
         end
         frames[#frames + 1] = frame
         if name then _G[name] = frame end
@@ -2513,6 +2514,197 @@ do
         "Missing melee migration must keep natural combat values readable without allowing overrides.")
     Start("read_only_weapon_stats")
     Save("read_only_weapon_stats", "-|-|-|-|125", "892")
+end
+
+do
+    local function ReplyRange(request, status, value)
+        Reply(request, status, value, "0.2.6")
+    end
+
+    local function CompleteRangeReads(before, expected)
+        while next(expected) do
+            if #messages == before then Advance(0.26) end
+            assert(#messages == before + 1, "Expected one outstanding range read.")
+            local request = messages[before + 1]
+            local value = assert(expected[request.command], "Unexpected range read " .. request.command)
+            expected[request.command] = nil
+            before = before + 1
+            ReplyRange(request, "OK", value)
+        end
+        assert(#messages == before, "Unexpected additional range read.")
+    end
+
+    LoadAddon(true)
+    ReplyRange(LastRequest("HELLO"), "OK", "HELLO")
+    local beforeCapabilities = #messages
+    ReplyRange(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", respawnCapabilities)
+    CompleteRangeReads(beforeCapabilities, {
+        GET_NAME_CAPABILITIES = "SPAWN_NAME",
+        GET_STAT_RANGE_CAPABILITIES = "NPC_STATS_RANGE,NPC_COMBAT_RANGE,STAT_RANGES",
+        ["NPC_CATALOG_SCROLL|0|0|"] = "0|1|37|589,Defias Pillager",
+    })
+
+    Click(Row("Defias Pillager"))
+    ReplyRange(LastRequest("NPC_DETAIL|589"), "OK", "589|Defias Pillager||7|0|14|1")
+    local beforeSelection = #messages
+    ReplyRange(LastRequest("NPC_DISPLAYS|589|0"), "OK", "0|77")
+    local inheritedStats = "589|14|15|263|285|710|790|322|340"
+    local inheritedCombat = "589|14|15|14|1250|2800|2500|1|1"
+    CompleteRangeReads(beforeSelection, {
+        ["NPC_STATS_RANGE|589|-|-|-|-"] = inheritedStats,
+        ["NPC_COMBAT_RANGE|589|-|-|-"] = inheritedCombat,
+        ["NPC_RESPAWN|589"] = "589|UNIFORM|125",
+        ["NPC_CORPSE|589"] = "589|60|1",
+    })
+
+    local function RangeFields(stat, low, high)
+        local minimum = NamedWidget("EditBox", "WoWEditorStat" .. stat .. "Min")
+        local maximum = NamedWidget("EditBox", "WoWEditorStat" .. stat .. "Max")
+        local beforeFocus = #messages
+        minimum:SetFocus()
+        assert(minimum:GetText() == low and maximum:GetText() == high and #messages == beforeFocus,
+            stat .. " must keep both exact endpoints visible on focus without sending a request.")
+        minimum:ClearFocus()
+        return minimum, maximum
+    end
+
+    local levelMin, levelMax = RangeFields("Level", "14", "15")
+    local healthMin, healthMax = RangeFields("Health", "263", "285")
+    RangeFields("Mana", "710", "790")
+    RangeFields("Armor", "322", "340")
+    assert(not FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorStatHealth" end),
+        "A range-enabled server must replace the single inherited-range EditBox.")
+
+    local combatSample = NamedWidget("DropdownButton", "WoWEditorMeleeSampleLevel")
+    local sampleChoices = {}
+    combatSample.menuInitializer(combatSample, {
+        CreateRadio = function(_, label, selected, choose, value)
+            sampleChoices[label] = { selected = selected, choose = choose, value = value }
+            return sampleChoices[label]
+        end,
+    })
+    assert(sampleChoices["Level 14"].selected(sampleChoices["Level 14"].value))
+    local level15 = assert(sampleChoices["Level 15"], "Melee sampling must expose valid levels within the inherited range.")
+    local beforeSample = #messages
+    level15.choose(level15.value)
+    ReplyRange(ExpectNewRequest(beforeSample, "NPC_COMBAT_RANGE|589|-|-|15"), "OK", "589|14|15|15|1400|3100|2500|1|1")
+    local meleeMin = NamedWidget("EditBox", "WoWEditorMeleeDamageMin")
+    local meleeMax = NamedWidget("EditBox", "WoWEditorMeleeDamageMax")
+    assert(meleeMin:GetText() == "14" and meleeMax:GetText() == "31",
+        "Inherited melee hit bounds must come from one sampled level.")
+
+    Click(NamedWidget("Button", "WoWEditorCreatureNameHeading"))
+    EnterExact(NamedWidget("EditBox", "WoWEditorCreatureNameEdit"), "Westfall Channeler")
+    Click(Button("Preview NPC"))
+    local beforeContext = #messages
+    ReplyRange(LastRequest("PREVIEW_START|589|0|Westfall Channeler"), "OK", "pillager_ranges|1|589|77|103.25|200.01|12.75|45.0")
+    local context = "|pillager_ranges|1"
+    CompleteRangeReads(beforeContext, {
+        ["NPC_STATS_RANGE|589|-|-|-|-" .. context] = inheritedStats,
+        ["NPC_COMBAT_RANGE|589|-|-|15" .. context] = "589|14|15|15|1400|3100|2500|1|1",
+    })
+
+    local beforeHealth = #messages
+    EnterExact(healthMin, "250")
+    ReplyRange(ExpectNewRequest(beforeHealth, "NPC_STATS_RANGE|589|-|250~-|-|-" .. context), "OK", "589|14|15|250|285|710|790|322|340")
+    assert(healthMin:GetText() == "250" and healthMax:GetText() == "285" and Button("Save"):IsEnabled(),
+        "Overriding only minimum Health must preserve the inherited upper endpoint.")
+    CheckPencil(healthMin, "Health", true)
+    beforeHealth = #messages
+    EnterExact(healthMax, "200")
+    ReplyRange(ExpectNewRequest(beforeHealth, "NPC_STATS_RANGE|589|-|250~200|-|-" .. context), "OK", "589|14|15|250|200|710|790|322|340")
+    assert(healthMin:GetText() == "250" and healthMax:GetText() == "200" and Button("Save"):IsEnabled(),
+        "Health values represent low-level and high-level endpoints and may decrease with level.")
+    beforeHealth = #messages
+    EnterExact(healthMax, "500")
+    local healthDraft = "250~500"
+    ReplyRange(ExpectNewRequest(beforeHealth, "NPC_STATS_RANGE|589|-|" .. healthDraft .. "|-|-" .. context), "OK", "589|14|15|250|500|710|790|322|340")
+
+    local beforeLevel = #messages
+    EnterExact(levelMin, "16")
+    assert(levelMin:GetText() == "16" and levelMax:GetText() == "15" and #messages == beforeLevel
+        and not Button("Save"):IsEnabled(),
+        "An inverted Level pair must stay editable without sending it or enabling Save.")
+    EnterExact(levelMin, "13")
+    local firstLevel = ExpectNewRequest(beforeLevel, "NPC_STATS_RANGE|589|13~15|" .. healthDraft .. "|-|-" .. context)
+    EnterExact(levelMax, "18")
+    assert(#messages == beforeLevel + 1 and not Button("Save"):IsEnabled(),
+        "A newer level draft must wait for the pending request.")
+    local beforeNewLevel = #messages
+    ReplyRange(firstLevel, "OK", "589|13|15|250|500|601|790|306|340")
+    assert(levelMin:GetText() == "13" and levelMax:GetText() == "18",
+        "An earlier response must leave the newer typed Level endpoints intact.")
+    CompleteRangeReads(beforeNewLevel, {
+        ["NPC_STATS_RANGE|589|13~18|" .. healthDraft .. "|-|-" .. context] = "589|13|18|250|500|601|940|306|374",
+        ["NPC_COMBAT_RANGE|589|13~18|-|-" .. context] = "589|13|18|13|1100|2500|2500|1|1",
+    })
+    ReplyRange(firstLevel, "OK", "589|13|15|250|500|601|790|306|340")
+    assert(levelMax:GetText() == "18" and meleeMin:GetText() == "11" and Button("Save"):IsEnabled(),
+        "A stale response must not replace the settled Level range or its combat sample.")
+
+    local beforeReset = #messages
+    Click(NamedWidget("Button", "WoWEditorStatResetLevel"))
+    CompleteRangeReads(beforeReset, {
+        ["NPC_STATS_RANGE|589|-|" .. healthDraft .. "|-|-" .. context] = "589|14|15|250|500|710|790|322|340",
+        ["NPC_COMBAT_RANGE|589|-|-|-" .. context] = inheritedCombat,
+    })
+    assert(levelMin:GetText() == "14" and levelMax:GetText() == "15"
+        and healthMin:GetText() == "250" and healthMax:GetText() == "500",
+        "Resetting Level must restore both inherited endpoints while retaining the separate Health range.")
+    CheckPencil(levelMin, "Level", false)
+    CheckPencil(healthMin, "Health", true)
+
+    Click(Button("Save"))
+    ReplyRange(LastRequest("SPAWN_SAVE|pillager_ranges|1|-|250~500|-|-|125|-|-|-|-|Westfall Channeler"), "OK", "907")
+    local beforeSavedReadback = #messages
+    ReplyRange(LastRequest("SPAWN_RESPAWN|907"), "OK", "907|589|125")
+    assert(HasText("Saved spawn 907") and healthMin:GetText() == "250" and healthMax:GetText() == "500"
+        and WoWEditorModelPreview.title == "Westfall Channeler",
+        "A single save must carry and retain both the Health range and custom creature name.")
+    CompleteRangeReads(beforeSavedReadback, {
+        ["NPC_STATS_RANGE|589|-|250~500|-|-"] = "589|14|15|250|500|710|790|322|340",
+        ["NPC_COMBAT_RANGE|589|-|-|-"] = inheritedCombat,
+    })
+
+    Click(Button("Preview NPC"))
+    local beforeSecondContext = #messages
+    ReplyRange(LastRequest("PREVIEW_START|589|0|Westfall Channeler"), "OK", "pillager_inherited|1|589|77|103.25|200.01|12.75|45.0")
+    local secondContext = "|pillager_inherited|1"
+    CompleteRangeReads(beforeSecondContext, {
+        ["NPC_STATS_RANGE|589|-|250~500|-|-" .. secondContext] = "589|14|15|250|500|710|790|322|340",
+        ["NPC_COMBAT_RANGE|589|-|-|-" .. secondContext] = inheritedCombat,
+    })
+    Click(NamedWidget("Button", "WoWEditorStatResetHealth"))
+    local pendingReset = LastRequest("NPC_STATS_RANGE|589|-|-|-|-" .. secondContext)
+    assert(Button("Save"):IsEnabled(), "An inherited draft can be saved while only its display refresh is pending.")
+    Click(Button("Save"))
+    local inheritedSave = LastRequest("SPAWN_SAVE|pillager_inherited|1|-|-|-|-|125|-|-|-|-|Westfall Channeler")
+    ReplyRange(pendingReset, "OK", inheritedStats)
+    ReplyRange(inheritedSave, "OK", "908")
+    local beforeInheritedReadback = #messages
+    ReplyRange(LastRequest("SPAWN_RESPAWN|908"), "OK", "908|589|125")
+    CompleteRangeReads(beforeInheritedReadback, {
+        ["NPC_STATS_RANGE|589|-|-|-|-"] = inheritedStats,
+        ["NPC_COMBAT_RANGE|589|-|-|-"] = inheritedCombat,
+    })
+    assert(healthMin:GetText() == "263" and healthMax:GetText() == "285" and not Button("Cancel"):IsEnabled(),
+        "Saving an inherited draft must replace the previous saved Health override even if its display refresh was pending.")
+
+    LoadAddon(true)
+    ReplyRange(LastRequest("HELLO"), "OK", "HELLO")
+    ReplyRange(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", editableStatCapabilities)
+    ReplyRange(LastRequest("GET_NAME_CAPABILITIES"), "ERR", "NAME_UNAVAILABLE")
+    ReplyRange(LastRequest("GET_STAT_RANGE_CAPABILITIES"), "ERR", "STAT_RANGES_UNAVAILABLE")
+    ReplyRange(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|1|37|589,Defias Pillager")
+    Click(Row("Defias Pillager"))
+    ReplyRange(LastRequest("NPC_DETAIL|589"), "OK", "589|Defias Pillager||7|0|14|1")
+    local beforeFallback = #messages
+    ReplyRange(LastRequest("NPC_DISPLAYS|589|0"), "OK", "0|77")
+    ReplyRange(ExpectNewRequest(beforeFallback, "NPC_STATS|589|-|-|-|-"), "OK", inheritedStats)
+    local legacyHealth = NamedWidget("EditBox", "WoWEditorStatHealth")
+    assert(legacyHealth:IsEnabled() and legacyHealth:GetText() == "263 – 285"
+        and not FindWidget("EditBox", function(frame) return frame:GetName() == "WoWEditorStatHealthMin" end),
+        "A server without the range migration must preserve the legacy fixed-value editor.")
 end
 
 do

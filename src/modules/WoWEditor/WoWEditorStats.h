@@ -29,20 +29,23 @@ struct Evaluation
 
 inline std::string_view Validate(Overrides const& overrides)
 {
-    if (overrides.IsValid())
-        return {};
-    if (!Overrides{ overrides.Level, {}, {}, {} }.IsValid())
+    if (!overrides.IsValidLevel())
         return "INVALID_LEVEL";
-    if (!Overrides{ {}, overrides.Health, {}, {} }.IsValid())
+    if (!overrides.IsValidHealth())
         return "INVALID_HEALTH";
-    if (!Overrides{ {}, {}, overrides.Mana, {} }.IsValid())
+    if (!overrides.IsValidMana())
         return "INVALID_MANA";
-    if (!Overrides{ {}, {}, {}, overrides.Armor }.IsValid())
+    if (!overrides.IsValidArmor())
         return "INVALID_ARMOR";
-    return !overrides.IsValidMeleeDamage() ? "INVALID_MELEE_DAMAGE" : "INVALID_ATTACK_SPEED";
+    if (!overrides.IsValidMeleeDamage())
+        return "INVALID_MELEE_DAMAGE";
+    if (!overrides.IsValidMeleeAttackTime())
+        return "INVALID_ATTACK_SPEED";
+    return {};
 }
 
 Evaluation Evaluate(Player const& player, std::uint32_t entry, Overrides const& overrides);
+Evaluation EvaluateEndpoints(Player const& player, std::uint32_t entry, Overrides const& overrides, std::optional<std::uint32_t> areaId = std::nullopt);
 }
 
 #endif

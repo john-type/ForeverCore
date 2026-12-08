@@ -55,9 +55,11 @@ struct SpawnSaveOptions
 // Returned views refer to the caller's payload or to fixed protocol strings.
 std::optional<Request> ParseRequest(std::string_view payload);
 Route GetRoute(std::string_view operation);
-Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable = false, bool spawnNameAvailable = false);
+Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable = false, bool spawnNameAvailable = false,
+    bool spawnStatRangesAvailable = false);
 std::string FormatReply(Request const& request, Reply const& reply);
-std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments);
+std::optional<Stats::Overrides> ParseLevelOverride(std::string_view field);
+std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments, bool allowRanges = false);
 std::optional<SpawnSaveOptions> ParseSpawnSaveOptions(std::string_view arguments);
 std::optional<std::string> ParseCreatureName(std::string_view encoded);
 std::string EscapeField(std::string_view field);

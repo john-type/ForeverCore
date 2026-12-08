@@ -10,6 +10,8 @@ local statErrors = {
     MANA_UNAVAILABLE = "This creature does not use mana.",
     NOT_FOUND = "This creature template is no longer available.",
     STATS_UNAVAILABLE = "Creature stat editing is currently unavailable on this server.",
+    STAT_RANGES_UNAVAILABLE = "Creature stat ranges are currently unavailable on this server.",
+    STAT_ENDPOINTS_CONFLICT = "Those stat endpoints do not fit the selected level range. Edit the values or reset the row.",
 }
 local statForLabel = {
     ["Spawn level"] = "Level",
@@ -117,27 +119,68 @@ local function ReadPage(text, entry, offset)
     return nextOffset, result
 end
 
-local function ReadStats(text, entry)
+local function ReadFields(text, count)
     if type(text) ~= "string" or #text > 200 then return end
     local fields = {}
     for field in (text .. "|"):gmatch("([^|]*)|") do
         fields[#fields + 1] = field
     end
-    if #fields ~= 9 or fields[1] ~= tostring(entry) then return end
+    if #fields == count then return fields end
+end
+
+local function ReadStats(text, entry, ranges)
+    local fields = ReadFields(text, 9)
+    if not fields or fields[1] ~= tostring(entry) then return end
 
     local values = {}
     for index, stat in ipairs(stats) do
         local low, high = fields[index * 2], fields[index * 2 + 1]
         if low == "-" and high == "-" then
-            values[stat] = stat == "Mana" and "None" or "—"
-        elseif low:match("^%d+$") and high:match("^%d+$") and tonumber(low) <= tonumber(high)
-            and tonumber(high) <= 4294967295 then
-            values[stat] = low == high and low or (low .. " – " .. high)
+            if ranges and stat == "Level" then return end
+            values[stat] = ranges and {} or (stat == "Mana" and "None" or "—")
+        elseif low:match("^%d+$") and high:match("^%d+$") and tonumber(low) <= 4294967295
+            and tonumber(high) <= 4294967295 and ((ranges and stat ~= "Level") or tonumber(low) <= tonumber(high)) then
+            if ranges and stat == "Level" and (tonumber(low) == 0 or tonumber(high) > 255) then return end
+            values[stat] = ranges and { low, high } or (low == high and low or (low .. " – " .. high))
         else
             return
         end
     end
     return values
+end
+
+local function SplitEndpoints(spec)
+    if not spec then return end
+    local low, high = spec:match("^([%d-]+)~([%d-]+)$")
+    if not low then return spec, spec end
+    return low ~= "-" and low or nil, high ~= "-" and high or nil
+end
+
+local function EndpointSpec(low, high)
+    if low or high then return (low or "-") .. "~" .. (high or "-") end
+end
+
+local function ReadMeleeDefaults(text, entry, ranges)
+    local fields = ReadFields(text, ranges and 9 or 5)
+    if not fields or fields[1] ~= tostring(entry) then return end
+    local firstStat = ranges and 5 or 2
+    local minText, maxText, speedText, editable = unpack(fields, firstStat, firstStat + 3)
+    if not speedText:match("^%d+$") or (editable ~= "0" and editable ~= "1") then return end
+    local speed = tonumber(speedText)
+    local minDamage, maxDamage = tonumber(minText), tonumber(maxText)
+    local unavailable = minText == "-" and maxText == "-"
+    if speed > 4294967295 or (not unavailable and (not minText:match("^%d+$") or not maxText:match("^%d+$")
+        or minDamage > maxDamage or maxDamage > 4294967295)) then return end
+    local result = { speed = speed, editable = editable == "1" }
+    if not unavailable then result.damage = { min = minDamage, max = maxDamage } end
+    if ranges then
+        local low, high, sample, varies = tonumber(fields[2]), tonumber(fields[3]), tonumber(fields[4]), fields[9]
+        if not low or not high or not sample or low < 1 or high > 255 or low > sample or sample > high
+            or low % 1 ~= 0 or high % 1 ~= 0 or sample % 1 ~= 0 or (varies ~= "0" and varies ~= "1") then return end
+        result.minLevel, result.maxLevel, result.sampleLevel = low, high, sample
+        result.varies = varies == "1" and low < high
+    end
+    return result
 end
 
 local function SameDraft(first, second)
@@ -231,6 +274,19 @@ local function AddNumberInput(parent, name, width, rightOffset, maxLetters)
     input:SetJustifyH("RIGHT")
     input:SetMaxLetters(maxLetters)
     return input
+end
+
+local function AddEndpointInputs(row, name, maxLetters)
+    local low = AddNumberInput(row, name .. "Min", 86, -187, maxLetters)
+    local high = AddNumberInput(row, name .. "Max", 86, -81, maxLetters)
+    local dash = row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    dash:SetPoint("LEFT", low, "RIGHT", 0, 0)
+    dash:SetPoint("RIGHT", high, "LEFT", 0, 0)
+    dash:SetJustifyH("CENTER")
+    dash:SetJustifyV("MIDDLE")
+    dash:SetTextColor(0.25, 0.13, 0.055)
+    dash:SetText("–")
+    return low, high, dash
 end
 
 local function CreateNameEditor(heading)
@@ -349,23 +405,29 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
 
         local reset = AddButton(row, "WoWEditorStatReset" .. stat, "Reset", 61)
         reset:SetPoint("RIGHT", -5, 0)
-        local input = AddNumberInput(row, "WoWEditorStat" .. stat, 192, -81, 24)
+        local name = "WoWEditorStat" .. stat
+        local input = AddNumberInput(row, name, 192, -81, 24)
+        local low, high, dash = AddEndpointInputs(row, name, 10)
 
         local rule = AddDivider(row)
         rule:SetShown(index < #stats)
-        rows[stat] = { frame = row, value = value, input = input, reset = reset, marker = marker, rule = rule }
+        rows[stat] = { frame = row, value = value, input = input, reset = reset, marker = marker, rule = rule,
+            endpoints = { low, high }, dash = dash, endpointDirty = {}, endpointInvalid = {} }
     end
 
     local meleeField = AddCombatRow(parent, "Melee Damage", "WoWEditorMeleeDamage", #stats + 1)
-    meleeField.min = AddNumberInput(meleeField.row, "WoWEditorMeleeDamageMin", 86, -187, 14)
-    meleeField.max = AddNumberInput(meleeField.row, "WoWEditorMeleeDamageMax", 86, -81, 14)
-    local dash = meleeField.row:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    dash:SetPoint("LEFT", meleeField.min, "RIGHT", 0, 0)
-    dash:SetPoint("RIGHT", meleeField.max, "LEFT", 0, 0)
-    dash:SetJustifyH("CENTER")
-    dash:SetJustifyV("MIDDLE")
-    dash:SetTextColor(0.25, 0.13, 0.055)
-    dash:SetText("–")
+    meleeField.min, meleeField.max = AddEndpointInputs(meleeField.row, "WoWEditorMeleeDamage", 14)
+    local meleeSample = CreateFrame("DropdownButton", "WoWEditorMeleeSampleLevel", meleeField.row, "WowStyle1DropdownTemplate")
+    meleeSample:SetPoint("RIGHT", -5, 0)
+    meleeSample:SetSize(66, 24)
+    if meleeSample.Arrow and meleeSample.Text then
+        meleeSample.Arrow:ClearAllPoints()
+        meleeSample.Arrow:SetPoint("TOPLEFT", meleeSample, "TOPRIGHT", -23, -1)
+        meleeSample.Arrow:SetPoint("BOTTOMRIGHT", meleeSample, "BOTTOMRIGHT", -3, 1)
+        meleeSample.Text:ClearAllPoints()
+        meleeSample.Text:SetPoint("LEFT", meleeSample, "LEFT", 5, 0)
+        meleeSample.Text:SetPoint("RIGHT", meleeSample.Arrow, "LEFT", -3, 0)
+    end
 
     local attackField = AddCombatRow(parent, "Attack Speed", "WoWEditorAttackSpeed", #stats + 2)
     attackField.input = AddNumberInput(attackField.row, "WoWEditorAttackSpeed", 192, -81, 12)
@@ -381,6 +443,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
     local entry, state
     local savedDraft = {}
     local statMode, canEdit, unavailable = false, false, false
+    local rangeMode, previewContext, previewKey = false, nil, nil
     local showRespawn, canEditRespawn, canReadRespawn = false, false, false
     local showCorpse, canEditCorpse = false, false
     local showCombat, canEditCombat = false, false
@@ -388,11 +451,14 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
     local respawn, corpse, combat, name
     local inspector = {}
 
-    local function TraceStatRow(event, stat, row, fromUser)
+    local function TraceStatRow(event, stat, row, fromUser, endpoint)
         if editor.TraceStats then
+            local input = endpoint and row.endpoints[endpoint] or row.input
+            local dirty = endpoint and row.endpointDirty[endpoint] or row.dirty
+            local field = endpoint and (stat .. (endpoint == 1 and "Min" or "Max")) or stat
             editor.TraceStats("inspector %s entry=%s field=%s text=%q focus=%s dirty=%s editable=%s fromUser=%s",
-                event, tostring(entry), stat, row.input:GetText() or "", tostring(row.input:HasFocus()),
-                tostring(row.dirty), tostring(canEdit), tostring(fromUser))
+                event, tostring(entry), field, input:GetText() or "", tostring(input:HasFocus()),
+                tostring(dirty), tostring(canEdit), tostring(fromUser))
         end
     end
 
@@ -455,14 +521,19 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
     end
 
     local function CombatReadKey()
-        return statMode and state and state.confirmed.Level or "-", combat.speed or "-"
+        local level = statMode and state and state.confirmed.Level or "-"
+        local values = rangeMode and state and state.values.Level
+        local sample = values and combat.sampleMin == tonumber(values[1]) and combat.sampleMax == tonumber(values[2])
+            and combat.requestedSample or "-"
+        return level, combat.speed or "-", sample
     end
 
     local function MeleeDraft()
         if not combat then return end
         if combat.damage then return combat.damage end
-        local level, speed = CombatReadKey()
-        if combat.baseline and combat.readLevel == level and combat.readSpeed == speed then
+        local level, speed, sample = CombatReadKey()
+        if combat.baseline and combat.readLevel == level and combat.readSpeed == speed
+            and (not rangeMode or (combat.readSample == sample and combat.readContext == previewKey)) then
             return combat.baseline
         end
     end
@@ -485,18 +556,80 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
 
         local customMelee = combat and combat.damage ~= nil
         local customAttack = combat and combat.speed ~= nil
+        local level = combat and CombatReadKey()
+        local sampling = showCombat and rangeMode and combat and combat.varies and combat.readLevel == level
+            and not (customMelee or dirty.min or dirty.max)
         meleeField.marker:SetShown(showCombat and not not customMelee)
         attackField.marker:SetShown(showCombat and not not customAttack)
+        meleeSample:SetShown(not not sampling)
+        meleeField.reset:SetShown(not sampling)
         meleeField.reset:SetEnabled(canEditCombat and not not (customMelee or dirty.min or dirty.max))
         attackField.reset:SetEnabled(canEditCombat and not not (customAttack or dirty.speed))
         return canEditCombat and (customMelee or customAttack or next(dirty) ~= nil)
     end
 
+    local function PickMeleeSample(level)
+        if not combat or combat.damage then return end
+        combat.requestedSample, combat.sampleMin, combat.sampleMax = level, combat.minLevel, combat.maxLevel
+        DrawCombat()
+        onInteraction()
+    end
+
+    local function SelectedMeleeLevel()
+        if not combat then return end
+        local _, _, requested = CombatReadKey()
+        return requested ~= "-" and requested or combat.sampleLevel
+    end
+
+    if meleeSample.SetSelectionText then
+        meleeSample:SetSelectionText(function()
+            local level = SelectedMeleeLevel()
+            return level and ("Lv " .. level) or "Level"
+        end)
+    end
+    meleeSample:SetupMenu(function(_, menu)
+        if not combat or not combat.minLevel or not combat.maxLevel then return end
+        if menu.SetScrollMode then menu:SetScrollMode(180) end
+        local function IsSelected(level)
+            return SelectedMeleeLevel() == level
+        end
+        for level = combat.minLevel, combat.maxLevel do
+            local label = (meleeSample.SetSelectionText and "Level " or "Lv ") .. level
+            menu:CreateRadio(label, IsSelected, PickMeleeSample, level)
+        end
+    end)
+
     local function HasUncommittedInput()
         for _, stat in ipairs(stats) do
-            if rows[stat].dirty then return true end
+            local row = rows[stat]
+            if row.dirty or next(row.endpointDirty) or next(row.endpointInvalid) then return true end
         end
         return false
+    end
+
+    local function EndpointValues(stat)
+        local values = state.values[stat]
+        local baseline = state.baseline[stat]
+        local low, high = SplitEndpoints(state.draft[stat])
+        local acceptedLow, acceptedHigh = SplitEndpoints(state.confirmed[stat])
+        return low or (acceptedLow and baseline and baseline[1]) or (values and values[1]),
+            high or (acceptedHigh and baseline and baseline[2]) or (values and values[2])
+    end
+
+    local function DrawEndpointRow(stat, row, visible)
+        row.dash:SetShown(visible)
+        local values = {}
+        if visible then values[1], values[2] = EndpointValues(stat) end
+        local editable = visible and canEdit and state.loaded and (values[1] ~= nil or values[2] ~= nil)
+        local fallback = stat == "Mana" and state and state.loaded and "None" or "—"
+        for index, input in ipairs(row.endpoints) do
+            input:SetShown(visible)
+            input:SetEnabled(not not editable)
+            if visible and not row.endpointDirty[index] and not input:HasFocus() then
+                local text = row.endpointInvalid[index] or values[index] or fallback
+                if input:GetText() ~= text then input:SetText(text) end
+            end
+        end
     end
 
     local function Draw()
@@ -505,19 +638,20 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         for _, stat in ipairs(stats) do
             local row = rows[stat]
             local draft = state and state.draft[stat]
-            local value = state and state.values[stat]
-            if state and state.confirmed[stat] and not draft then
+            local value = not rangeMode and state and state.values[stat]
+            if not rangeMode and state and state.confirmed[stat] and not draft then
                 value = state.baseline[stat]
             end
             row.value:SetText(value or "—")
             row.value:SetShown(not showEditing)
-            row.input:SetShown(showEditing)
-            row.input:SetEnabled(canEdit and (stat ~= "Mana" or value ~= "None"))
+            row.input:SetShown(showEditing and not rangeMode)
+            row.input:SetEnabled(not rangeMode and canEdit and (stat ~= "Mana" or value ~= "None"))
             row.reset:SetShown(showEditing)
-            row.reset:SetEnabled(canEdit and (draft ~= nil or row.dirty == true))
+            local dirty = row.dirty or next(row.endpointDirty) or next(row.endpointInvalid)
+            row.reset:SetEnabled(canEdit and not not (draft ~= nil or dirty))
             row.marker:SetShown(showEditing and draft ~= nil)
-            local text = draft and tostring(draft) or value or "—"
-            if not row.dirty then
+            if not rangeMode and not row.dirty then
+                local text = draft and tostring(draft) or value or "—"
                 local previous = row.input:GetText()
                 if previous ~= text then
                     if editor.TraceStats then
@@ -527,7 +661,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
                     row.input:SetText(text)
                 end
             end
-            changed = changed or row.dirty
+            DrawEndpointRow(stat, row, showEditing and rangeMode)
+            changed = changed or dirty
         end
         local draft = respawn and respawn.draft or unknownDuration
         local respawnChanged = respawn and (respawn.dirty or not SameDuration(draft, respawn.baseline or unknownDuration))
@@ -566,6 +701,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
             local row = rows[stat]
             row.dirty = false
             row.input:ClearFocus()
+            row.endpointDirty, row.endpointInvalid = {}, {}
+            for _, input in ipairs(row.endpoints) do input:ClearFocus() end
         end
     end
 
@@ -614,7 +751,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         local draft = {}
         for name, current in pairs(state.draft) do draft[name] = current end
         draft[stat] = value
-        state.draft, state.failed = draft, nil
+        state.draft, state.failed, state.retryable = draft, nil, nil
         if editor.TraceStats then
             editor.TraceStats("inspector draft entry=%s field=%s value=%s waiting=%s",
                 tostring(entry), stat, tostring(value), tostring(state.waiting))
@@ -653,6 +790,46 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
             notice(("Enter a whole number from %d to %d for %s."):format(statMinimum[stat], maximum, stat:lower()))
             onInteraction()
         end
+    end
+
+    local function ValidLevelRange(spec)
+        if spec == nil then return true end
+        local low, high = SplitEndpoints(spec)
+        return low and high and tonumber(low) <= tonumber(high)
+    end
+
+    local function CommitEndpoint(stat, index)
+        local row = rows[stat]
+        TraceStatRow("commit", stat, row, nil, index)
+        if not row.endpointDirty[index] or not rangeMode or not canEdit then return end
+        row.endpointDirty[index] = nil
+        local text = row.endpoints[index]:GetText():match("^%s*(.-)%s*$")
+        local number = text:match("^%d+$") and tonumber(text)
+        local maximum = stat == "Level" and 255 or 16777216
+        if text ~= "" and (not number or number < statMinimum[stat] or number > maximum) then
+            row.endpointInvalid[index] = text
+            notice(("Enter a whole number from %d to %d for %s."):format(statMinimum[stat], maximum, stat:lower()))
+            Draw()
+            onInteraction()
+            return
+        end
+        row.endpointInvalid[index] = nil
+
+        local low, high = SplitEndpoints(state.draft[stat])
+        if stat == "Level" then
+            if not number then
+                ChangeStat(stat, nil)
+                return
+            end
+            low, high = EndpointValues(stat)
+        end
+        local value = number and tostring(number)
+        if index == 1 then low = value else high = value end
+        local spec = EndpointSpec(low, high)
+        if stat == "Level" and not ValidLevelRange(spec) then
+            notice("The minimum level must be no higher than the maximum level.")
+        end
+        ChangeStat(stat, spec)
     end
 
     local function SetRespawn(draft)
@@ -888,6 +1065,39 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
 
     for _, stat in ipairs(stats) do
         local row = rows[stat]
+        for index, input in ipairs(row.endpoints) do
+            input:HookScript("OnTextChanged", function(_, fromUser)
+                TraceStatRow("text changed", stat, row, fromUser, index)
+                if rangeMode and canEdit and fromUser and not row.endpointDirty[index] then
+                    row.endpointDirty[index] = true
+                    Draw()
+                    onInteraction()
+                end
+            end)
+            input:HookScript("OnEditFocusGained", function(box)
+                TraceStatRow("focus gained", stat, row, nil, index)
+                box:HighlightText()
+            end)
+            input:HookScript("OnEditFocusLost", function()
+                CommitEndpoint(stat, index)
+                DrawEndpointRow(stat, row, rangeMode and state ~= nil)
+            end)
+            input:SetScript("OnEnterPressed", function(box)
+                if rangeMode and canEdit and state.retryable then
+                    state.failed, state.retryable = nil, nil
+                    onInteraction()
+                end
+                CommitEndpoint(stat, index)
+                box:ClearFocus()
+            end)
+            input:SetScript("OnEscapePressed", function(box)
+                row.endpointDirty[index] = nil
+                row.endpointInvalid[index] = nil
+                box:ClearFocus()
+                Draw()
+                onInteraction()
+            end)
+        end
         row.input:HookScript("OnTextChanged", function(_, fromUser)
             TraceStatRow("text changed", stat, row, fromUser)
             if canEdit and fromUser and not row.dirty then
@@ -920,9 +1130,14 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         end)
         row.reset:SetScript("OnClick", function()
             if not canEdit then return end
-            TraceStatRow("reset", stat, row)
-            row.dirty = false
-            row.input:ClearFocus()
+            if rangeMode then
+                row.endpointDirty, row.endpointInvalid = {}, {}
+                for _, input in ipairs(row.endpoints) do input:ClearFocus() end
+            else
+                TraceStatRow("reset", stat, row)
+                row.dirty = false
+                row.input:ClearFocus()
+            end
             ChangeStat(stat, nil)
         end)
     end
@@ -931,7 +1146,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         if not canEdit and not canEditRespawn and not CorpseEditable() and not canEditCombat and not canEditName then return end
         if canEdit and (next(state.draft) or HasUncommittedInput()) then
             DiscardInput()
-            state.draft, state.failed = {}, nil
+            state.draft, state.failed, state.retryable = {}, nil, nil
         end
         if canEditRespawn then
             respawn.touched = false
@@ -956,8 +1171,16 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
 
     function inspector:FinishEditing()
         for _, stat in ipairs(stats) do
-            Commit(stat)
-            rows[stat].input:ClearFocus()
+            local row = rows[stat]
+            if rangeMode then
+                for index, input in ipairs(row.endpoints) do
+                    CommitEndpoint(stat, index)
+                    input:ClearFocus()
+                end
+            else
+                Commit(stat)
+                row.input:ClearFocus()
+            end
         end
         CommitRespawn()
         respawnInput:ClearFocus()
@@ -981,7 +1204,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
     end
 
     function inspector:RememberSavedStats()
-        savedDraft = statMode and state and state.confirmed or {}
+        savedDraft = statMode and state and (rangeMode and state.draft or state.confirmed) or {}
         if corpse and showCorpse then corpse.saved = corpse.override end
         if combat and showCombat then
             combat.savedDamage, combat.savedSpeed = combat.damage, combat.speed
@@ -1059,10 +1282,16 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         if showCombat and combat and (next(combat.dirty) or (combat.damage and not ValidMeleePair(combat.damage))
             or ((combat.damage or combat.speed) and not combat.editable)) then return false end
         if not statMode or not state then return true end
+        if rangeMode then
+            if HasUncommittedInput() then return false end
+            if not next(state.draft) then return true end
+            if not state.loaded or state.failed or state.rangeStale or state.rangeContext ~= previewKey then return false end
+        end
         return not state.waiting and not state.blocked and not HasUncommittedInput() and SameDraft(state.draft, state.confirmed)
     end
 
     function inspector:SaveArguments()
+        if rangeMode and state and not next(state.draft) then return end
         if statMode and state and next(state.confirmed) then
             return StatArguments(state.confirmed)
         end
@@ -1089,9 +1318,14 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
 
     function inspector:ContextChanged()
         if not entry then return end
+        local previous = state
         state = NewState(state.draft)
+        if rangeMode then
+            state.values, state.baseline, state.confirmed, state.loaded = previous.values, previous.baseline, previous.confirmed, previous.loaded
+            state.rangeStale = true
+        end
         if combat then
-            combat.baseline, combat.readLevel, combat.readSpeed, combat.waiting = nil, nil, nil, nil
+            combat.baseline, combat.readLevel, combat.readSpeed, combat.waiting, combat.readContext = nil, nil, nil, nil, nil
         end
         Draw()
     end
@@ -1114,6 +1348,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
             name = entry and {}
             respawnUnitButton:GenerateMenu()
             corpseField.unit:GenerateMenu()
+            meleeSample:GenerateMenu()
             state = entry and NewState()
             canEdit, canEditRespawn, canEditCorpse, canEditCombat, canEditName = false, false, false, false, false
             Draw()
@@ -1175,31 +1410,50 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         return false
     end
 
+    local function AddPreviewContext(args)
+        if previewContext then
+            args[#args + 1] = previewContext.token
+            args[#args + 1] = previewContext.revision
+        end
+    end
+
     local function UpdateCombat(ready)
         if not ready or not showCombat or not combat or combat.waiting then return false end
         if statMode and state.draft.Level ~= state.confirmed.Level then return false end
-        local level, speed = CombatReadKey()
-        if combat.readLevel == level and combat.readSpeed == speed then return false end
+        if rangeMode and (not state.loaded or state.rangeStale or state.rangeContext ~= previewKey) then return false end
+        local level, speed, sample = CombatReadKey()
+        local ranges, context = rangeMode, previewKey
+        if combat.readLevel == level and combat.readSpeed == speed
+            and (not ranges or (combat.readSample == sample and combat.readContext == context)) then return false end
 
         local current, template, ticket = combat, entry, {}
+        local args = { template, level, speed }
+        if ranges then
+            args[#args + 1] = sample
+            AddPreviewContext(args)
+        end
         current.waiting = ticket
-        if request("NPC_COMBAT_DEFAULTS", { template, level, speed }, function(result, payload)
+        if request(ranges and "NPC_COMBAT_RANGE" or "NPC_COMBAT_DEFAULTS", args, function(result, payload)
             if current ~= combat or current.waiting ~= ticket then return end
             current.waiting = nil
             if result == "LOCAL" and payload == "CANCELED" then return end
-            local currentLevel, currentSpeed = CombatReadKey()
-            if currentLevel ~= level or currentSpeed ~= speed then return end
+            local currentLevel, currentSpeed, currentSample = CombatReadKey()
+            if currentLevel ~= level or currentSpeed ~= speed or ranges ~= rangeMode
+                or (ranges and (currentSample ~= sample or context ~= previewKey)) then return end
 
             current.readLevel, current.readSpeed = level, speed
-            current.baseline, current.naturalSpeed = nil, nil
-            if result == "OK" and type(payload) == "string" and #payload <= 200 then
-                local subject, minText, maxText, attackText, editable = payload:match("^(%d+)|([%d-]+)|([%d-]+)|(%d+)|([01])$")
-                local minDamage, maxDamage, naturalSpeed = tonumber(minText), tonumber(maxText), tonumber(attackText)
-                local validDamage = minDamage and maxDamage and minDamage >= 0 and minDamage <= maxDamage and maxDamage <= 4294967295
-                if subject == tostring(template) and naturalSpeed and naturalSpeed <= 4294967295
-                    and (validDamage or (minText == "-" and maxText == "-")) then
-                    current.editable, current.naturalSpeed = editable == "1", naturalSpeed
-                    if validDamage then current.baseline = { min = minDamage, max = maxDamage } end
+            current.readSample, current.readContext = sample, context
+            current.baseline, current.naturalSpeed, current.varies = nil, nil, nil
+            local defaults = result == "OK" and ReadMeleeDefaults(payload, template, ranges)
+            if defaults then
+                current.editable, current.naturalSpeed, current.baseline = defaults.editable, defaults.speed, defaults.damage
+                if ranges then
+                    current.minLevel, current.maxLevel, current.sampleLevel = defaults.minLevel, defaults.maxLevel, defaults.sampleLevel
+                    current.varies = defaults.varies
+                    if current.sampleMin ~= current.minLevel or current.sampleMax ~= current.maxLevel then
+                        current.requestedSample, current.sampleMin, current.sampleMax = nil, nil, nil
+                    end
+                    meleeSample:GenerateMenu()
                 end
             elseif payload == "COMBAT_UNAVAILABLE" then
                 current.editable = false
@@ -1209,6 +1463,43 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
             return true
         end
         current.waiting = nil
+        return false
+    end
+
+    local function UpdateStatRanges(ready)
+        if not ready or not state or state.waiting or state.failed or HasUncommittedInput()
+            or not ValidLevelRange(state.draft.Level) then return false end
+        if state.loaded and not state.rangeStale and state.rangeContext == previewKey
+            and SameDraft(state.draft, state.confirmed) then return false end
+
+        local current, template, draft, context = state, entry, state.draft, previewKey
+        local args = { entry, unpack(StatArguments(draft)) }
+        AddPreviewContext(args)
+        current.waiting = true
+        if request("NPC_STATS_RANGE", args, function(result, payload)
+            if current ~= state then return end
+            current.waiting = false
+            if (result == "LOCAL" and payload == "CANCELED") or context ~= previewKey then return end
+
+            local values = result == "OK" and ReadStats(payload, template, true)
+            if values then
+                current.values, current.confirmed, current.loaded, current.rangeContext = values, draft, true, context
+                current.rangeStale = nil
+                if not next(draft) then current.baseline = values end
+            elseif SameDraft(draft, current.draft) then
+                current.failed = true
+                current.retryable = (result == "LOCAL" and payload == "TIMEOUT") or payload == "RATE_LIMITED" or payload == "PENDING"
+                if current.retryable and current.loaded then
+                    notice("Could not confirm stat ranges. Press Enter in a stat field to retry.")
+                else
+                    notice(statErrors[payload] or "Could not read creature stat ranges.")
+                end
+            end
+            Draw()
+        end) then
+            return true
+        end
+        current.waiting = false
         return false
     end
 
@@ -1262,21 +1553,31 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         end
     end
 
-    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported, respawnReadsSupported, corpseSupported, combatSupported, nameSupported)
+    function inspector:Update(supported, statsSupported, active, ready, editable, respawnSupported, respawnReadsSupported,
+        corpseSupported, combatSupported, nameSupported, rangeSupported, newContext)
         if not statsSupported then unavailable = false end
-        local newMode = not not (statsSupported and not unavailable)
-        if statMode ~= newMode and state then
+        local newRangeMode = not not rangeSupported
+        local newMode = newRangeMode or not not (statsSupported and not unavailable)
+        local modeChanged = statMode ~= newMode or rangeMode ~= newRangeMode
+        if modeChanged and state then
             DiscardInput()
             savedDraft = {}
             state = NewState()
+            if combat then combat.readLevel, combat.waiting = nil, nil end
         end
+        local newKey = newRangeMode and newContext and (tostring(newContext.token) .. "|" .. tostring(newContext.revision)) or nil
+        local contextChanged = previewKey ~= newKey
+        if contextChanged and state then
+            state.failed, state.retryable = nil, nil
+        end
+        rangeMode, previewContext, previewKey = newRangeMode, newRangeMode and newContext or nil, newKey
         local newEditable = not not (newMode and state and editable)
         local newShowRespawn = not not respawnSupported
         local newEditRespawn = not not (newShowRespawn and state and editable)
         local newReadRespawn = not not (newShowRespawn and respawnReadsSupported)
         local newShowCorpse = not not corpseSupported
         local newEditCorpse = not not (newShowCorpse and state and editable)
-        local newShowCombat = not not combatSupported
+        local newShowCombat = newRangeMode or not not combatSupported
         local newEditCombat = not not (newShowCombat and state and editable)
         local newShowName = not not nameSupported
         local newEditName = not not (newShowName and name and name.template and editable)
@@ -1301,7 +1602,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
             LayoutDurationRow(respawnField, statCount + 1, count)
             LayoutDurationRow(corpseField, count, count)
         end
-        if statMode ~= newMode or canEdit ~= newEditable or visibilityChanged or canEditRespawn ~= newEditRespawn
+        if modeChanged or contextChanged or canEdit ~= newEditable or visibilityChanged or canEditRespawn ~= newEditRespawn
             or canEditCorpse ~= newEditCorpse or canEditCombat ~= newEditCombat or readChanged
             or showName ~= newShowName or canEditName ~= newEditName then
             if canEditName and not newEditName then ClearNameInput() end
@@ -1313,7 +1614,8 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
             showName, canEditName = newShowName, newEditName
             Draw()
         end
-        if UpdateRespawn(ready) or UpdateCorpse(ready) or UpdateCombat(ready) then return end
+        if UpdateRespawn(ready) or UpdateCorpse(ready) or (rangeMode and UpdateStatRanges(ready)) or UpdateCombat(ready) then return end
+        if rangeMode then return end
         if statMode then
             UpdateStats(active, ready)
             return

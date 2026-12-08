@@ -40,7 +40,7 @@ echo "Passed: 60,000 deterministic parser inputs"
 
 "$cxx" "${flags[@]}" "$tests_dir/MeleeOverridesSmoke.cpp" -o "$test_build/melee-overrides-smoke"
 "$test_build/melee-overrides-smoke"
-echo "Passed: melee override bounds and shared Classic and DB2 hit math"
+echo "Passed: stat range and melee override bounds, level interpolation, and shared Classic and DB2 hit math"
 
 # Compile the actual catalog against stand-ins for model, locale, DB2 and startup logs.
 mkdir "$test_build/catalog"

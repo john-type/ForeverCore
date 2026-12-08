@@ -1687,6 +1687,66 @@ void Creature::AppendSpawnInsert(WorldDatabaseTransaction const& transaction, Cr
     transaction->Append(stmt);
 }
 
+namespace
+{
+Creature::NaturalSpawnStats CalculateNaturalSpawnStats(CreatureTemplate const& creature, CreatureDifficulty const& difficulty, uint8 level,
+    int32 contentTuningId, Map const* map, float healthRate, CreatureBaseStats const& baseStats,
+    ClassicCreatureStats const* classic, ClassicCreatureClassLevelStats const* classicBase)
+{
+    if (classicBase)
+    {
+        bool const foreverHealth = sWorld->getBoolConfig(CONFIG_CLASSIC_FOREVER_CREATURE_HEALTH) && classicBase->HealthForever;
+        uint32 const baseHealth = foreverHealth ? classicBase->HealthForever : classicBase->Health;
+        float highLevelMod = 1.0f;
+        uint32 const raiseFrom = sWorld->getIntConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAISE_FROM_LEVEL);
+        uint32 const raiseAt60 = sWorld->getIntConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAISE_AT_60_PCT);
+        if (raiseAt60 && level > raiseFrom && raiseFrom < 60 && (!map || !map->IsRaid() || sWorld->getBoolConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAIDS)))
+            highLevelMod += float(raiseAt60) / 100.0f * float(std::min<uint32>(level, 60) - raiseFrom) / float(60 - raiseFrom);
+
+        return { std::max(1.0f, std::round(healthRate * baseHealth * classic->HealthMultiplier * highLevelMod)),
+            std::round(classicBase->Mana * classic->ManaMultiplier), classicBase->Armor * classic->ArmorMultiplier, 1.0f, highLevelMod, foreverHealth };
+    }
+
+    int32 const expansion = difficulty.GetHealthScalingExpansion();
+    Classes const unitClass = Classes(creature.unit_class);
+    double const baseHealth = sDB2Manager.EvaluateExpectedStat(ExpectedStatType::CreatureHealth, level, expansion, contentTuningId, unitClass, 0);
+    float const armor = sDB2Manager.EvaluateExpectedStat(ExpectedStatType::CreatureArmor, level, expansion, contentTuningId, unitClass, 0);
+    return { std::trunc(float(std::ceil(baseHealth * difficulty.HealthModifier)) * healthRate), double(baseStats.BaseMana),
+        armor * difficulty.ArmorModifier, difficulty.ManaModifier, 1.0f, false };
+}
+
+std::optional<uint32> CheckedSpawnStat(double value, uint32 maximum)
+{
+    if (!std::isfinite(value) || value < 0.0 || value > maximum)
+        return std::nullopt;
+    return uint32(value);
+}
+
+struct NaturalStatEndpoints
+{
+    std::optional<uint32> Health;
+    std::optional<uint32> Mana;
+    std::optional<uint32> Armor;
+};
+
+NaturalStatEndpoints GetNaturalStatEndpoints(Creature::NaturalSpawnStats const& stats)
+{
+    constexpr uint32 MaxSignedStat = std::numeric_limits<int32>::max();
+    return { CheckedSpawnStat(stats.Health == 0.0 ? 1.0 : stats.Health, std::numeric_limits<uint32>::max()),
+        CheckedSpawnStat(std::round(float(stats.Mana) * stats.ManaModifier), MaxSignedStat), CheckedSpawnStat(std::trunc(stats.Armor), MaxSignedStat) };
+}
+}
+
+Creature::NaturalSpawnStats Creature::GetNaturalSpawnStats(CreatureTemplate const& creature, CreatureDifficulty const& difficulty,
+    uint8 level, int32 contentTuningId, Map const* map, bool isPet)
+{
+    CreatureClassifications const classification = isPet ? CreatureClassifications::Normal : creature.Classification;
+    CreatureBaseStats const* baseStats = sObjectMgr->GetCreatureBaseStats(level, creature.unit_class);
+    ClassicCreatureStats const* classic = isPet ? nullptr : sObjectMgr->GetCreatureClassicStats(creature.Entry);
+    ClassicCreatureClassLevelStats const* classicBase = classic ? sObjectMgr->GetCreatureClassicClassLevelStats(level, creature.unit_class) : nullptr;
+    return CalculateNaturalSpawnStats(creature, difficulty, level, contentTuningId, map, GetHealthMod(classification), *baseStats, classic, classicBase);
+}
+
 void Creature::SelectLevel()
 {
     // Level
@@ -1694,6 +1754,17 @@ void Creature::SelectLevel()
     int32 levelWithDelta = m_unitData->ScalingLevelMax + m_unitData->ScalingLevelDelta;
     uint8 level = RoundToInterval<int32>(levelWithDelta, 1, STRONG_MAX_LEVEL);
     SetLevel(level);
+
+    _statEndpointLevelRange.reset();
+    if (m_creatureData)
+    {
+        CreatureSpawnStatOverrides const& overrides = m_creatureData->StatOverrides;
+        if (overrides.HealthEndpoints.HasAny() || overrides.ManaEndpoints.HasAny() || overrides.ArmorEndpoints.HasAny())
+        {
+            auto const range = ResolveSpawnLevelRange(FindMap(), GetAreaId(), *GetCreatureTemplate(), *GetCreatureDifficulty(), overrides, GetSpawnId());
+            _statEndpointLevelRange.emplace(range ? range->Minimum : level, range ? range->Maximum : level);
+        }
+    }
 
     UpdateLevelDependantStats();
 }
@@ -1704,112 +1775,100 @@ void Creature::UpdateLevelDependantStats()
     CreatureClassifications classification = IsPet() ? CreatureClassifications::Normal : cInfo->Classification;
     uint8 level = GetLevel();
     CreatureBaseStats const* stats = sObjectMgr->GetCreatureBaseStats(level, cInfo->unit_class);
-    CreatureSpawnStatOverrides const overrides = m_creatureData ? m_creatureData->StatOverrides : CreatureSpawnStatOverrides{};
+    CreatureSpawnStatOverrides const* overrides = m_creatureData ? &m_creatureData->StatOverrides : nullptr;
+    ClassicCreatureStats const* classicStats = IsPet() ? nullptr : sObjectMgr->GetCreatureClassicStats(GetEntry());
+    ClassicCreatureClassLevelStats const* classicBase = classicStats ? sObjectMgr->GetCreatureClassicClassLevelStats(level, cInfo->unit_class) : nullptr;
+    CreatureDifficulty const& difficulty = *GetCreatureDifficulty();
+    int32 const contentTuningId = m_unitData->ContentTuningID;
+    Map const* map = FindMap();
+    NaturalSpawnStats const natural = CalculateNaturalSpawnStats(*cInfo, difficulty, level, contentTuningId, map,
+        GetHealthMod(classification), *stats, classicStats, classicBase);
 
-    auto initializeHealth = [this, &overrides](uint32 health)
+    auto const [minimum, maximum] = _statEndpointLevelRange.value_or(std::pair{ level, level });
+    NaturalStatEndpoints naturalMinimum, naturalMaximum;
+    if (overrides && minimum < maximum)
     {
-        health = overrides.Health.value_or(health);
-        SetCreateHealth(health);
-        SetMaxHealth(health);
-        SetHealth(health);
-        ResetPlayerDamageReq();
-        SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(health));
+        auto evaluateEndpoint = [&](uint8 endpoint)
+        {
+            return GetNaturalStatEndpoints(endpoint == level ? natural : GetNaturalSpawnStats(*cInfo, difficulty, endpoint, contentTuningId, map, IsPet()));
+        };
+        auto const& health = overrides->HealthEndpoints;
+        auto const& mana = overrides->ManaEndpoints;
+        auto const& armor = overrides->ArmorEndpoints;
+        if ((health.AtMaxLevel && !health.AtMinLevel) || (mana.AtMaxLevel && !mana.AtMinLevel) || (armor.AtMaxLevel && !armor.AtMinLevel))
+            naturalMinimum = evaluateEndpoint(minimum);
+        if ((health.AtMinLevel && !health.AtMaxLevel) || (mana.AtMinLevel && !mana.AtMaxLevel) || (armor.AtMinLevel && !armor.AtMaxLevel))
+            naturalMaximum = evaluateEndpoint(maximum);
+    }
+
+    auto resolveOverride = [minimum, maximum, level](std::optional<uint32> fixed, CreatureSpawnStatOverrides::Endpoints const& endpoints,
+        std::optional<uint32> inheritedMinimum, std::optional<uint32> inheritedMaximum) -> std::optional<uint32>
+    {
+        if (fixed || !endpoints.HasAny())
+            return fixed;
+
+        auto const low = endpoints.AtMinLevel ? endpoints.AtMinLevel : inheritedMinimum;
+        auto const high = endpoints.AtMaxLevel ? endpoints.AtMaxLevel : inheritedMaximum;
+        if (minimum < maximum && low && high)
+            return CreatureSpawnStatOverrides::Interpolate(*low, *high, minimum, maximum, level);
+
+        // A native level interval or stat curve can change after the spawn was saved.
+        return endpoints.AtMinLevel ? endpoints.AtMinLevel : endpoints.AtMaxLevel;
     };
 
-    auto initializePower = [this, &overrides](uint32 mana, float multiplier)
-    {
-        Powers powerType = CalculateDisplayPowerType();
-        SetCreateMana(overrides.Mana.value_or(mana));
-        if (overrides.Mana)
-            SetStatPctModifier(UNIT_MOD_MANA, BASE_PCT, 1.0f);
-        SetStatPctModifier(UnitMods(UNIT_MOD_POWER_START + AsUnderlyingType(powerType)), BASE_PCT,
-            powerType == POWER_MANA && overrides.Mana ? 1.0f : multiplier);
-        SetPowerType(powerType, true, true);
-    };
+    auto const healthOverride = overrides ? resolveOverride(overrides->Health, overrides->HealthEndpoints, naturalMinimum.Health, naturalMaximum.Health) : std::nullopt;
+    auto const manaOverride = overrides ? resolveOverride(overrides->Mana, overrides->ManaEndpoints, naturalMinimum.Mana, naturalMaximum.Mana) : std::nullopt;
+    auto const armorOverride = overrides ? resolveOverride(overrides->Armor, overrides->ArmorEndpoints, naturalMinimum.Armor, naturalMaximum.Armor) : std::nullopt;
 
-    auto initializeArmor = [this, &overrides](float armor)
-    {
-        SetStatFlatModifier(UNIT_MOD_ARMOR, BASE_VALUE, overrides.Armor ? float(*overrides.Armor) : armor);
-    };
+    uint32 const health = healthOverride ? *healthOverride : uint32(natural.Health);
+    SetCreateHealth(health);
+    SetMaxHealth(health);
+    SetHealth(health);
+    ResetPlayerDamageReq();
+    SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(health));
+
+    Powers const powerType = CalculateDisplayPowerType();
+    SetCreateMana(manaOverride ? *manaOverride : uint32(natural.Mana));
+    if (manaOverride)
+        SetStatPctModifier(UNIT_MOD_MANA, BASE_PCT, 1.0f);
+    SetStatPctModifier(UnitMods(UNIT_MOD_POWER_START + AsUnderlyingType(powerType)), BASE_PCT,
+        powerType == POWER_MANA && manaOverride ? 1.0f : natural.ManaModifier);
+    SetPowerType(powerType, true, true);
 
     // Classic 1.60: vanilla creatures (in VMaNGOS) use the vanilla formulas (VMaNGOS Creature::InitStatsForLevel): base stats of
     // their class and level times their own multipliers. Forever-only creatures keep the client ExpectedStat path below.
-    if (!IsPet())
+    if (classicBase)
     {
-        ClassicCreatureStats const* classicStats = sObjectMgr->GetCreatureClassicStats(GetEntry());
-        ClassicCreatureClassLevelStats const* classicBase = classicStats ? sObjectMgr->GetCreatureClassicClassLevelStats(level, cInfo->unit_class) : nullptr;
-        if (classicBase)
-        {
-            // Classic.ForeverCreatureHealth: the curve fit to sniffed official Forever creatures instead of the VMaNGOS one
-            uint32 const baseHealth = sWorld->getBoolConfig(CONFIG_CLASSIC_FOREVER_CREATURE_HEALTH) && classicBase->HealthForever
-                ? classicBase->HealthForever : classicBase->Health;
-            // Classic.CreatureHealth.*: Forever gave higher level creatures more health (Blizzard notes of 2 November 2026, no numbers):
-            // nothing at RaiseFromLevel and below, then a straight rise to RaiseAt60Pct more at level 60. Raids only with .Raids = 1.
-            float highLevelMod = 1.0f;
-            uint32 const raiseFrom = sWorld->getIntConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAISE_FROM_LEVEL);
-            uint32 const raiseAt60 = sWorld->getIntConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAISE_AT_60_PCT);
-            if (raiseAt60 && level > raiseFrom && raiseFrom < 60)
-            {
-                Map const* map = FindMap();
-                if (!map || !map->IsRaid() || sWorld->getBoolConfig(CONFIG_CLASSIC_CREATURE_HEALTH_RAIDS))
-                    highLevelMod += float(raiseAt60) / 100.0f * float(std::min<uint32>(level, 60) - raiseFrom) / float(60 - raiseFrom);
-            }
-            uint32 health = std::max(1u, uint32(std::round(GetHealthMod(classification) * baseHealth * classicStats->HealthMultiplier * highLevelMod)));
-            initializeHealth(health);
-            initializePower(uint32(std::round(classicBase->Mana * classicStats->ManaMultiplier)), 1.0f);
+        // damage per hit, not scaled by attack time (Creature::CalculateMinMaxDamage); off hand half
+        float const damageMod = GetDamageMod(classification);
+        float const meleeAverage = classicBase->MeleeDamage * classicStats->DamageMultiplier * damageMod;
+        float const rangedAverage = classicBase->RangedDamage * classicStats->DamageMultiplier * damageMod;
+        auto const [meleeMin, meleeMax] = CreatureMeleeMath::ClassicWeaponRange(meleeAverage, classicStats->DamageVariance);
+        auto const [rangedMin, rangedMax] = CreatureMeleeMath::ClassicWeaponRange(rangedAverage, classicStats->DamageVariance);
 
-            // damage per hit, not scaled by attack time (Creature::CalculateMinMaxDamage); off hand half
-            float const damageMod = GetDamageMod(classification);
-            float const meleeAverage = classicBase->MeleeDamage * classicStats->DamageMultiplier * damageMod;
-            float const rangedAverage = classicBase->RangedDamage * classicStats->DamageMultiplier * damageMod;
-            auto const [meleeMin, meleeMax] = CreatureMeleeMath::ClassicWeaponRange(meleeAverage, classicStats->DamageVariance);
-            auto const [rangedMin, rangedMax] = CreatureMeleeMath::ClassicWeaponRange(rangedAverage, classicStats->DamageVariance);
-
-            SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, meleeMin);
-            SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, meleeMax);
-            SetBaseWeaponDamage(OFF_ATTACK, MINDAMAGE, meleeMin / 2.0f);
-            SetBaseWeaponDamage(OFF_ATTACK, MAXDAMAGE, meleeMax / 2.0f);
-            SetBaseWeaponDamage(RANGED_ATTACK, MINDAMAGE, rangedMin);
-            SetBaseWeaponDamage(RANGED_ATTACK, MAXDAMAGE, rangedMax);
-
-            m_baseAttackPower       = stats->AttackPower;
-            m_baseRangedAttackPower = stats->RangedAttackPower;
-
-            initializeArmor(classicBase->Armor * classicStats->ArmorMultiplier);
-            return;
-        }
+        SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, meleeMin);
+        SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, meleeMax);
+        SetBaseWeaponDamage(OFF_ATTACK, MINDAMAGE, meleeMin / 2.0f);
+        SetBaseWeaponDamage(OFF_ATTACK, MAXDAMAGE, meleeMax / 2.0f);
+        SetBaseWeaponDamage(RANGED_ATTACK, MINDAMAGE, rangedMin);
+        SetBaseWeaponDamage(RANGED_ATTACK, MAXDAMAGE, rangedMax);
     }
-
-    // health
-    float healthmod = GetHealthMod(classification);
-
-    uint32 basehp = GetMaxHealthByLevel(level);
-    uint32 health = uint32(basehp * healthmod);
-
-    initializeHealth(health);
-
-    // mana
-    initializePower(stats->BaseMana, GetCreatureDifficulty()->ManaModifier);
-
-    // damage
-    // Classic 1.60 (vanilla): the client's ExpectedStat CreatureAutoAttackDps is the whole average damage per second (x 2 s =
-    // VMaNGOS melee_damage at every level); hits vary by 14% around it (VMaNGOS damage_variance). Retail: dps to 1.5 x dps,
-    // plus attack power on top.
-    auto const [weaponBaseMinDamage, weaponBaseMaxDamage] = CreatureMeleeMath::ExpectedWeaponRange(GetBaseDamageForLevel(level));
-
-    SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, weaponBaseMinDamage);
-    SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, weaponBaseMaxDamage);
-
-    SetBaseWeaponDamage(OFF_ATTACK, MINDAMAGE, weaponBaseMinDamage);
-    SetBaseWeaponDamage(OFF_ATTACK, MAXDAMAGE, weaponBaseMaxDamage);
-
-    SetBaseWeaponDamage(RANGED_ATTACK, MINDAMAGE, weaponBaseMinDamage);
-    SetBaseWeaponDamage(RANGED_ATTACK, MAXDAMAGE, weaponBaseMaxDamage);
+    else
+    {
+        // ExpectedStat CreatureAutoAttackDps is the average; its weapon hit range varies by 14% around it.
+        auto const [weaponBaseMinDamage, weaponBaseMaxDamage] = CreatureMeleeMath::ExpectedWeaponRange(GetBaseDamageForLevel(level));
+        SetBaseWeaponDamage(BASE_ATTACK, MINDAMAGE, weaponBaseMinDamage);
+        SetBaseWeaponDamage(BASE_ATTACK, MAXDAMAGE, weaponBaseMaxDamage);
+        SetBaseWeaponDamage(OFF_ATTACK, MINDAMAGE, weaponBaseMinDamage);
+        SetBaseWeaponDamage(OFF_ATTACK, MAXDAMAGE, weaponBaseMaxDamage);
+        SetBaseWeaponDamage(RANGED_ATTACK, MINDAMAGE, weaponBaseMinDamage);
+        SetBaseWeaponDamage(RANGED_ATTACK, MAXDAMAGE, weaponBaseMaxDamage);
+    }
 
     m_baseAttackPower       = stats->AttackPower;
     m_baseRangedAttackPower = stats->RangedAttackPower;
 
-    initializeArmor(GetBaseArmorForLevel(level));
+    SetStatFlatModifier(UNIT_MOD_ARMOR, BASE_VALUE, armorOverride ? float(*armorOverride) : natural.Armor);
 }
 
 void Creature::SelectWildBattlePetLevel()
@@ -2514,6 +2573,7 @@ void Creature::Respawn(bool force)
             m_respawnTime = 0;
             ResetPickPocketRefillTimer();
             m_loot = nullptr;
+            _spawnLevelRoll.reset();
 
             if (m_originalEntry != GetEntry())
                 UpdateEntry(m_originalEntry);
@@ -2525,8 +2585,11 @@ void Creature::Respawn(bool force)
                 SetBaseAttackTime(OFF_ATTACK, *overrides->MeleeAttackTimeMs);
             }
             SelectLevel();
-            if (overrides && overrides->HasMeleeOverrides())
+            bool const hasRangeOverrides = overrides && overrides->HasRangeOverrides();
+            if (hasRangeOverrides || (overrides && overrides->HasMeleeOverrides()))
                 UpdateAttackPowerAndDamage();
+            if (hasRangeOverrides)
+                UpdateAttackPowerAndDamage(true);
 
             setDeathState(JUST_RESPAWNED);
 
@@ -3344,9 +3407,62 @@ bool Creature::HasScalableLevels() const
     return m_unitData->ContentTuningID != 0;
 }
 
+namespace
+{
+std::pair<int32, std::string_view> ResolveSpawnContentTuning(Map const* map, uint32 areaId, bool isCritter, CreatureDifficulty const& difficulty)
+{
+    if (difficulty.ContentTuningID)
+        return { difficulty.ContentTuningID, "Template difficulty ContentTuning" };
+
+    if (map && !isCritter)
+    {
+        if (MapDifficultyEntry const* mapDifficulty = map->GetMapDifficulty(); mapDifficulty && mapDifficulty->ContentTuningID)
+            return { mapDifficulty->ContentTuningID, "Map difficulty ContentTuning" };
+
+        for (AreaTableEntry const* area = sAreaTableStore.LookupEntry(areaId); area; area = sAreaTableStore.LookupEntry(area->ParentAreaID))
+            if (area->ContentTuningID)
+                return { area->ContentTuningID, "Area ContentTuning" };
+    }
+
+    return { 0, "Fresh-spawn fallback (no ContentTuning)" };
+}
+}
+
+std::optional<Creature::SpawnLevelRange> Creature::ResolveSpawnLevelRange(Map const* map, uint32 areaId, CreatureTemplate const& creature,
+    CreatureDifficulty const& difficulty, CreatureSpawnStatOverrides const& overrides, ObjectGuid::LowType spawnId)
+{
+    if (!overrides.IsValidLevel())
+        return std::nullopt;
+    if (overrides.Level)
+        return SpawnLevelRange{ uint8(*overrides.Level), uint8(*overrides.Level), 0, "Spawn level override", true };
+    if (overrides.LevelMin && overrides.LevelMax)
+        return SpawnLevelRange{ uint8(*overrides.LevelMin), uint8(*overrides.LevelMax), 0, "Spawn level override", true };
+
+    if (auto const* levels = sObjectMgr->GetCreatureClassicSpawnLevel(spawnId))
+        return SpawnLevelRange{ levels->first, levels->second, 0, "Classic spawn range", true };
+    if (auto const* levels = sObjectMgr->GetCreatureClassicLevel(creature.Entry))
+        return SpawnLevelRange{ levels->first, levels->second, 0, "Classic template range", true };
+
+    bool const isCritter = creature.type == CREATURE_TYPE_CRITTER;
+    if (!map && !difficulty.ContentTuningID && !isCritter)
+        return std::nullopt;
+
+    auto [contentTuningId, source] = ResolveSpawnContentTuning(map, areaId, isCritter, difficulty);
+    if (!contentTuningId)
+        return SpawnLevelRange{ 1, 1, 0, source, false };
+
+    Optional<ContentTuningLevels> const tuning = sDB2Manager.GetContentTuningData(contentTuningId, {});
+    int32 const maximumLevel = tuning ? tuning->MaxLevel : 0;
+    auto const [minDelta, maxDelta] = std::minmax(difficulty.DeltaLevelMin, difficulty.DeltaLevelMax);
+    auto clampLevel = [](int32 level) { return uint8(RoundToInterval<int32>(level, 1, STRONG_MAX_LEVEL)); };
+    if (!tuning)
+        source = "Fresh-spawn fallback (missing ContentTuning)";
+    return SpawnLevelRange{ clampLevel(maximumLevel + minDelta), clampLevel(maximumLevel + maxDelta), contentTuningId, source, false };
+}
+
 void Creature::ApplyLevelScaling()
 {
-    if (m_creatureData && m_creatureData->StatOverrides.Level)
+    if (m_creatureData && m_creatureData->StatOverrides.HasLevelOverride())
     {
         ApplyLevelScaling(0, 0);
         return;
@@ -3367,30 +3483,7 @@ void Creature::ApplyLevelScaling()
     }
 
     CreatureDifficulty const* creatureDifficulty = GetCreatureDifficulty();
-
-    int32 contentTuningId = creatureDifficulty->ContentTuningID;
-
-    if (!contentTuningId && !IsCritter())
-    {
-        if (MapDifficultyEntry const* mapDifficulty = GetMap()->GetMapDifficulty())
-            if (mapDifficulty->ContentTuningID)
-                contentTuningId = mapDifficulty->ContentTuningID;
-
-        if (!contentTuningId)
-        {
-            AreaTableEntry const* area = sAreaTableStore.LookupEntry(GetAreaId());
-            while (area)
-            {
-                if (area->ContentTuningID)
-                {
-                    contentTuningId = area->ContentTuningID;
-                    break;
-                }
-
-                area = sAreaTableStore.LookupEntry(area->ParentAreaID);
-            }
-        }
-    }
+    int32 const contentTuningId = ResolveSpawnContentTuning(FindMap(), GetAreaId(), IsCritter(), *creatureDifficulty).first;
 
     int32 scalingLevelDelta = 0;
     if (contentTuningId)
@@ -3405,9 +3498,13 @@ void Creature::ApplyLevelScaling()
 
 void Creature::ApplyLevelScaling(int32 contentTuningId, int32 scalingLevelDelta)
 {
-    if (m_creatureData && m_creatureData->StatOverrides.Level)
+    CreatureSpawnStatOverrides const* overrides = m_creatureData ? &m_creatureData->StatOverrides : nullptr;
+    if (overrides && overrides->HasLevelOverride())
     {
-        int32 const level = *m_creatureData->StatOverrides.Level;
+        if (overrides->LevelMin && overrides->IsValidLevel() && !_spawnLevelRoll)
+            _spawnLevelRoll = uint8(urand(*overrides->LevelMin, *overrides->LevelMax));
+
+        int32 const level = overrides->Level.value_or(_spawnLevelRoll.value_or(GetLevel()));
         SetUpdateFieldValue(m_values.ModifyValue(&Unit::m_unitData).ModifyValue(&UF::UnitData::ScalingLevelMin), level);
         SetUpdateFieldValue(m_values.ModifyValue(&Unit::m_unitData).ModifyValue(&UF::UnitData::ScalingLevelMax), level);
         scalingLevelDelta = 0;
@@ -3433,7 +3530,7 @@ uint64 Creature::GetMaxHealthByLevel(uint8 level) const
 
 float Creature::GetHealthMultiplierForTarget(WorldObject const* target) const
 {
-    if (!HasScalableLevels() || (m_creatureData && m_creatureData->StatOverrides.Health))
+    if (!HasScalableLevels() || (m_creatureData && m_creatureData->StatOverrides.HasHealthOverride()))
         return 1.0f;
 
     uint8 levelForTarget = GetLevelForTarget(target);
@@ -3496,7 +3593,7 @@ float Creature::GetBaseArmorForLevel(uint8 level) const
 
 float Creature::GetArmorMultiplierForTarget(WorldObject const* target) const
 {
-    if (!HasScalableLevels() || (m_creatureData && m_creatureData->StatOverrides.Armor))
+    if (!HasScalableLevels() || (m_creatureData && m_creatureData->StatOverrides.HasArmorOverride()))
         return 1.0f;
 
     uint8 levelForTarget = GetLevelForTarget(target);
