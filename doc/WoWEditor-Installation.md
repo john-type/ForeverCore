@@ -1,6 +1,6 @@
 # Installation, updates and recovery
 
-This guide covers addon **0.2.11** and server module **0.2.10**. Clean database installation has been verified on a test realm. Live acceptance of the new icon layout and continuous equipment list is pending. [Verification status](WoWEditor-Status.md)
+This guide covers addon **0.2.11** and server module **0.2.10**. Clean database installation and the updated icon layout have been verified on a test realm. Live acceptance of the continuous equipment list is pending. [Verification status](WoWEditor-Status.md)
 
 ## 1. Prerequisites
 
@@ -185,6 +185,7 @@ To repeat the check, use separate auth, world, characters, and hotfix databases 
 | Connection timeout | Correct executable, `BUILD_WOW_EDITOR`, `AddonChannel`, active config, authorization and matching addon. |
 | Read-only creature statistics | Check NPC-add-temp permission, updater logs, required world columns, and module and addon versions. |
 | Items tab missing | Item Maker config, installed addon/module versions, `.additem` and workspace permissions, hotfix schema. |
+| Equipment Appearance shows manual donor controls while Inventory Icon has Browse | Check **Connection → Test Connection** for server module 0.2.10 or later. [Equipment browser version check](WoWEditor-Item-Maker.md#recovery-and-diagnostic-commands) |
 | Manual SQL fails | Correct configured database, existing schema, privileges and exact error. Stop on collisions. |
 | Native item data pending | Allow hotfix delivery, then check the actual tooltip and optional hotfix trace. A cached record can render without a fresh request. |
 | Publication reply lost | Use **Retry Publish** for the same draft. Search **Custom** before creating another draft. |

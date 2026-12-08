@@ -41,6 +41,8 @@ Log the character out to save inventory. On the test realm, restart worldserver 
 
 ## Recovery and diagnostic commands
 
+If **Equipment Appearance** shows **Donor Item ID** and **Use Selected** while **Inventory Icon** still has **Browse**, open **Connection → Test Connection**. Server module 0.2.9 supports the icon catalog, and addon 0.2.11 shows the manual equipment controls with that version. The scrolling equipment catalog starts in module 0.2.10. On Windows, run `Get-Process worldserver | Select-Object Id, Path` in PowerShell while the realm is running to identify the executable to replace. Build the `worldserver` target, stop the realm, deploy the new executable, restart, and check the reported module version before reopening a draft. [Build and deployment instructions](WoWEditor-Installation.md#2-obtain-and-build-the-source)
+
 If a publish reply is interrupted, use **Retry Publish** on the same draft. After logout or `/reload`, reopening **Items** can recover a pending publication saved by the addon. The server uses the same request key to return the existing ID. If the client crashes before writing its saved variables, search **Custom** for the name before recreating the draft. If **Retry Publish** reports that live registration was incomplete after a database commit, restart worldserver and check that same publication again.
 
 The optional diagnostic commands use the existing GM and `.additem` authorization and can run with the addon absent.

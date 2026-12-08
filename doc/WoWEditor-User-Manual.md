@@ -1,6 +1,6 @@
 # User manual
 
-This manual covers addon **0.2.11** and server module **0.2.10**. The realm operator reported live tests of the independent inventory icon and equipment appearance controls. The updated icon rendering and continuous equipment list still need in-game acceptance. [Verification status](WoWEditor-Status.md) · [Installation](WoWEditor-Installation.md)
+This manual covers addon **0.2.11** and server module **0.2.10**. The realm operator verified the independent inventory icon and equipment appearance controls and the updated icon layout in game. The continuous equipment list still needs in-game acceptance. [Verification status](WoWEditor-Status.md) · [Installation](WoWEditor-Installation.md)
 
 ## Opening the workshop
 

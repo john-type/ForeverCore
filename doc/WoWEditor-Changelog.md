@@ -8,7 +8,7 @@ Addon **0.2.11** and server module **0.2.10**.
 
 - Applied one native icon treatment to the inventory grid, selected icon, and equipment thumbnails.
 - Replaced the equipment picker's page buttons with continuous scrolling, name and item ID search, and a visible range and result count. Compatible appearances remain grouped.
-- The realm operator verified the previous independent icon and equipment browsers in game. The updated rendering and scrolling still need live verification.
+- The realm operator confirmed the updated icon layout removes the inset square. The running realm reported module 0.2.9, so live verification of continuous equipment scrolling remains pending.
 
 ## 8 December 2026 — Independent inventory icons and equipment looks
 

@@ -3021,11 +3021,12 @@ do
 end
 
 do
-    local version = "0.2.10"
+    local version
     local function ReplyWorkspace(request, status, value)
         Reply(request, status, value, version)
     end
-    local function OpenWorkspace(itemStatus, items, configure)
+    local function OpenWorkspace(itemStatus, items, configure, serverVersion)
+        version = serverVersion or "0.2.10"
         LoadAddon(true, nil, configure)
         ReplyWorkspace(LastRequest("HELLO"), "OK", "HELLO")
         ReplyWorkspace(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
@@ -3137,6 +3138,24 @@ do
         "The installed Items workspace must load independent inventory icons when ITEM_ICONS is available.")
     Click(WoWEditorWorkspaceTab1)
     assert(not newItem:IsVisible(), "Returning to Creatures must hide the actual Item Maker controls.")
+
+    OpenWorkspace("OK", "ITEM_CATALOG,ITEM_DETAIL,ITEM_DETAIL_TEXT,ITEM_PREVIEW,ITEM_TEXT,ITEM_PUBLISH,ITEM_PUBLISH_STATUS,ITEM_CANCEL,ITEM_GRANT,ITEM_DONORS,ITEM_ICONS",
+        nil, "0.2.9")
+    ReplyWorkspace(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|0|37")
+    Click(WoWEditorWorkspaceTab2)
+    ReplyWorkspace(LastRequest("ITEM_CATALOG|ORIGINAL|0|0|"), "OK", "-|0|1")
+    Click(NamedWidget("Button", "WoWEditorItemNew"))
+    Advance(0.3)
+    ReplyWorkspace(LastRequest("ITEM_DONORS|2|10|0|0|0"), "OK", "0|2|-|2312,132939,Fine Leather Gloves")
+    Click(NamedWidget("Button", "WoWEditorItemInspectorAppearance"))
+    local donor = NamedWidget("EditBox", "WoWEditorItemDonor")
+    assert(donor:GetText() == "2312" and donor:IsEnabled() and NamedWidget("Button", "WoWEditorItemUseSelected"):IsEnabled()
+        and not WoWEditorItemBrowseDonors:IsVisible(),
+        "Module 0.2.9 must retain manual equipment selection while the continuous appearance catalog is unavailable.")
+    Click(NamedWidget("Button", "WoWEditorItemBrowseIcons"))
+    ReplyWorkspace(LastRequest("ITEM_ICONS|0|0|"), "OK", "0|1|3|132939,2312,Fine Leather Gloves")
+    assert(NamedWidget("Button", "WoWEditorItemIconTile1"):IsVisible(),
+        "Module 0.2.9 must still open the independent inventory icon catalog.")
 
     OpenWorkspace("ERR", "FORBIDDEN")
     ReplyWorkspace(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|0|37")
