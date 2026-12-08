@@ -388,6 +388,14 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
     local respawn, corpse, combat, name
     local inspector = {}
 
+    local function TraceStatRow(event, stat, row, fromUser)
+        if editor.TraceStats then
+            editor.TraceStats("inspector %s entry=%s field=%s text=%q focus=%s dirty=%s editable=%s fromUser=%s",
+                event, tostring(entry), stat, row.input:GetText() or "", tostring(row.input:HasFocus()),
+                tostring(row.dirty), tostring(canEdit), tostring(fromUser))
+        end
+    end
+
     local function DrawName()
         local editing = name and name.editing and canEditName
         local custom = name and showName and name.draft ~= nil
@@ -509,8 +517,15 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
             row.reset:SetEnabled(canEdit and (draft ~= nil or row.dirty == true))
             row.marker:SetShown(showEditing and draft ~= nil)
             local text = draft and tostring(draft) or value or "—"
-            if not row.dirty and not row.input:HasFocus() and row.input:GetText() ~= text then
-                row.input:SetText(text)
+            if not row.dirty then
+                local previous = row.input:GetText()
+                if previous ~= text then
+                    if editor.TraceStats then
+                        TraceStatRow("redraw", stat, row)
+                        editor.TraceStats("inspector redraw next=%q inherited=%q override=%s", text, value or "", tostring(draft))
+                    end
+                    row.input:SetText(text)
+                end
             end
             changed = changed or row.dirty
         end
@@ -600,22 +615,38 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         for name, current in pairs(state.draft) do draft[name] = current end
         draft[stat] = value
         state.draft, state.failed = draft, nil
+        if editor.TraceStats then
+            editor.TraceStats("inspector draft entry=%s field=%s value=%s waiting=%s",
+                tostring(entry), stat, tostring(value), tostring(state.waiting))
+        end
         Draw()
         onInteraction()
     end
 
     local function Commit(stat)
         local row = rows[stat]
-        if not row.dirty then return end
+        TraceStatRow("commit", stat, row)
+        if not row.dirty then
+            if editor.TraceStats then editor.TraceStats("inspector commit ignored: clean") end
+            return
+        end
         row.dirty = false
-        if not canEdit then return end
+        if not canEdit then
+            if editor.TraceStats then editor.TraceStats("inspector commit ignored: disabled") end
+            return
+        end
 
         local text = row.input:GetText():match("^%s*(.-)%s*$")
         local number = text:match("^%d+$") and tonumber(text)
         local maximum = stat == "Level" and 255 or 16777216
+        local valid = number and number >= statMinimum[stat] and number <= maximum
+        if editor.TraceStats then
+            editor.TraceStats("inspector validation field=%s trimmed=%q parsed=%s minimum=%d maximum=%d action=%s",
+                stat, text, tostring(number), statMinimum[stat], maximum, text == "" and "clear" or (valid and "accept" or "reject"))
+        end
         if text == "" then
             ChangeStat(stat, nil)
-        elseif number and number >= statMinimum[stat] and number <= maximum then
+        elseif valid then
             ChangeStat(stat, number)
         else
             Draw()
@@ -858,31 +889,30 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
     for _, stat in ipairs(stats) do
         local row = rows[stat]
         row.input:HookScript("OnTextChanged", function(_, fromUser)
+            TraceStatRow("text changed", stat, row, fromUser)
             if canEdit and fromUser and not row.dirty then
                 row.dirty = true
+                TraceStatRow("marked dirty", stat, row, fromUser)
                 Draw()
                 onInteraction()
             end
         end)
         row.input:HookScript("OnEditFocusGained", function(input)
-            -- Inherited ranges and placeholders are display text. A fixed override starts with a clean buffer.
-            if not input:GetText():match("^%d+$") then
-                input:SetText("")
-            end
+            TraceStatRow("focus gained before", stat, row)
             input:HighlightText()
+            TraceStatRow("focus gained after", stat, row)
         end)
         row.input:HookScript("OnEditFocusLost", function()
-            if row.dirty then
-                Commit(stat)
-            else
-                Draw()
-            end
+            TraceStatRow("focus lost", stat, row)
+            Commit(stat)
         end)
         row.input:SetScript("OnEnterPressed", function(input)
+            TraceStatRow("enter", stat, row)
             Commit(stat)
             input:ClearFocus()
         end)
         row.input:SetScript("OnEscapePressed", function(input)
+            TraceStatRow("escape", stat, row)
             row.dirty = false
             Draw()
             input:ClearFocus()
@@ -890,6 +920,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         end)
         row.reset:SetScript("OnClick", function()
             if not canEdit then return end
+            TraceStatRow("reset", stat, row)
             row.dirty = false
             row.input:ClearFocus()
             ChangeStat(stat, nil)
@@ -1191,16 +1222,22 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
         local args = { entry, unpack(StatArguments(draft)) }
         current.waiting = true
         if not request("NPC_STATS", args, function(result, payload)
+            if editor.TraceStats then
+                editor.TraceStats("inspector reply entry=%s current=%s result=%s",
+                    tostring(template), tostring(current == state), tostring(result))
+            end
             if current ~= state then return end
             current.waiting = false
             if result == "LOCAL" and payload == "CANCELED" then return end
 
             local values = result == "OK" and ReadStats(payload, template)
             if values then
+                if editor.TraceStats then editor.TraceStats("inspector reply parsed: confirmed") end
                 current.values, current.confirmed, current.loaded = values, draft, true
                 current.blocked = nil
                 if not next(draft) then current.baseline = values end
             elseif payload == "STATS_UNAVAILABLE" then
+                if editor.TraceStats then editor.TraceStats("inspector reply: stats unavailable") end
                 if next(current.draft) or HasUncommittedInput() then
                     current.failed, current.blocked = true, true
                     notice("Creature stat editing is unavailable. Your edits are still here. Reset or cancel to discard them.")
@@ -1210,14 +1247,18 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
                     notice(statErrors.STATS_UNAVAILABLE)
                 end
             elseif SameDraft(draft, current.draft) then
+                if editor.TraceStats then editor.TraceStats("inspector reply: restoring confirmed draft parsed=%s", tostring(values)) end
                 -- Preserve a later edit if it was made while the rejected draft was in flight.
                 current.draft = current.confirmed
                 current.failed = current.loaded or SameDraft(draft, current.draft)
                 notice(statErrors[payload] or "Could not confirm creature stats. Try editing the value again.")
+            elseif editor.TraceStats then
+                editor.TraceStats("inspector reply: keeping newer draft")
             end
             Draw()
         end) then
             current.waiting = false
+            if editor.TraceStats then editor.TraceStats("inspector request not started entry=%s", tostring(template)) end
         end
     end
 

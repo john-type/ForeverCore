@@ -1,9 +1,11 @@
 local addonDir = assert(arg[1], "Pass the WoWEditor addon directory.")
 local addonFiles = {}
 local addonVersion
+local statTraceSaved
 local toc = assert(io.open(addonDir .. "/WoWEditor.toc", "r"))
 for line in toc:lines() do
     addonVersion = addonVersion or line:match("^## Version:%s*(%S+)")
+    if line:match("^## SavedVariables:") and line:find("WoWEditorStatTrace", 1, true) then statTraceSaved = true end
     local name = line:match("^%s*([^#]+%.lua)%s*$")
     if name then
         addonFiles[#addonFiles + 1] = name
@@ -12,6 +14,7 @@ end
 toc:close()
 assert(#addonFiles > 1, "Test the complete Phase 2 addon from its TOC.")
 assert(addonVersion, "The installed addon should identify its version.")
+assert(statTraceSaved, "The addon TOC must save the stat trace across reloads.")
 
 local frames, regions, timers, messages
 local clock, mouseX, mouseY
@@ -254,6 +257,7 @@ local function ResetClient()
     function PanelTemplates_SetNumTabs(frame, count) frame.numTabs = count end
     function PanelTemplates_SetTab(frame, index) frame.selectedTab = index end
     function GetTime() return clock end
+    function GetBuildInfo() return "1.60.1", "71037", "", 16001 end
     function GetCursorPosition() return mouseX, mouseY end
     function IsMouseButtonDown(button) return button == "LeftButton" and leftMouseDown end
     function GetRealmName() return "Test Realm" end
@@ -1770,23 +1774,55 @@ do
     assert(level:GetText() == "14 – 15" and health:GetText() == "263 – 285"
         and mana:GetText() == "710 – 790" and armor:GetText() == "322 – 340",
         "Unfocused inherited fields must display the full Defias Pillager ranges.")
+
+    local traceCommand = assert(SlashCmdList.WESTATTRACE, "The addon must register its opt-in stat trace.")
+    assert(SLASH_WESTATTRACE1 == "/westattrace")
+    assert(not WoWEditorStatTrace or #WoWEditorStatTrace == 0, "The stat trace must default to off.")
+    traceCommand("on")
+    local function HasTrace(fragment)
+        for _, line in ipairs(WoWEditorStatTrace) do
+            if line:find(fragment, 1, true) then return true end
+        end
+        return false
+    end
+    assert(HasTrace("trace start addon=" .. addonVersion .. " clientBuild=71037 interface=16001"),
+        "Starting a trace must record the installed addon and client build.")
+
     Click(Button("Preview NPC"))
     Reply(LastRequest("PREVIEW_START|589|0"), "OK", "pillager_stats|1|589|77|103.25|200.01|12.75|45.0")
 
-    -- Type without replacing a selection to exercise native clients that append to the edit buffer.
     local beforePillager = #messages
     health:SetFocus()
-    health:TypeText(health:GetText() .. "400")
+    assert(health:GetText() == "263 – 285" and #messages == beforePillager,
+        "Focusing a range must keep the display text and send no request.")
+    health:ClearFocus()
+    assert(health:GetText() == "263 – 285" and #messages == beforePillager,
+        "Leaving a focused field without typing must keep inheritance.")
+    health:SetFocus()
+    health:TypeText("400")
     Fire(health, "OnEnterPressed")
     local pillagerHealth = ExpectNewRequest(beforePillager, "NPC_STATS|589|-|400|-|-")
     mana:SetFocus()
-    assert(mana:GetText() == "", "An inherited range must leave a clean numeric buffer on focus.")
+    assert(mana:GetText() == "710 – 790" and #messages == beforePillager + 1,
+        "Focusing Mana while Health is checked must keep its range and send no request.")
+    mana:TypeText("900")
+    Event("CHAT_MSG_ADDON", "WoWEditor", "R|1|f00dd00d|OK|0.2.0|unmatched trace payload", "WHISPER", "Aster Rowan-TestRealm")
     Reply(pillagerHealth, "OK", "589|14|15|400|400|710|790|322|340")
-    assert(health:GetText() == "400" and mana:GetText() == "",
-        "A server refresh must keep the accepted health and leave clean focused Mana empty.")
+    assert(health:GetText() == "400" and mana:GetText() == "900",
+        "A server refresh must retain the accepted Health and leave the typed Mana untouched.")
+    assert(HasTrace("inspector focus gained before") and HasTrace("inspector text changed") and HasTrace("inspector commit"),
+        "The trace must retain input-event evidence around the edited field.")
+    assert(HasTrace("NPC_STATS send id=" .. pillagerHealth.id .. " attempt=1 payload=" .. pillagerHealth.payload)
+        and HasTrace("NPC_STATS reply id=" .. pillagerHealth.id)
+        and HasTrace("payload=R|1|" .. pillagerHealth.id .. "|OK|0.2.0|589|14|15|400|400|710|790|322|340")
+        and HasTrace("NPC_STATS ignore id=" .. pillagerHealth.id .. " reason=id"),
+        "The trace must correlate the exact stats request and accepted reply, and identify rejected replies.")
+    assert(not HasTrace("PREVIEW_START") and not HasTrace("unmatched trace payload") and not HasTrace("Aster Rowan"),
+        "The stat trace must omit unrelated traffic and untrusted reply payloads.")
+    traceCommand("off")
+    local capturedTraceCount = #WoWEditorStatTrace
 
     beforePillager = #messages
-    mana:TypeText(mana:GetText() .. "900")
     mana:ClearFocus()
     Reply(ExpectNewRequest(beforePillager, "NPC_STATS|589|-|400|900|-"), "OK", "589|14|15|400|400|900|900|322|340")
     beforePillager = #messages
@@ -1794,17 +1830,18 @@ do
     armor:ClearFocus()
     assert(armor:GetText() == "322 – 340", "Leaving an untouched edit must restore the inherited range.")
     level:SetFocus()
+    level:TypeText("20")
     Fire(level, "OnEscapePressed")
     assert(level:GetText() == "14 – 15" and #messages == beforePillager,
-        "Escaping a clean range must restore its display without sending an override.")
+        "Escaping before committing a level must restore the range without sending an override.")
 
     armor:SetFocus()
-    armor:TypeText(armor:GetText() .. "450")
+    armor:TypeText("450")
     Fire(armor, "OnEnterPressed")
     Reply(ExpectNewRequest(beforePillager, "NPC_STATS|589|-|400|900|450"), "OK", "589|14|15|400|400|900|900|450|450")
     beforePillager = #messages
     level:SetFocus()
-    level:TypeText(level:GetText() .. "18")
+    level:TypeText("18")
     Fire(level, "OnEnterPressed")
     Reply(ExpectNewRequest(beforePillager, "NPC_STATS|589|18|400|900|450"), "OK", "589|18|18|400|400|900|900|450|450")
     assert(level:GetText() == "18" and health:GetText() == "400" and mana:GetText() == "900" and armor:GetText() == "450")
@@ -1818,6 +1855,21 @@ do
     assert(level:GetText() == "14 – 15" and health:GetText() == "400" and mana:GetText() == "900" and armor:GetText() == "450",
         "Saving fixed stats must retain their values and leave a reset Level inherited.")
     CheckStatPencils(false, true, true, true)
+    assert(capturedTraceCount > 0 and #WoWEditorStatTrace == capturedTraceCount,
+        "Stopping the trace must retain its evidence and ignore later stat edits.")
+
+    traceCommand("on")
+    beforePillager = #messages
+    health:SetFocus()
+    health:TypeText("401")
+    Fire(health, "OnEnterPressed")
+    Reply(ExpectNewRequest(beforePillager, "NPC_STATS|589|-|401|900|450"), "OK", "malformed stats body")
+    assert(health:GetText() == "400" and HasTrace("inspector reply: restoring confirmed draft")
+        and HasTrace("inspector redraw next=\"400\"") and not HasTrace("malformed stats body"),
+        "The trace must show a rejected reply restoring the visible value without copying the malformed body.")
+    traceCommand("off")
+    traceCommand("clear")
+    assert(#WoWEditorStatTrace == 0, "Clearing the trace must remove its saved evidence.")
 end
 
 local function DurationControls(name)

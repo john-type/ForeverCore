@@ -4,12 +4,15 @@ local protocolVersion = "1"
 local timeoutSeconds = 5
 local maxLogLines = 7
 local pendingRetries = 8
+local maxStatTraceLines = 256
+local maxStatTraceLineLength = 512
 
 local activeRequest
 local automaticConnectionStarted = false
 local prefixRegistered = false
 local requestNumber = math.floor(GetTime() * 1000) % 4294967296
 local logLines = {}
+local traceStats
 
 local responseErrors = {
     DISABLED = "The server module is disabled.",
@@ -91,6 +94,20 @@ local function Log(message)
     logText:SetText(table.concat(logLines, "\n"))
 end
 
+local function AppendStatTrace(format, ...)
+    local lines = WoWEditorStatTrace
+    if #lines >= maxStatTraceLines then
+        table.remove(lines, 1)
+    end
+    lines[#lines + 1] = ("%.3f %s"):format(GetTime(), format:format(...)):sub(1, maxStatTraceLineLength)
+end
+
+local function TraceStatsRequest(request, format, ...)
+    if traceStats and request.operation == "NPC_STATS" then
+        traceStats(format, request.id, ...)
+    end
+end
+
 local function RegisterPrefix()
     local result = C_ChatInfo.RegisterAddonMessagePrefix(prefix)
     local results = Enum.RegisterAddonMessagePrefixResult
@@ -132,6 +149,14 @@ local function FinishTest(module, authorization, message)
 end
 
 local function FinishRequest(request, result, detail, version, message)
+    if traceStats and request.operation == "NPC_STATS" then
+        if result == "OK" then
+            traceStats("NPC_STATS finish id=%s result=OK", request.id)
+        else
+            local status = type(detail) == "string" and detail:match("^[A-Z_]+$") and detail or "REDACTED"
+            traceStats("NPC_STATS finish id=%s result=%s detail=%s", request.id, result, status)
+        end
+    end
     activeRequest = nil
     request.onReply(result, detail, version, message)
 end
@@ -139,11 +164,13 @@ end
 local function SendActiveRequest(request)
     request.attempt = request.attempt + 1
     local attempt = request.attempt
+    TraceStatsRequest(request, "NPC_STATS send id=%s attempt=%d payload=%s", request.retries + 1, request.payload)
     local result = C_ChatInfo.SendAddonMessage(prefix, request.payload, "WHISPER", request.target)
     if activeRequest ~= request or request.attempt ~= attempt then
         return
     end
     if result ~= Enum.SendAddonMessageResult.Success then
+        TraceStatsRequest(request, "NPC_STATS send rejected id=%s code=%s", tostring(result))
         local message = sendErrors[result] or "Addon message could not be sent (code " .. tostring(result) .. ")."
         FinishRequest(request, "LOCAL", "SEND_FAILED", nil, message)
         return
@@ -157,12 +184,15 @@ local function SendActiveRequest(request)
 end
 
 local function StartRequest(operation, arguments, onReply, onSend)
+    local trace = operation == "NPC_STATS" and traceStats
     if activeRequest then
+        if trace then trace("NPC_STATS rejected reason=busy") end
         return false
     end
     if not prefixRegistered then
         local result = RegisterPrefix()
         if not prefixRegistered then
+            if trace then trace("NPC_STATS rejected reason=prefix_registration code=%s", tostring(result)) end
             onReply("LOCAL", "CLIENT_UNAVAILABLE", nil, "Addon prefix registration failed (code " .. tostring(result) .. ").")
             return true
         end
@@ -170,6 +200,7 @@ local function StartRequest(operation, arguments, onReply, onSend)
 
     local target, senderNames = GetSelfWhisperNames()
     if not target then
+        if trace then trace("NPC_STATS rejected reason=self_whisper_unavailable") end
         onReply("LOCAL", "CLIENT_UNAVAILABLE", nil, "Character name unavailable. Try again after entering the world.")
         return true
     end
@@ -181,6 +212,7 @@ local function StartRequest(operation, arguments, onReply, onSend)
         payload = payload .. "|" .. table.concat(arguments, "|")
     end
     if #payload > 240 then
+        if trace then trace("NPC_STATS rejected id=%s reason=size bytes=%d", id, #payload) end
         onReply("LOCAL", "BAD_MESSAGE", nil, "The request is too long.")
         return true
     end
@@ -243,24 +275,52 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
         or issecretvalue(distribution) or issecretvalue(sender)) then
         return
     end
-    if messagePrefix ~= prefix or distribution ~= "WHISPER" or type(sender) ~= "string" then
+    if messagePrefix ~= prefix then
+        return
+    end
+    if distribution ~= "WHISPER" or type(sender) ~= "string" then
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=envelope")
         return
     end
     if not request.senderNames[sender:match("^%s*(.-)%s*$")] then
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=sender")
         return
     end
-    if type(payload) ~= "string" or #payload > 255 then
+    if type(payload) ~= "string" then
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=shape")
+        return
+    end
+    if #payload > 255 then
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=size bytes=%d", #payload)
         return
     end
 
     local version, id, result, moduleVersion, detail = payload:match("^R|(%d+)|([0-9a-f]+)|([A-Z]+)|(%d+%.%d+%.%d+)|(.*)$")
-    if version ~= protocolVersion or id ~= request.id then
+    if not version then
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=%s bytes=%d", payload == request.payload and "echo" or "shape", #payload)
         return
+    end
+    if id ~= request.id then
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=id")
+        return
+    end
+    if version ~= protocolVersion then
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=version actual=%s expected=%s", version, protocolVersion)
+        return
+    end
+    if traceStats and request.operation == "NPC_STATS" then
+        -- A matching stats response can contain only numbers, separators, or a fixed error code.
+        if (result == "OK" and detail:match("^[%d|%-]+$")) or (result == "ERR" and detail:match("^[A-Z_]+$")) then
+            traceStats("NPC_STATS reply id=%s bytes=%d payload=%s", id, #payload, payload)
+        else
+            traceStats("NPC_STATS reply id=%s bytes=%d payload=REDACTED", id, #payload)
+        end
     end
     local rapidUpdate = request.operation == "PREVIEW_SET" or request.operation == "NPC_STATS"
         or request.operation == "NPC_RESPAWN" or request.operation == "SPAWN_RESPAWN" or request.operation == "NPC_COMBAT_DEFAULTS"
     local retryable = result == "ERR" and (detail == "PENDING" or (rapidUpdate and detail == "RATE_LIMITED"))
     if request.retryScheduled and retryable then
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=retry_already_scheduled")
         return
     end
     if request.operation == "HELLO" then
@@ -272,6 +332,7 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
         request.attempt = request.attempt + 1
         request.retryScheduled = true
         local delay = rapidUpdate and (detail == "RATE_LIMITED" and 0.16 or 0.12) or 0.5
+        TraceStatsRequest(request, "NPC_STATS retry id=%s reason=%s delay=%.2f", detail, delay)
         C_Timer.After(delay, function()
             if activeRequest == request then
                 request.retryScheduled = nil
@@ -284,8 +345,37 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
             errorCode == "SAVED_WITHOUT_LIVE_SPAWN" or errorCode == "DELETED_WITH_CLEANUP_ERROR"
             or errorCode == "SAVE_UNCONFIRMED" or errorCode == "DELETE_UNCONFIRMED")) then
             FinishRequest(request, result, detail, moduleVersion)
+        else
+            TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=error_shape bytes=%d", #payload)
         end
+    else
+        TraceStatsRequest(request, "NPC_STATS ignore id=%s reason=result_shape")
     end
+end
+
+SLASH_WESTATTRACE1 = "/westattrace"
+SlashCmdList.WESTATTRACE = function(text)
+    local command = (text or ""):match("^%s*(.-)%s*$"):lower()
+    if command == "on" then
+        WoWEditorStatTrace = {}
+        traceStats = AppendStatTrace
+        local build, interface
+        if GetBuildInfo then
+            local _, clientBuild, _, clientInterface = GetBuildInfo()
+            build, interface = clientBuild, clientInterface
+        end
+        traceStats("trace start addon=%s clientBuild=%s interface=%s", addonVersion, tostring(build or "unknown"), tostring(interface or "unknown"))
+        print("WoW Editor stat trace started.")
+    elseif command == "off" then
+        traceStats = nil
+        print("WoW Editor stat trace stopped. Run /reload to save it.")
+    elseif command == "clear" then
+        WoWEditorStatTrace = {}
+        print("WoW Editor stat trace cleared.")
+    else
+        print("Usage: /westattrace on, off, or clear.")
+    end
+    if editor then editor.TraceStats = traceStats end
 end
 
 testButton:SetScript("OnClick", TestConnection)

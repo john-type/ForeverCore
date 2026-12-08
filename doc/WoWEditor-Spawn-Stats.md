@@ -4,6 +4,14 @@ Edit **Level**, **Health**, **Mana**, and **Armor** in **General** before or dur
 
 Health and Mana are maximum values. Armor is the base value before temporary effects. A creature that uses a different resource keeps its native power type. For templates with area-based scaling, inherited values in General reflect your current area. They are recalculated for the saved spawn's location when it loads. The editor uses the same private, inert placement marker throughout, so the draft stats are reflected in General and take effect on the persistent creature created by **Save**. The editor keeps confirmed values for another placement while that creature remains selected. **Cancel** discards subsequent edits. Stats apply to that spawn ID only. Other creatures using the same template keep their own values.
 
+## Capture a reverting stat edit
+
+1. Replace the installed `WoWEditor` addon folder with the current one and run `/reload`. The diagnostic addon reports **0.2.6**. It works with the existing server module and database. [Addon installation](WoWEditor.md#install-and-test-the-addon)
+2. Run `/westattrace on` in game. Open `/we`, select Defias Pillager (entry **589**), and wait until its inherited stats appear. Click **Health**, press **Ctrl+A**, enter `400`, and press **Enter**. Wait for the field to settle. Try one other field if the value reverts. This test only edits the draft.
+3. Run `/westattrace off`, then `/reload` to write the capture. Open `_forever_/WTF/Account/<account-folder>/SavedVariables/WoWEditor.lua` and share the `WoWEditorStatTrace` block.
+
+The capture records the addon and client build, input events and validation, stat requests and replies, and field redraws. It keeps up to 256 lines and starts disabled after each reload. `/westattrace on` replaces the previous capture. `/westattrace clear` clears it.
+
 ## Melee Damage and Attack Speed
 
 **Melee Damage** shows the base main-hand damage per hit before target scaling, mitigation, critical hits, and temporary effects. It accepts two values from 0 through 100,000 with up to two decimal places. The minimum must be at most the maximum. **Attack Speed** is the base melee swing interval, from 0.10 to 60.00 seconds, with millisecond precision. A lower interval means faster swings. The speed applies to melee hands that the creature normally uses.
