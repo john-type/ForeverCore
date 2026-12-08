@@ -1546,7 +1546,7 @@ do
     LoadAddon(true)
     Reply(LastRequest("HELLO"), "OK", "HELLO")
     Reply(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", editableStatCapabilities)
-    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|2|37|101,Raven|202,Harbor Wolf")
+    Reply(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|3|37|101,Raven|202,Harbor Wolf|589,Defias Pillager")
 
     local ravenDefaults = "101|12|14|210|280|0|15|180|220"
     local ravenSaved = "101|42|42|5000|5000|0|0|320|320"
@@ -1765,6 +1765,59 @@ do
     Reply(LastRequest("SPAWN_SAVE|inherited_stats|1"), "OK", "18446744073709551612")
     SelectTemplate(101, "Raven", 77, ravenDefaults)
     assert(health:GetText() == "210 – 280" and armor:GetText() == "180 – 220", "Returning to a previous template must use defaults after changing selection.")
+
+    SelectTemplate(589, "Defias Pillager", 77, "589|14|15|263|285|710|790|322|340")
+    assert(level:GetText() == "14 – 15" and health:GetText() == "263 – 285"
+        and mana:GetText() == "710 – 790" and armor:GetText() == "322 – 340",
+        "Unfocused inherited fields must display the full Defias Pillager ranges.")
+    Click(Button("Preview NPC"))
+    Reply(LastRequest("PREVIEW_START|589|0"), "OK", "pillager_stats|1|589|77|103.25|200.01|12.75|45.0")
+
+    -- Type without replacing a selection to exercise native clients that append to the edit buffer.
+    local beforePillager = #messages
+    health:SetFocus()
+    health:TypeText(health:GetText() .. "400")
+    Fire(health, "OnEnterPressed")
+    local pillagerHealth = ExpectNewRequest(beforePillager, "NPC_STATS|589|-|400|-|-")
+    mana:SetFocus()
+    assert(mana:GetText() == "", "An inherited range must leave a clean numeric buffer on focus.")
+    Reply(pillagerHealth, "OK", "589|14|15|400|400|710|790|322|340")
+    assert(health:GetText() == "400" and mana:GetText() == "",
+        "A server refresh must keep the accepted health and leave clean focused Mana empty.")
+
+    beforePillager = #messages
+    mana:TypeText(mana:GetText() .. "900")
+    mana:ClearFocus()
+    Reply(ExpectNewRequest(beforePillager, "NPC_STATS|589|-|400|900|-"), "OK", "589|14|15|400|400|900|900|322|340")
+    beforePillager = #messages
+    armor:SetFocus()
+    armor:ClearFocus()
+    assert(armor:GetText() == "322 – 340", "Leaving an untouched edit must restore the inherited range.")
+    level:SetFocus()
+    Fire(level, "OnEscapePressed")
+    assert(level:GetText() == "14 – 15" and #messages == beforePillager,
+        "Escaping a clean range must restore its display without sending an override.")
+
+    armor:SetFocus()
+    armor:TypeText(armor:GetText() .. "450")
+    Fire(armor, "OnEnterPressed")
+    Reply(ExpectNewRequest(beforePillager, "NPC_STATS|589|-|400|900|450"), "OK", "589|14|15|400|400|900|900|450|450")
+    beforePillager = #messages
+    level:SetFocus()
+    level:TypeText(level:GetText() .. "18")
+    Fire(level, "OnEnterPressed")
+    Reply(ExpectNewRequest(beforePillager, "NPC_STATS|589|18|400|900|450"), "OK", "589|18|18|400|400|900|900|450|450")
+    assert(level:GetText() == "18" and health:GetText() == "400" and mana:GetText() == "900" and armor:GetText() == "450")
+    CheckStatPencils(true, true, true, true)
+
+    beforePillager = #messages
+    Click(NamedWidget("Button", "WoWEditorStatResetLevel"))
+    Reply(ExpectNewRequest(beforePillager, "NPC_STATS|589|-|400|900|450"), "OK", "589|14|15|400|400|900|900|450|450")
+    Click(Button("Save"))
+    Reply(LastRequest("SPAWN_SAVE|pillager_stats|1|-|400|900|450"), "OK", "906")
+    assert(level:GetText() == "14 – 15" and health:GetText() == "400" and mana:GetText() == "900" and armor:GetText() == "450",
+        "Saving fixed stats must retain their values and leave a reset Level inherited.")
+    CheckStatPencils(false, true, true, true)
 end
 
 local function DurationControls(name)

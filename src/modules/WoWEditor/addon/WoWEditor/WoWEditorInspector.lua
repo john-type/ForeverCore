@@ -509,7 +509,7 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
             row.reset:SetEnabled(canEdit and (draft ~= nil or row.dirty == true))
             row.marker:SetShown(showEditing and draft ~= nil)
             local text = draft and tostring(draft) or value or "—"
-            if not row.dirty and row.input:GetText() ~= text then
+            if not row.dirty and not row.input:HasFocus() and row.input:GetText() ~= text then
                 row.input:SetText(text)
             end
             changed = changed or row.dirty
@@ -864,8 +864,20 @@ function editor.CreateCreatureInspector(parent, request, onInteraction, notice, 
                 onInteraction()
             end
         end)
-        row.input:HookScript("OnEditFocusGained", function(input) input:HighlightText() end)
-        row.input:HookScript("OnEditFocusLost", function() Commit(stat) end)
+        row.input:HookScript("OnEditFocusGained", function(input)
+            -- Inherited ranges and placeholders are display text. A fixed override starts with a clean buffer.
+            if not input:GetText():match("^%d+$") then
+                input:SetText("")
+            end
+            input:HighlightText()
+        end)
+        row.input:HookScript("OnEditFocusLost", function()
+            if row.dirty then
+                Commit(stat)
+            else
+                Draw()
+            end
+        end)
         row.input:SetScript("OnEnterPressed", function(input)
             Commit(stat)
             input:ClearFocus()
