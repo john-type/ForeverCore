@@ -1,8 +1,10 @@
 #include "WoWEditorArmor.h"
+#include "WoWEditorItemCatalog.h"
 #include "DB2Stores.h"
 #include "GameTables.h"
 #include "ItemEnchantmentMgr.h"
 #include "ItemTemplate.h"
+#include "StringFormat.h"
 #include "TransmogMgr.h"
 #include "Util.h"
 #include <algorithm>
@@ -137,6 +139,10 @@ std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& 
     if (!donor || !donor->Matches(draft.Subclass, draft.Slot))
         return reject("INVALID_APPEARANCE");
 
+    if (draft.IconFileDataID > uint32(std::numeric_limits<int32>::max())
+        || (draft.IconFileDataID && !ItemCatalog::ContainsIcon(draft.IconFileDataID)))
+        return reject("INVALID_ICON");
+
     uint16 const level = draft.ItemLevel ? draft.ItemLevel : donor->Sparse->ItemLevel;
     if (level < MIN_ITEM_LEVEL || level > MAX_ITEM_LEVEL)
         return reject("INVALID_ITEM_LEVEL");
@@ -147,7 +153,9 @@ std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& 
     result.Basic.Material = donor->Basic->Material;
     result.Basic.InventoryType = int8(draft.Slot);
     result.Basic.SoundOverrideSubclassID = donor->Basic->SoundOverrideSubclassID;
-    result.Basic.IconFileDataID = donor->Basic->IconFileDataID;
+    result.Basic.IconFileDataID = draft.IconFileDataID ? int32(draft.IconFileDataID) : donor->Basic->IconFileDataID;
+    if (result.Basic.IconFileDataID != donor->Basic->IconFileDataID)
+        result.IconOverrideFileDataID = uint32(result.Basic.IconFileDataID);
     result.Basic.ItemGroupSoundsID = donor->Basic->ItemGroupSoundsID;
 
     result.Sparse.StatModifierBonusStat.fill(-1);
@@ -200,5 +208,16 @@ std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& 
     result.Sparse.Display3.Str.fill("");
     result.Text = text;
     return result;
+}
+
+std::string CanonicalArmorDraft(ArmorDraft const& draft, CompiledArmor const& rows)
+{
+    // Receipt version 1 remains byte-for-byte stable for an inherited icon.
+    std::string const prefix = rows.IconOverrideFileDataID ? "2/" + std::to_string(rows.IconOverrideFileDataID) : "1";
+    return Trinity::StringFormat("{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}:{}{}", prefix, draft.Donor, uint32(draft.Quality),
+        uint32(draft.Subclass), uint32(draft.Slot), rows.Sparse.ItemLevel, uint32(draft.RequiredLevel), uint32(draft.Bonding),
+        draft.Durability ? std::to_string(*draft.Durability) : "-", draft.SellPrice,
+        draft.Attributes[0], draft.Attributes[1], draft.Attributes[2], draft.Attributes[3], draft.Attributes[4],
+        draft.Name.size(), draft.Name, draft.Flavor);
 }
 }

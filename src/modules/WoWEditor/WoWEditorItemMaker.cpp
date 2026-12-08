@@ -80,15 +80,6 @@ std::string Binary(std::string_view text)
     return literal;
 }
 
-std::string Canonical(ArmorDraft const& draft)
-{
-    return Trinity::StringFormat("1/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}/{}:{}{}", draft.Donor, uint32(draft.Quality),
-        uint32(draft.Subclass), uint32(draft.Slot), draft.ItemLevel, uint32(draft.RequiredLevel), uint32(draft.Bonding),
-        draft.Durability ? std::to_string(*draft.Durability) : "-", draft.SellPrice,
-        draft.Attributes[0], draft.Attributes[1], draft.Attributes[2], draft.Attributes[3], draft.Attributes[4],
-        draft.Name.size(), draft.Name, draft.Flavor);
-}
-
 bool Confirmed(QueryResult const& result)
 {
     return result && result->Fetch()[0].GetUInt64() != 0;
@@ -140,6 +131,7 @@ void Activate(IDs const& ids)
         auto const* appearance = TransmogMgr::GetDefaultItemModifiedAppearance(ids.Item);
         if (!appearance || appearance->ID != ids.Appearance || item->GetBaseItemLevel() != Pending->Draft.ItemLevel
             || item->GetBaseRequiredLevel() != Pending->Draft.RequiredLevel
+            || item->BasicData->IconFileDataID != Pending->Rows.Basic.IconFileDataID
             || (Pending->Draft.Durability && item->MaxDurability != *Pending->Draft.Durability))
         {
             Finish("Item Maker found the saved receipt, but the loaded item differs. Check the database before granting it.", false, 0, "PUBLICATION_INCOMPLETE");
@@ -547,7 +539,7 @@ CatalogReply Submit(uint32 account, std::string_view key, ArmorDraft draft, Publ
         return { false, std::move(error) };
 
     draft.ItemLevel = rows->Sparse.ItemLevel;
-    std::string canonical = Canonical(draft);
+    std::string canonical = CanonicalArmorDraft(draft, *rows);
     if (Pending)
         return { false, Pending->Canonical == canonical ? "PENDING" : "REQUEST_CONFLICT" };
 

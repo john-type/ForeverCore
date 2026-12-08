@@ -4,8 +4,8 @@
 
 | Component | Version |
 | --- | --- |
-| Server module | 0.2.8 |
-| Client addon | 0.2.9 |
+| Server module | 0.2.9 |
+| Client addon | 0.2.10 |
 | Protocol | 1 |
 | Client used for live tests | WoW Forever 1.60.1.71037 (interface 16001) |
 
@@ -15,7 +15,7 @@
 
 The Items workspace offers search in the Original and Custom libraries, read-only inspection of published items, and a new draft from scratch or from supported armor. Drafts have General, Stats, and Appearance tabs, donor selection, and an editor-rendered tooltip. Publish creates the item definition, and an inventory grant is a separate action. [Interface commit](https://github.com/john-type/ForeverCore/commit/18cae197371b4e7b9a9b804490ac9cb29251a9fc)
 
-Drafts now select a compatible appearance donor automatically. The Appearance tab can browse donor names and icons for the selected armor type and slot. Live verification of the new picker is pending. [Item Maker guide](WoWEditor-Item-Maker.md#make-and-preview-an-item)
+The realm operator verified automatic compatible appearance selection in game. The current Appearance tab adds a separate searchable inventory icon grid and groups identical equipped appearances. Live verification of the independent selections and their native rendering is pending. [Item Maker guide](WoWEditor-Item-Maker.md#make-and-preview-an-item)
 
 Lua and C++ smoke checks passed, and the affected C++ translation units compiled in a CMake build. The full worldserver link, deployment, and live graphical workflow still need verification for this revision. Earlier live item tests used the command-driven backend. [Item Maker live checklist](WoWEditor-Item-Maker.md#publish-and-verify-two-items-in-one-session)
 
@@ -53,7 +53,7 @@ The realm operator confirmed the generalized backend’s single-client checks, i
 
 ## Pending verification
 
-- Deploy server module 0.2.8 and addon 0.2.9. Check automatic donor replacement and filtered browsing, then create two new armor drafts through the GUI in one session.
+- Deploy server module 0.2.9 and addon 0.2.10. Check that an icon and equipment appearance can be selected independently, then create two new armor drafts through the GUI in one session.
 - Verify native tooltips, donor appearance, inventory grants, exact attributes, durability, prices, and interrupted publication recovery. Confirm the original items and creature workflow continue to work.
 - Verify item use with the addon disabled on a later non-GM login. Test delivery to a second client that is online when an item is published.
 - Verify that published items, including their exact durability, still work after restart with Item Maker authoring disabled.

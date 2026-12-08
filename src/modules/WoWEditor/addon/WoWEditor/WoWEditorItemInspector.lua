@@ -16,7 +16,7 @@ local otherSlots = {
     [24] = "Ammo", [25] = "Thrown", [26] = "Ranged", [27] = "Quiver", [28] = "Relic",
 }
 local keys = {
-    "name", "flavor", "donor", "quality", "subclass", "slot", "itemLevel", "requiredLevel",
+    "name", "flavor", "donor", "icon", "quality", "subclass", "slot", "itemLevel", "requiredLevel",
     "binding", "durability", "sellPrice",
 }
 
@@ -38,8 +38,8 @@ local function ChoiceLabel(choices, value)
     end
 end
 
-local function AddText(parent, font, point, x, y, value)
-    local text = parent:CreateFontString(nil, "OVERLAY", font)
+local function AddText(parent, font, point, x, y, value, name)
+    local text = parent:CreateFontString(name, "OVERLAY", font)
     text:SetPoint(point, x, y)
     text:SetTextColor(0.25, 0.13, 0.055)
     text:SetText(value or "")
@@ -107,7 +107,7 @@ local function ItemText(label, maximum, required)
     end
 end
 
-local function CreateDonorBrowser(parent, canBrowse, onBrowse, onChoose, finishEditing)
+local function CreateDonorBrowser(parent, canBrowse, onBrowse, onChoose, finishEditing, iconBrowserOpen)
     local placeholder = "Interface\\Icons\\INV_Misc_QuestionMark"
     local toggle = AddButton(parent, "WoWEditorItemBrowseDonors", 301, -45, 128, "Browse…")
     local picker = CreateFrame("Frame", "WoWEditorItemDonorPicker", parent, "InsetFrameTemplate")
@@ -233,10 +233,11 @@ local function CreateDonorBrowser(parent, canBrowse, onBrowse, onChoose, finishE
     local browser = {}
     function browser:Draw()
         local available = canBrowse()
+        local open = state ~= nil and not iconBrowserOpen()
         toggle:SetShown(available)
-        toggle:SetText(state and "Close" or "Browse…")
-        picker:SetShown(available and state ~= nil)
-        if not available or not state then return end
+        toggle:SetText(open and "Close" or "Browse…")
+        picker:SetShown(available and open)
+        if not available or not open then return end
         local empty = not state.rows or #state.rows == 0
         description:SetText(state.message or (state.loading and "Loading appearances…")
             or (empty and "No matching appearances.") or "")
@@ -253,12 +254,15 @@ local function CreateDonorBrowser(parent, canBrowse, onBrowse, onChoose, finishE
     return browser
 end
 
-function editor.CreateItemInspector(parent, onChange, onAppearance, onBrowse, onChooseDonor, donorBrowserAvailable)
+function editor.CreateItemInspector(parent, onChange, onAppearance, onBrowse, onChooseDonor, donorBrowserAvailable,
+    onBrowseIcons, independentAppearance)
     local panels, inputs, dropdowns = {}, {}, {}
     local inspector = {}
     local mode, data, activeTab, locked = nil, nil, 1, false
     local render, renderError
     local statRows = {}
+    local iconOpen, previewIcon, displayedArtwork = false, nil, nil
+    independentAppearance = not not independentAppearance
 
     local tabs = CreateFrame("Frame", "WoWEditorItemInspector", parent)
     tabs:SetAllPoints(parent)
@@ -464,27 +468,81 @@ function editor.CreateItemInspector(parent, onChange, onAppearance, onBrowse, on
     end)
 
     local appearance = panels[3]
-    local artwork = appearance:CreateTexture(nil, "ARTWORK")
-    artwork:SetPoint("TOPLEFT", 6, -15)
-    artwork:SetSize(48, 48)
+    local artwork = appearance:CreateTexture("WoWEditorItemInventoryIcon", "ARTWORK")
     artwork:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     local edge = appearance:CreateTexture(nil, "OVERLAY")
     edge:SetPoint("CENTER", artwork, "CENTER", 0, 0)
-    edge:SetSize(59, 59)
     edge:SetTexture("Interface\\Buttons\\UI-Quickslot2")
-    local donor = AddValue(appearance, "Donor Item ID", "donor", "WoWEditorItemDonor", 79, -17, 184, 101, 10,
+    local inventoryTitle = AddText(appearance, "GameFontNormal", "TOPLEFT", 46, -14, "Inventory Icon", "WoWEditorItemInventoryIconLabel")
+    local equipmentTitle = AddText(appearance, "GameFontNormal", "TOPLEFT", 8, -43, "Equipment Appearance", "WoWEditorItemEquipmentAppearanceLabel")
+    local manual = CreateFrame("Frame", nil, appearance)
+    manual:SetAllPoints(appearance)
+    local donor = AddValue(manual, "Donor Item ID", "donor", "WoWEditorItemDonor", 79, -17, 184, 101, 10,
         WholeNumber("donor item ID", 4294967295, 0))
-    local useSelected = AddButton(appearance, "WoWEditorItemUseSelected", 301, -17, 128, "Use Selected")
+    local useSelected = AddButton(manual, "WoWEditorItemUseSelected", 301, -17, 128, "Use Selected")
     useSelected:SetScript("OnClick", function()
         if Editable() and inspector:FinishEditing() then onAppearance() end
     end)
-    local donorStatus = AddText(appearance, "GameFontNormalSmall", "TOPLEFT", 79, -46)
-    donorStatus:SetWidth(213)
+    local donorStatus = AddText(appearance, "GameFontNormalSmall", "TOPLEFT", 79, -46, nil, "WoWEditorItemEquipmentAppearanceName")
     donorStatus:SetJustifyH("LEFT")
     donorStatus:SetWordWrap(true)
+    local iconBrowse = AddButton(appearance, "WoWEditorItemBrowseIcons", 301, -8, 128, "Browse…")
+    local iconHost = CreateFrame("Frame", "WoWEditorItemIconBrowserParent", appearance, "InsetFrameTemplate")
+    iconHost:SetPoint("TOPLEFT", 3, -80)
+    iconHost:SetPoint("TOPRIGHT", -3, -80)
+    iconHost:SetHeight(226)
+    iconBrowse:SetScript("OnClick", function()
+        if independentAppearance and Editable() and onBrowseIcons and inspector:FinishEditing() then onBrowseIcons() end
+    end)
     local donorBrowser = CreateDonorBrowser(appearance, function()
         return not not donorBrowserAvailable and Editable()
-    end, onBrowse, onChooseDonor, function() return inspector:FinishEditing() end)
+    end, onBrowse, onChooseDonor, function() return inspector:FinishEditing() end, function() return iconOpen end)
+
+    local function DrawIcon()
+        local icon = previewIcon
+        if independentAppearance and mode == "draft" and data.icon and data.icon ~= 0 then icon = data.icon end
+        local file = icon and icon ~= 0 and icon ~= "" and icon or "Interface\\Icons\\INV_Misc_QuestionMark"
+        if displayedArtwork ~= file then
+            artwork:SetTexture(file)
+            displayedArtwork = file
+        end
+    end
+
+    local function LayoutAppearance()
+        artwork:ClearAllPoints()
+        donorStatus:ClearAllPoints()
+        if independentAppearance then
+            artwork:SetPoint("TOPLEFT", 9, -7)
+            artwork:SetSize(27, 27)
+            edge:SetSize(34, 34)
+            donorStatus:SetPoint("TOPLEFT", 8, -59)
+            donorStatus:SetWidth(280)
+        else
+            artwork:SetPoint("TOPLEFT", 6, -15)
+            artwork:SetSize(48, 48)
+            edge:SetSize(59, 59)
+            donorStatus:SetPoint("TOPLEFT", 79, -46)
+            donorStatus:SetWidth(213)
+        end
+    end
+
+    local function DrawAppearance()
+        local editing = mode == "draft"
+        local canChooseIcon = independentAppearance and Editable() and type(onBrowseIcons) == "function"
+        manual:SetShown(not independentAppearance)
+        donor.input:SetEnabled(not independentAppearance and Editable())
+        useSelected:SetShown(editing and not independentAppearance)
+        useSelected:SetEnabled(not independentAppearance and Editable())
+        inventoryTitle:SetShown(independentAppearance)
+        equipmentTitle:SetShown(independentAppearance)
+        donorStatus:SetShown(editing or (independentAppearance and mode == "item"))
+        iconBrowse:SetShown(canChooseIcon)
+        iconBrowse:SetText(iconOpen and "Close" or "Browse…")
+        iconHost:SetShown(canChooseIcon and iconOpen)
+        donorBrowser:Draw()
+        DrawIcon()
+    end
+    LayoutAppearance()
 
     renderError = function()
         for _, field in ipairs(inputs) do
@@ -547,10 +605,7 @@ function editor.CreateItemInspector(parent, onChange, onAppearance, onBrowse, on
         end
         addStat:SetShown(editing)
         addStat:SetEnabled(allowed and shown < #attributeNames)
-        useSelected:SetShown(editing)
-        useSelected:SetEnabled(allowed)
-        donorStatus:SetShown(editing)
-        donorBrowser:Draw()
+        DrawAppearance()
         renderError()
     end
 
@@ -565,9 +620,9 @@ function editor.CreateItemInspector(parent, onChange, onAppearance, onBrowse, on
     end
 
     function inspector:SetPreview(newArmor, newIcon)
+        previewIcon = newIcon
         armorText:SetText(PlainText(newArmor))
-        local file = newIcon and newIcon ~= 0 and newIcon ~= "" and newIcon or "Interface\\Icons\\INV_Misc_QuestionMark"
-        artwork:SetTexture(file)
+        DrawIcon()
     end
 
     function inspector:SetDonorBrowser(state)
@@ -583,10 +638,39 @@ function editor.CreateItemInspector(parent, onChange, onAppearance, onBrowse, on
         donorStatus:SetText(message or "")
     end
 
+    function inspector:GetIconBrowserParent()
+        return iconHost
+    end
+
+    function inspector:SetIconBrowserOpen(value)
+        iconOpen = independentAppearance and not not value
+        DrawAppearance()
+    end
+
+    function inspector:SetIndependentAppearanceAvailable(value)
+        value = not not value
+        if independentAppearance == value then return end
+        independentAppearance = value
+        iconOpen = false
+        if value then
+            donor.dirty, donor.error = nil, nil
+            donor.input:ClearFocus()
+        end
+        LayoutAppearance()
+        render()
+    end
+
     function inspector:SetDraftDonor(id)
         if mode ~= "draft" or type(id) ~= "number" or id % 1 ~= 0 or id < 0 or id > 4294967295 then return false end
         data.donor = id
         if not donor.dirty and donor.input:GetText() ~= tostring(id) then donor.input:SetText(tostring(id)) end
+        return true
+    end
+
+    function inspector:SetDraftIcon(id)
+        if mode ~= "draft" or type(id) ~= "number" or id % 1 ~= 0 or id < 0 or id > 4294967295 then return false end
+        data.icon = id
+        DrawIcon()
         return true
     end
 
@@ -597,6 +681,7 @@ function editor.CreateItemInspector(parent, onChange, onAppearance, onBrowse, on
         end
         for _, row in ipairs(statRows) do row.attribute = nil end
         mode, data = modeName, record
+        iconOpen = false
         inspector:SetDonorBrowser(nil)
         inspector:SetDonorStatus(nil)
         inspector:SetPreview(record and record.armor, record and record.icon)

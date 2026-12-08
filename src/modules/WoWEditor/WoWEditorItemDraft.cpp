@@ -93,7 +93,8 @@ bool ParseUnsigned(std::string_view field, T& value)
 
 bool ParseDraft(std::string_view fields, ArmorDraft& draft)
 {
-    if (std::ranges::count(fields, '|') != 13
+    auto const separators = std::ranges::count(fields, '|');
+    if ((separators != 13 && separators != 14)
         || !ParseUnsigned(Take(fields), draft.Donor)
         || !ParseUnsigned(Take(fields), draft.Quality)
         || !ParseUnsigned(Take(fields), draft.Subclass)
@@ -116,7 +117,7 @@ bool ParseDraft(std::string_view fields, ArmorDraft& draft)
     for (uint32& stat : draft.Attributes)
         if (!ParseUnsigned(Take(fields), stat))
             return false;
-    return true;
+    return separators == 13 || ParseUnsigned(fields, draft.IconFileDataID);
 }
 
 CatalogReply Preview(std::string_view arguments)

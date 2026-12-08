@@ -4,7 +4,7 @@ The roadmap is a priority guide, not a schedule or promise of compatibility. Est
 
 ## Current: Item Maker acceptance
 
-- Deploy and live-test the graphical Item Maker and compatible donor picker (addon 0.2.9 / module 0.2.8).
+- Deploy and live-test the independent inventory icon and equipment appearance controls (addon 0.2.10 / module 0.2.9).
 - Verify multiple GUI publications, retries, native tooltips and inventory grants; verify existing creature and item content.
 - Verify items published through the GUI after a non-GM login and a restart with authoring disabled. Test delivery to an already connected second client when practical.
 - Integrate the Item Maker schema with ForeverCore’s automatic database updates in a future milestone. Verify both a fresh install and an upgrade from the manual installer, preserving published items, ownership records, and allocator progress.
@@ -12,11 +12,15 @@ The roadmap is a priority guide, not a schedule or promise of compatibility. Est
 ## Next: expand item authoring gradually
 
 1. Refine the initial General, Stats and Appearance tabs after live feedback. Extend browsing and filters where useful, without adding clutter.
-2. Add independent icon and appearance browsers and a character preview; retain the compatible donor workflow.
+2. Prototype a rotatable character preview using the selected equipment appearance.
 3. Add item balancing support: exact native calculations, recommended stat budgets, an estimated item level calculator, required level suggestions, and comparisons with existing equipment. Derive recommendations from actual Vanilla/Forever items; never confuse representable stats with balanced stats. Make recommendations advisory, not hard restrictions.
 4. Investigate weapons, shields, jewelry, trinkets and other equipment categories. Handle native damage curves, attack speed, durability and slot-specific rules.
 5. Investigate ordinary consumables, junk, quest items, recipe items and existing spell effects. Prove correct item use, charges, cooldowns and persistent effects before extending the UI.
 6. Research safe editing/versioning of published custom items. No deletion of definitions still referenced by inventories or other game content.
+
+### Character preview feasibility
+
+The Forever build 71037 API exposes `DressUpModel:TryOn` with an existing item link or a native modified appearance ID. Blizzard's wardrobe uses the latter for armor and implements mouse rotation and zoom. A standalone client proof of concept can try Fine Leather Gloves (2312) and Forest Leather Gloves (3058) on the same avatar, then test rotation, zoom, replacing and clearing the slot, and waiting for donor data to load. The draft can remain unpublished throughout the test. [Forever TryOn API](https://github.com/Gethe/wow-ui-source/blob/734f065329cff4992835b01a84f210a297db91b6/Interface/AddOns/Blizzard_APIDocumentationGenerated/FrameAPIDressUpModelDocumentation.lua#L223) · [Classic wardrobe](https://github.com/Gethe/wow-ui-source/blob/734f065329cff4992835b01a84f210a297db91b6/Interface/AddOns/Blizzard_Collections/Classic/Blizzard_Wardrobe.lua#L776) · [Rotation and zoom](https://github.com/Gethe/wow-ui-source/blob/734f065329cff4992835b01a84f210a297db91b6/Interface/AddOns/Blizzard_Collections/Shared/Blizzard_Wardrobe_Sets.lua#L744)
 
 ## Spell Maker and profession recipes
 

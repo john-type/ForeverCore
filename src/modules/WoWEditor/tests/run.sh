@@ -67,6 +67,11 @@ echo "Passed: native item details, flavor encoding, inventory grants, and replay
 "$test_build/item-donor-smoke"
 echo "Passed: native appearance eligibility, donor pagination, candidate validation, and catalog revisions"
 
+"$cxx" -I "$test_build/item-native" "${flags[@]}" -I "$tests_dir" "$protocol" \
+    "$module_dir/WoWEditorArmor.cpp" "$module_dir/WoWEditorItemCatalog.cpp" "$tests_dir/ItemIconArmorSmoke.cpp" -o "$test_build/item-icon-armor-smoke"
+"$test_build/item-icon-armor-smoke"
+echo "Passed: independent Item Maker icons, native appearance preservation, and legacy and new receipt bytes"
+
 # Compile the module's addon hook and name probe against stand-ins for server types.
 for header in Chat ChatCommand ChatCommandTags ChatPackets Common Config Creature DB2Stores Define Log Player RBAC ScriptMgr World WorldSession; do
     printf '#include "CoreMocks.h"\n' > "$test_build/$header.h"

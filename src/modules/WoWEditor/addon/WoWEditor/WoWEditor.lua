@@ -11,6 +11,7 @@ local itemReads = {
     ITEM_DETAIL = true,
     ITEM_DETAIL_TEXT = true,
     ITEM_DONORS = true,
+    ITEM_ICONS = true,
     ITEM_PREVIEW = true,
     ITEM_PUBLISH_STATUS = true,
 }

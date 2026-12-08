@@ -2,7 +2,7 @@ local addonDir, fixturesDir = ...
 assert(addonDir and fixturesDir, "Pass the WoWEditor addon and test fixture directories.")
 local ui = assert(loadfile(fixturesDir .. "/Phase2AddonSmoke.lua"))(addonDir, "item-fixture")
 
-local function NewFixture(savedPublication, donorSupport)
+local function NewFixture(savedPublication, donorSupport, independentAppearanceSupport)
     ui.ResetClient()
     WoWEditorItemPublication = savedPublication
     local cachedItems = {}
@@ -36,7 +36,7 @@ local function NewFixture(savedPublication, donorSupport)
         return true
     end, function(message)
         notices[#notices + 1] = message
-    end, donorSupport)
+    end, donorSupport, independentAppearanceSupport)
 
     local function NextRequest(operation, command)
         maker:Pump()
@@ -91,6 +91,15 @@ end
 
 local function Field(name)
     return ui.NamedWidget("EditBox", "WoWEditorItem" .. name)
+end
+
+local function ChooseItemOption(name, wanted)
+    local dropdown = ui.NamedWidget("DropdownButton", "WoWEditorItem" .. name)
+    local choice, value
+    dropdown.menuInitializer(dropdown, { CreateRadio = function(_, label, isSelected, onSelect, option)
+        if label == wanted then choice, value = onSelect, option end
+    end })
+    assert(choice, "Missing " .. wanted .. " in " .. name)(value)
 end
 
 local function SelectItem(fixture, itemID, detail, flavor)
@@ -374,15 +383,6 @@ end
 
 do
     local donors = NewFixture(nil, true)
-    local function Choose(name, wanted)
-        local dropdown = ui.NamedWidget("DropdownButton", "WoWEditorItem" .. name)
-        local choice, value
-        dropdown.menuInitializer(dropdown, { CreateRadio = function(_, label, isSelected, onSelect, option)
-            if label == wanted then choice, value = onSelect, option end
-        end })
-        assert(choice, "Missing " .. wanted .. " in " .. name)(value)
-    end
-
     local function PreviewDonor(id, subclass, slot, preview)
         donors.Next("ITEM_PREVIEW", ("ITEM_PREVIEW|%d|2|%d|%d|13|10|2|-|0|0|0|0|0|0"):format(id, subclass, slot))
         donors.Reply("OK", preview)
@@ -429,9 +429,9 @@ do
         "A valid explicit donor must be preserved even when it is outside the returned page.")
 
     Click("WoWEditorItemInspectorGeneral")
-    Choose("Slot", "Chest")
+    ChooseItemOption("Slot", "Chest")
     donors.Next("ITEM_DONORS", "ITEM_DONORS|2|5|0|0|3058")
-    Choose("Slot", "Waist")
+    ChooseItemOption("Slot", "Waist")
     donors.Reply("OK", "0|21|-|7111,132907,Chest Donor")
     donors.Next("ITEM_DONORS", "ITEM_DONORS|2|6|0|0|3058")
     donors.Reply("OK", "0|22|-")
@@ -440,7 +440,7 @@ do
     assert(#donors.Requests == emptyRequests and not donors.CanClick("WoWEditorItemPublish"),
         "An empty current filter must block publication and ignore the stale preview for the previous slot.")
 
-    Choose("Subclass", "Cloth")
+    ChooseItemOption("Subclass", "Cloth")
     local clothArgs = donors.Next("ITEM_DONORS")
     assert(table.concat(clothArgs, "|", 1, 4) == "1|6|0|0", "Every donor lookup must use the current armor type and slot.")
     donors.Reply("OK", "0|23|-|2283,132486,Cloth Belt")
@@ -462,4 +462,105 @@ do
     AssertNoGrant(donors)
 end
 
-print("Passed: Item Maker browsing, continuous paging, draft controls, compatible donors, publication resume, read-only details and explicit inventory grant")
+do
+    local modern = NewFixture(nil, true, true)
+    local function PreviewAppearance(donor, slot, icon, armor, durability)
+        local numeric = ("%d|2|2|%d|13|10|2|-|0|0|0|0|0|0|%d"):format(donor, slot, icon)
+        modern.Next("ITEM_PREVIEW", "ITEM_PREVIEW|" .. numeric)
+        modern.Reply("OK", ("%d|%d|%d"):format(armor, icon, durability))
+        return numeric
+    end
+
+    modern.Maker:SetActive(true)
+    modern.Next("ITEM_CATALOG", "ITEM_CATALOG|ORIGINAL|0|0|")
+    modern.Reply("OK", "0|0|90")
+    Click("WoWEditorItemNew")
+    local itemName = "Riverloom Armor"
+    ui.EnterExact(Field("Name"), itemName)
+    modern.Next("ITEM_DONORS", "ITEM_DONORS|2|10|0|0|0")
+    modern.Reply("OK", "0|91|-|2312,132939,Fine Leather Gloves|3058,132955,Forest Leather Gloves")
+    PreviewAppearance(2312, 10, 132939, 41, 25)
+
+    Click("WoWEditorItemInspectorAppearance")
+    assert(not WoWEditorItemDonor:IsVisible() and not modern.CanClick("WoWEditorItemUseSelected"),
+        "The separated Appearance panel must hide the legacy donor ID and Use Selected controls.")
+    assert(ui.HasText("Fine Leather Gloves") and WoWEditorItemInventoryIcon.texture == 132939,
+        "The first compatible appearance must seed the icon and show the equipment name.")
+    Click("WoWEditorItemBrowseDonors")
+    Click("WoWEditorItemDonorRow2")
+    PreviewAppearance(3058, 10, 132939, 41, 25)
+    assert(ui.HasText("Forest Leather Gloves") and WoWEditorItemInventoryIcon.texture == 132939,
+        "Changing equipment appearance must keep the previously seeded icon.")
+
+    Click("WoWEditorItemBrowseIcons")
+    modern.Next("ITEM_ICONS", "ITEM_ICONS|0|0|")
+    modern.Reply("OK", "2|4|41|132941,7777,Old Icon A|132944,3333,Old Icon B")
+    local tile = ui.NamedWidget("Button", "WoWEditorItemIconTile1")
+    assert(tile.item.id == 132941 and tile.icon.texture == 132941,
+        "The icon picker must render the server's file ID.")
+    modern.Next("ITEM_ICONS", "ITEM_ICONS|2|41|")
+    ui.EnterExact(Field("IconSearch"), "Moor")
+    modern.Reply("OK", "0|4|41|132975,4444,Stale Icon A|132976,4445,Stale Icon B")
+    assert(not ui.FindWidget("Button", function(button) return button.item and button.item.id == 132975 end),
+        "Switching icon search must discard the previous page even if it completes later.")
+    modern.Next("ITEM_ICONS", "ITEM_ICONS|0|0|Moor")
+    modern.Reply("OK", "0|1|42|134500,90999,Moor%7CClaw Icon")
+    assert(tile.item.name == "Moor|Claw Icon" and tile.item.sourceItemId == 90999 and tile.icon.texture == 134500)
+    ui.Click(tile)
+    PreviewAppearance(3058, 10, 134500, 41, 25)
+    assert(ui.HasText("Forest Leather Gloves") and WoWEditorItemInventoryIcon.texture == 134500,
+        "Picking an icon must leave the equipment appearance unchanged, even when the icon comes from a different item.")
+
+    Click("WoWEditorItemBrowseIcons")
+    Field("IconSearch"):TypeText("")
+    for offset = 0, 32, 8 do
+        modern.Next("ITEM_ICONS", ("ITEM_ICONS|%d|%d|"):format(offset, offset == 0 and 0 or 43))
+        local fields = { offset == 32 and 0 or offset + 8, 40, 43 }
+        for index = offset + 1, offset + 8 do
+            fields[#fields + 1] = ("%d,%d,Icon %d"):format(132800 + index, 1000 + index, index)
+        end
+        modern.Reply("OK", table.concat(fields, "|"))
+    end
+    local scrollbar = ui.NamedWidget("Slider", "WoWEditorItemIconScrollBar")
+    local lastTile = ui.NamedWidget("Button", "WoWEditorItemIconTile32")
+    local loadedRequestCount = #modern.Requests
+    assert(scrollbar:IsEnabled() and tile.item.id == 132801 and lastTile.item.id == 132832,
+        "The icon browser must combine bounded responses to fill a grid of recycled tiles.")
+    tile.scripts.OnMouseWheel(tile, -1)
+    assert(scrollbar:GetValue() == 1 and tile.item.id == 132809 and lastTile.item.id == 132840,
+        "Mouse wheel scrolling over an icon must scroll one row and update the native scrollbar.")
+    scrollbar:SetValue(0)
+    ui.Advance(0.3)
+    assert(tile.item.id == 132801 and lastTile.item.id == 132832 and #modern.Requests == loadedRequestCount,
+        "Moving the scrollbar back must restore the cached tiles without fetching them again.")
+    Click("WoWEditorItemBrowseIcons")
+    assert(not tile:IsVisible(), "Closing the catalog must hide its tiles.")
+    Click("WoWEditorItemBrowseIcons")
+    assert(tile:IsVisible() and tile.item.id == 132801 and #modern.Requests == loadedRequestCount,
+        "Reopening the catalog must restore the cached view.")
+    Click("WoWEditorItemBrowseIcons")
+
+    Click("WoWEditorItemInspectorGeneral")
+    ChooseItemOption("Slot", "Chest")
+    modern.Next("ITEM_DONORS", "ITEM_DONORS|2|5|0|0|3058")
+    modern.Reply("OK", "0|92|-|1111,132970,Woodsman's Vest")
+    local numeric = PreviewAppearance(1111, 5, 134500, 53, 35)
+    Click("WoWEditorItemInspectorAppearance")
+    assert(ui.HasText("Woodsman's Vest") and WoWEditorItemInventoryIcon.texture == 134500,
+        "An automatic replacement appearance after changing the slot must retain the chosen icon.")
+
+    Click("WoWEditorItemPublish")
+    local key = StagePublication(modern, itemName, "", numeric)
+    modern.Reply("LOCAL", "TIMEOUT")
+    AssertNoGrant(modern)
+
+    modern = NewFixture(WoWEditorItemPublication, true, true)
+    modern.Maker:SetActive(true)
+    modern.Next("ITEM_PUBLISH_STATUS", "ITEM_PUBLISH_STATUS|" .. key)
+    modern.Reply("ERR", "NO_PUBLICATION")
+    StagePublication(modern, itemName, "", numeric, key)
+    modern.Reply("ERR", "INVALID_ITEM_DRAFT")
+    AssertNoGrant(modern)
+end
+
+print("Passed: Item Maker browsing, continuous paging, draft controls, compatible donors, independent icons, publication resume, read-only details and explicit inventory grant")

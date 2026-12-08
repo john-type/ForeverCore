@@ -13,6 +13,7 @@
 #include <charconv>
 #include <limits>
 #include <map>
+#include <span>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -53,13 +54,38 @@ struct DonorEntry
 struct DonorIndex
 {
     std::vector<DonorEntry> Entries;
+    std::unordered_map<uint32, uint32> ItemsByAppearance;
     uint32 Revision = 0;
+};
+
+struct IconSource
+{
+    uint32 FileDataId;
+    uint32 ItemId;
+};
+
+struct NamedIconSource
+{
+    IconSource Source;
+    std::wstring Name;
+    std::wstring BaseName;
+};
+
+struct IconLocaleIndex
+{
+    std::vector<NamedIconSource> Sources;
+    std::wstring LastQuery;
+    std::vector<IconSource> Matches;
 };
 
 Library Original;
 Library Custom;
 // Loaded templates and published custom items are immutable on the world thread.
 std::map<std::pair<uint8, uint8>, DonorIndex> Donors;
+std::map<uint32, std::vector<uint32>> ItemIdsByIcon;
+std::vector<IconSource> AllIcons;
+std::unordered_map<LocaleConstant, IconLocaleIndex> IconLocales;
+uint32 IconRevision = 0;
 bool CatalogLoaded = false;
 bool ManagedItemsLoaded = false;
 uint32 LatestRevision = 0;
@@ -72,6 +98,7 @@ constexpr std::size_t MaxDonorNameBytes = 64;
 constexpr std::size_t MaxDonorHeaderBytes = 2 * (std::numeric_limits<uint32>::digits10 + 1) + 2;
 constexpr std::size_t MaxDonorRowBytes = 2 * (std::numeric_limits<uint32>::digits10 + 1) + 2 + MaxDonorNameBytes;
 static_assert(MaxHeaderBytes + std::numeric_limits<uint32>::digits10 + 3 + MaxNameBytes <= PayloadBudget);
+static_assert(MaxHeaderBytes + 2 * (std::numeric_limits<uint32>::digits10 + 1) + 3 + MaxNameBytes <= PayloadBudget);
 static_assert(MaxDonorHeaderBytes + 2 * MaxDonorRowBytes + 1 <= PayloadBudget);
 
 uint32 NextRevision()
@@ -94,12 +121,40 @@ void IndexDonor(uint32 itemId)
         return;
 
     DonorIndex& index = Donors[{ donor->Basic->SubclassID, uint8(donor->Basic->InventoryType) }];
-    auto const position = std::ranges::lower_bound(index.Entries, itemId, {}, &DonorEntry::ItemId);
-    if (position != index.Entries.end() && position->ItemId == itemId)
-        return;
+    auto const [appearance, inserted] = index.ItemsByAppearance.try_emplace(uint32(donor->ModifiedAppearance->ItemAppearanceID), itemId);
+    if (!inserted)
+    {
+        if (itemId >= appearance->second)
+            return;
+        auto const old = std::ranges::lower_bound(index.Entries, appearance->second, {}, &DonorEntry::ItemId);
+        index.Entries.erase(old);
+        appearance->second = itemId;
+    }
 
+    auto const position = std::ranges::lower_bound(index.Entries, itemId, {}, &DonorEntry::ItemId);
     index.Entries.insert(position, { itemId, uint32(donor->Basic->IconFileDataID) });
     index.Revision = NextRevision();
+}
+
+void InvalidateIcons()
+{
+    IconRevision = NextRevision();
+    AllIcons.clear();
+    IconLocales.clear();
+}
+
+void IndexIcon(ItemTemplate const& item)
+{
+    if (item.BasicData->IconFileDataID <= 0)
+        return;
+
+    auto& ids = ItemIdsByIcon[uint32(item.BasicData->IconFileDataID)];
+    auto const position = std::ranges::lower_bound(ids, item.GetId());
+    if (position == ids.end() || *position != item.GetId())
+    {
+        ids.insert(position, item.GetId());
+        InvalidateIcons();
+    }
 }
 
 bool IsPublishedItem(uint32 itemId, uint32 appearanceId)
@@ -175,6 +230,40 @@ std::wstring FoldName(std::string_view name)
     return folded;
 }
 
+struct SearchQuery
+{
+    std::optional<uint32> ExactId;
+    std::wstring FoldedName;
+};
+
+std::optional<SearchQuery> ParseSearchQuery(std::string_view encoded)
+{
+    auto const decoded = UnescapeField(encoded);
+    if (!decoded || decoded->size() > MaxQueryBytes
+        || std::ranges::any_of(*decoded, [](unsigned char c) { return c < 0x20 || c == 0x7F; }))
+        return std::nullopt;
+
+    std::string_view query = *decoded;
+    std::size_t const first = query.find_first_not_of(' ');
+    if (first == std::string_view::npos)
+        return SearchQuery{};
+    query = query.substr(first, query.find_last_not_of(' ') - first + 1);
+
+    if (std::ranges::all_of(query, [](char c) { return c >= '0' && c <= '9'; }))
+    {
+        auto const id = ParseUnsigned(query);
+        if (!id || !*id)
+            return std::nullopt;
+        return SearchQuery{ id, {} };
+    }
+
+    SearchQuery search;
+    if (!Utf8toWStr(query, search.FoldedName))
+        return std::nullopt;
+    wstrToLower(search.FoldedName);
+    return search;
+}
+
 std::string SearchRow(uint32 itemId, std::string_view name)
 {
     std::string const id = std::to_string(itemId);
@@ -187,6 +276,29 @@ std::string DonorRow(DonorEntry const& donor, LocaleConstant locale)
     std::string const id = std::to_string(donor.ItemId);
     std::string_view const name = item ? item->GetName(locale) : "";
     return id + "," + std::to_string(donor.Icon) + "," + ClipField(name.empty() ? std::string_view(id) : name, MaxDonorNameBytes);
+}
+
+std::string IconRow(IconSource const& source, LocaleConstant locale)
+{
+    ItemTemplate const* item = sObjectMgr->GetItemTemplate(source.ItemId);
+    return "|" + std::to_string(source.FileDataId) + "," + std::to_string(source.ItemId) + ","
+        + ClipField(item ? item->GetName(locale) : "", MaxNameBytes);
+}
+
+template <typename EncodeRow>
+CatalogReply Page(std::size_t total, uint32 offset, uint32 revision, EncodeRow encodeRow)
+{
+    std::size_t end = std::min<std::size_t>(offset, total);
+    std::string rows;
+    for (std::size_t count = 0; end < total && count < MaxRows; ++count, ++end)
+    {
+        auto const& row = encodeRow(end);
+        if (MaxHeaderBytes + rows.size() + row.size() > PayloadBudget)
+            break;
+        rows.append(row);
+    }
+
+    return { true, std::to_string(end < total ? end : 0) + "|" + std::to_string(total) + "|" + std::to_string(revision) + rows };
 }
 
 LocaleIndex& GetLocaleIndex(Library& library, LocaleConstant locale)
@@ -237,17 +349,64 @@ CatalogReply ReadPage(Library& library, LocaleConstant locale, uint32 offset, st
     }
 
     std::size_t const total = filtered ? index.Matches.size() : index.Items.size();
-    std::size_t end = std::min<std::size_t>(offset, total);
-    std::string rows;
-    for (std::size_t count = 0; end < total && count < MaxRows; ++count, ++end)
+    return Page(total, offset, library.Revision, [&](std::size_t indexInPage) -> std::string const&
     {
-        std::string const& row = index.Items[filtered ? index.Matches[end] : end].WireRow;
-        if (MaxHeaderBytes + rows.size() + row.size() > PayloadBudget)
-            break;
-        rows.append(row);
+        return index.Items[filtered ? index.Matches[indexInPage] : indexInPage].WireRow;
+    });
+}
+
+IconLocaleIndex& GetIconLocaleIndex(LocaleConstant locale)
+{
+    auto const [itr, inserted] = IconLocales.try_emplace(locale);
+    IconLocaleIndex& index = itr->second;
+    if (!inserted)
+        return index;
+
+    for (auto const& [fileDataId, itemIds] : ItemIdsByIcon)
+    {
+        for (uint32 itemId : itemIds)
+        {
+            ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
+            if (!item)
+                continue;
+            std::string_view const name = item->GetName(locale);
+            std::string_view const baseName = item->GetDefaultLocaleName();
+            index.Sources.push_back({ { fileDataId, itemId }, FoldName(name), name != baseName ? FoldName(baseName) : std::wstring{} });
+        }
+    }
+    return index;
+}
+
+std::span<IconSource const> GetMatchingIcons(LocaleConstant locale, std::wstring const& query)
+{
+    if (query.empty())
+    {
+        if (AllIcons.empty())
+            for (auto const& [fileDataId, itemIds] : ItemIdsByIcon)
+                AllIcons.push_back({ fileDataId, itemIds.front() });
+        return AllIcons;
     }
 
-    return { true, std::to_string(end < total ? end : 0) + "|" + std::to_string(total) + "|" + std::to_string(library.Revision) + rows };
+    IconLocaleIndex& index = GetIconLocaleIndex(locale);
+    if (index.LastQuery != query)
+    {
+        index.LastQuery = query;
+        index.Matches.clear();
+        // Sources are ordered by icon and then item ID. Keep the first matching name for each icon.
+        for (NamedIconSource const& named : index.Sources)
+        {
+            if (!index.Matches.empty() && index.Matches.back().FileDataId == named.Source.FileDataId)
+                continue;
+            if (named.Name.find(query) != std::wstring::npos || named.BaseName.find(query) != std::wstring::npos)
+                index.Matches.push_back(named.Source);
+        }
+    }
+    return index.Matches;
+}
+
+CatalogReply IconPage(LocaleConstant locale, uint32 offset, std::span<IconSource const> sources)
+{
+    return Page(sources.size(), offset, IconRevision, [&](std::size_t index) { return IconRow(sources[index], locale); });
 }
 }
 
@@ -258,8 +417,10 @@ void Initialize()
     Original.ItemIds.clear();
     Custom.ItemIds.clear();
     Donors.clear();
+    ItemIdsByIcon.clear();
     Invalidate(Original);
     Invalidate(Custom);
+    InvalidateIcons();
 
     std::unordered_set<uint32> managed;
     if (!LoadManagedItems(managed))
@@ -269,13 +430,23 @@ void Initialize()
     }
 
     for (ItemSparseEntry const* sparse : sItemSparseStore)
-        if (!managed.contains(sparse->ID) && sObjectMgr->GetItemTemplate(sparse->ID))
+    {
+        ItemTemplate const* item = sObjectMgr->GetItemTemplate(sparse->ID);
+        if (!item)
+            continue;
+        IndexIcon(*item);
+        if (!managed.contains(sparse->ID))
             Original.ItemIds.push_back(sparse->ID);
+    }
     std::ranges::sort(Original.ItemIds);
     for (uint32 itemId : Original.ItemIds)
         IndexDonor(itemId);
     for (uint32 itemId : Custom.ItemIds)
+    {
         IndexDonor(itemId);
+        if (ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId))
+            IndexIcon(*item);
+    }
     CatalogLoaded = true;
 }
 
@@ -287,6 +458,11 @@ bool Ready()
 bool ContainsCustom(uint32 itemId)
 {
     return std::ranges::binary_search(Custom.ItemIds, itemId);
+}
+
+bool ContainsIcon(uint32 fileDataId)
+{
+    return ItemIdsByIcon.contains(fileDataId);
 }
 
 void Published(uint32 itemId)
@@ -305,6 +481,8 @@ void Published(uint32 itemId)
     Custom.ItemIds.insert(position, itemId);
     Invalidate(Custom);
     IndexDonor(itemId);
+    if (ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId))
+        IndexIcon(*item);
     position = std::ranges::lower_bound(Original.ItemIds, itemId);
     if (position != Original.ItemIds.end() && *position == itemId)
     {
@@ -323,9 +501,8 @@ CatalogReply Read(Player const& player, std::string_view arguments)
 
     std::optional<uint32> const offset = ParseUnsigned(fields[1]);
     std::optional<uint32> const revision = ParseUnsigned(fields[2]);
-    std::optional<std::string> const decoded = UnescapeField(fields[3]);
-    if (!offset || !revision || (*offset && !*revision) || !decoded || decoded->size() > MaxQueryBytes
-        || std::ranges::any_of(*decoded, [](unsigned char c) { return c < 0x20 || c == 0x7F; }))
+    auto const search = ParseSearchQuery(fields[3]);
+    if (!offset || !revision || (*offset && !*revision) || !search)
         return { false, "BAD_REQUEST" };
 
     bool const custom = fields[0] == "CUSTOM";
@@ -337,23 +514,8 @@ CatalogReply Read(Player const& player, std::string_view arguments)
         return { false, "CATALOG_CHANGED" };
 
     LocaleConstant const locale = player.GetSession()->GetSessionDbcLocale();
-    std::string_view query = *decoded;
-    std::size_t const first = query.find_first_not_of(' ');
-    if (first == std::string_view::npos)
-        return ReadPage(library, locale, *offset, {});
-    query = query.substr(first, query.find_last_not_of(' ') - first + 1);
-
-    if (std::ranges::all_of(query, [](char c) { return c >= '0' && c <= '9'; }))
-    {
-        std::optional<uint32> const id = ParseUnsigned(query);
-        return id && *id ? ReadExact(library, locale, *offset, *id) : CatalogReply{ false, "BAD_REQUEST" };
-    }
-
-    std::wstring folded;
-    if (!Utf8toWStr(query, folded))
-        return { false, "BAD_REQUEST" };
-    wstrToLower(folded);
-    return ReadPage(library, locale, *offset, folded);
+    return search->ExactId ? ReadExact(library, locale, *offset, *search->ExactId)
+        : ReadPage(library, locale, *offset, search->FoldedName);
 }
 
 CatalogReply ReadDonors(Player const& player, std::string_view arguments)
@@ -401,5 +563,36 @@ CatalogReply ReadDonors(Player const& player, std::string_view arguments)
     }
 
     return { true, std::to_string(end < index.Entries.size() ? end : 0) + "|" + std::to_string(index.Revision) + "|" + selected + rows };
+}
+
+CatalogReply ReadIcons(Player const& player, std::string_view arguments)
+{
+    if (arguments.size() > PayloadBudget)
+        return { false, "BAD_REQUEST" };
+    std::vector<std::string_view> const fields = Trinity::Tokenize(arguments, '|', true);
+    if (fields.size() != 3)
+        return { false, "BAD_REQUEST" };
+
+    auto const offset = ParseUnsigned(fields[0]);
+    auto const revision = ParseUnsigned(fields[1]);
+    auto const search = ParseSearchQuery(fields[2]);
+    if (!offset || !revision || (*offset && !*revision) || !search)
+        return { false, "BAD_REQUEST" };
+    if (!CatalogLoaded)
+        return { false, "ITEM_CATALOG_UNAVAILABLE" };
+    if (*revision && *revision != IconRevision)
+        return { false, "CATALOG_CHANGED" };
+
+    LocaleConstant const locale = player.GetSession()->GetSessionDbcLocale();
+    if (search->ExactId)
+    {
+        auto const icon = ItemIdsByIcon.find(*search->ExactId);
+        if (icon == ItemIdsByIcon.end())
+            return IconPage(locale, *offset, {});
+        IconSource const source{ icon->first, icon->second.front() };
+        return IconPage(locale, *offset, { &source, 1 });
+    }
+
+    return IconPage(locale, *offset, GetMatchingIcons(locale, search->FoldedName));
 }
 }

@@ -5,6 +5,7 @@
 #include <array>
 #include <memory>
 #include <optional>
+#include <type_traits>
 
 using int8 = std::int8_t;
 using uint8 = std::uint8_t;
@@ -204,11 +205,20 @@ inline std::vector<std::string_view> Tokenize(std::string_view input, char delim
     }
 }
 
+template <typename Arg>
+std::string FormatValue(Arg const& value)
+{
+    if constexpr (std::is_convertible_v<Arg, std::string_view>)
+        return std::string(value);
+    else
+        return std::to_string(value);
+}
+
 template <typename... Args>
-std::string StringFormat(std::string_view format, Args... args)
+std::string StringFormat(std::string_view format, Args const&... args)
 {
     std::string result;
-    for (std::string const& value : std::array{ std::to_string(args)... })
+    for (std::string const& value : std::array{ FormatValue(args)... })
     {
         std::size_t const field = format.find("{}");
         assert(field != std::string_view::npos);

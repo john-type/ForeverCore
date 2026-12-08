@@ -1,7 +1,7 @@
 local _, editor = ...
 
 local draftFields = { "name", "flavor", "donor", "quality", "subclass", "slot", "itemLevel",
-    "requiredLevel", "binding", "durability", "sellPrice" }
+    "requiredLevel", "binding", "durability", "sellPrice", "icon" }
 local attributes = { "Strength", "Agility", "Stamina", "Intellect", "Spirit" }
 local armorTypes = { "Cloth", "Leather", "Mail", "Plate" }
 local slots = { [1] = "Head", [3] = "Shoulders", [5] = "Chest", [6] = "Waist", [7] = "Legs",
@@ -18,6 +18,7 @@ local errors = {
     INVALID_APPEARANCE = "Choose an appearance donor with the same armor type and equipment slot.",
     INVALID_ARMOR = "No native armor value is available for these settings.",
     INVALID_FLAVOR = "Enter up to 96 bytes of flavor text without control characters or a vertical bar.",
+    INVALID_ICON = "Choose an available inventory icon from Browse.",
     INVALID_ITEM_DRAFT = "Check the item fields and try again.",
     INVALID_ITEM_LEVEL = "Choose an item level supported by ForeverCore.",
     INVALID_NAME = "Enter an item name up to 64 bytes without control characters or a vertical bar.",
@@ -42,9 +43,11 @@ local function CopyDraft(source)
 end
 
 local function Numbers(draft)
-    return { draft.donor, draft.quality, draft.subclass, draft.slot, draft.itemLevel, draft.requiredLevel,
+    local values = { draft.donor, draft.quality, draft.subclass, draft.slot, draft.itemLevel, draft.requiredLevel,
         draft.binding, draft.durability == nil and "-" or draft.durability, draft.sellPrice,
         unpack(draft.attributes) }
+    if draft.icon and draft.icon > 0 then values[#values + 1] = draft.icon end
+    return values
 end
 
 local function AddKey(key, values)
@@ -157,8 +160,9 @@ local function Button(parent, name, label, width, x, y)
     return button
 end
 
-function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
+function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable, independentAppearanceAvailable)
     donorBrowserAvailable = not not donorBrowserAvailable
+    independentAppearanceAvailable = not not independentAppearanceAvailable
     local left = CreateFrame("Frame", nil, parent)
     left:SetPoint("TOPLEFT", 0, 0)
     left:SetPoint("BOTTOMLEFT", 0, 35)
@@ -193,10 +197,12 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
     tooltip:Hide()
     local maker = {}
     local active, inFlight, pinned, hovering = false, false, false, false
-    local draft, selected, detail, detailStep, job, browser, inspector
+    local draft, selected, detail, detailStep, job, browser, inspector, iconBrowser
     local previewAt, previewRevision, armor, icon, durability = nil, 0
     local donorCheck, donorChoice, donorFirstPage, donorPicker
+    local iconBrowserOpen, rejectedIcon = false, nil
     local noDonors = "No compatible appearance is available for this armor type and slot."
+    local needIconSupport = "Reconnect to a server with independent inventory icons to publish this draft."
     local statusAt, grantKey
     local awaitingNative = {}
     local unconfirmedGrants = {}
@@ -275,6 +281,10 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         end
     end
 
+    local function CanUseDraftIcon()
+        return not draft.icon or draft.icon == 0 or (independentAppearanceAvailable and rejectedIcon ~= draft.icon)
+    end
+
     local function UpdateControls()
         local editing = not not draft
         local published = not editing and selected and selected.library == "CUSTOM" and detail
@@ -283,10 +293,21 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         preview:SetEnabled(editing or selected ~= nil)
         publish:SetText(job and (job.stage == "retry" and "Retry Publish" or "Publishing…") or "Publish")
         publish:SetEnabled(editing and ((job and job.stage == "retry")
-            or (not job and (not donorBrowserAvailable or donorChoice ~= nil))) or false)
+            or (not job and (not donorBrowserAvailable or donorChoice ~= nil) and CanUseDraftIcon())) or false)
         cancel:SetEnabled(editing and not job)
         grant:SetEnabled(not not published and not grantKey and not job and NativeReady(detail.id))
         inspector:SetLocked(job ~= nil)
+    end
+
+    local function ShowItem()
+        if detail then
+            inspector:ShowItem(detail)
+            if independentAppearanceAvailable and detail.donor and detail.donor > 0 then
+                inspector:SetDonorStatus(Plain(detail.name))
+            end
+        else
+            inspector:Clear()
+        end
     end
 
     local function Select(item)
@@ -298,19 +319,32 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         if not draft then
             pinned, hovering = false, false
             HideTooltip()
-            if detail then inspector:ShowItem(detail) else inspector:Clear() end
+            ShowItem()
         end
         UpdateControls()
     end
 
     local function RefreshDraftPreview()
         previewRevision = previewRevision + 1
-        armor, icon, durability = nil, donorChoice and donorChoice.icon, nil
-        previewAt = (not donorBrowserAvailable or donorChoice) and GetTime() + .22 or nil
+        armor, icon, durability = nil, draft.icon or (donorChoice and donorChoice.icon), nil
+        previewAt = CanUseDraftIcon() and (not donorBrowserAvailable or donorChoice) and GetTime() + .22 or nil
         inspector:SetPreview(armor, icon)
         RenderTooltip()
         UpdateControls()
         Schedule(.22)
+    end
+
+    local function SetDraftIcon(id)
+        draft.icon, rejectedIcon = id, nil
+        inspector:SetDraftIcon(id)
+        if iconBrowser then iconBrowser:SetSelection(id) end
+    end
+
+    local function ShowIconBrowser(show)
+        iconBrowserOpen = show
+        inspector:SetIconBrowserOpen(show)
+        iconBrowser:SetActive(active and show)
+        if show then iconBrowser:SetSelection(draft.icon) end
     end
 
     local function ShowDonorPage(page, offset, history, message)
@@ -349,6 +383,8 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
     local function UseDonor(row)
         if not inspector:SetDraftDonor(row.id) then return false end
         draft.donor, donorChoice = row.id, row
+        -- A new draft borrows its first icon once. Later donor changes affect only equipment.
+        if independentAppearanceAvailable and (not draft.icon or draft.icon == 0) then SetDraftIcon(row.icon) end
         inspector:SetDonorStatus(Plain(row.name))
         notice("")
         RefreshDraftPreview()
@@ -372,6 +408,7 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         end
     end, function(offset)
         if not draft or job or not donorBrowserAvailable then return end
+        if iconBrowserOpen then ShowIconBrowser(false) end
         if offset == nil and donorPicker then
             ShowDonorPage()
             return
@@ -399,7 +436,12 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
                 return
             end
         end
-    end, donorBrowserAvailable)
+    end, donorBrowserAvailable, function()
+        if not draft or job or not independentAppearanceAvailable then return end
+        if donorPicker then ShowDonorPage() end
+        ShowIconBrowser(not iconBrowserOpen)
+        Schedule()
+    end, independentAppearanceAvailable)
 
     local function Send(operation, args, onReply)
         if not active or inFlight then return false end
@@ -412,16 +454,26 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         return accepted
     end
 
-    browser = editor.CreateItemBrowser(left, function(operation, args, onReply)
+    local function RequestBrowser(operation, args, onReply)
         if (job and job.stage ~= "retry") or (detailStep and not draft)
             or (not job and (donorCheck or (donorPicker and donorPicker.loading)))
             or (previewAt and previewAt <= GetTime()) then return false end
         return Send(operation, args, onReply)
-    end, Select)
+    end
+    browser = editor.CreateItemBrowser(left, RequestBrowser, Select)
+    iconBrowser = editor.CreateItemIconBrowser(inspector:GetIconBrowserParent(), RequestBrowser, function(choice)
+        if not draft or job or not iconBrowserOpen or not independentAppearanceAvailable then return end
+        SetDraftIcon(choice.id)
+        ShowIconBrowser(false)
+        notice("")
+        RefreshDraftPreview()
+    end)
 
     local function StartDraft(source)
         pinned, hovering = false, false
         HideTooltip()
+        ShowIconBrowser(false)
+        rejectedIcon = nil
         notice("")
         inspector:ShowDraft(source)
         Change(source)
@@ -429,6 +481,8 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
 
     local function EndDraft()
         draft, previewAt = nil, nil
+        ShowIconBrowser(false)
+        rejectedIcon = nil
         donorCheck, donorChoice, donorFirstPage = nil, nil, nil
         if donorBrowserAvailable then
             ShowDonorPage()
@@ -437,7 +491,7 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         previewRevision = previewRevision + 1
         pinned, hovering = false, false
         HideTooltip()
-        if detail then inspector:ShowItem(detail) else inspector:Clear() end
+        ShowItem()
         UpdateControls()
     end
 
@@ -485,6 +539,7 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
             -- The server rejected the submitted payload before committing this draft.
             job, statusAt = nil, nil
             WoWEditorItemPublication[storageKey] = nil
+            if value == "INVALID_ICON" then rejectedIcon = draft.icon end
             notice(ErrorText(value, "The server rejected this draft. Check the fields and try again."))
             UpdateControls()
         end
@@ -494,6 +549,10 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         local stage = job.stage
         local key = job.key
         if stage == "retry" then return end
+        if stage ~= "status" and not independentAppearanceAvailable and (job.draft.icon or 0) > 0 then
+            Retry(needIconSupport)
+            return true
+        end
         local operation, args
         if stage == "status" then
             local wait = (statusAt or 0) - GetTime()
@@ -572,7 +631,7 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
                     detail = ReadDetail(row, value)
                     if detail then
                         detailStep = "text"
-                        inspector:ShowItem(detail)
+                        ShowItem()
                         RequestNative(row.id)
                     else
                         notice("The server returned an invalid item detail.")
@@ -585,7 +644,7 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
                             if record.library == detail.library then details[id] = nil end
                         end
                         details[row.id] = detail
-                        inspector:ShowItem(detail)
+                        ShowItem()
                     else
                         notice("The server returned invalid flavor text.")
                     end
@@ -615,6 +674,9 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
                             inspector:SetDonorStatus(errors.INVALID_APPEARANCE)
                             inspector:SetPreview(nil, nil)
                             UpdateControls()
+                        elseif independentAppearanceAvailable and value == "INVALID_ICON" then
+                            rejectedIcon = draft.icon
+                            UpdateControls()
                         end
                         notice(ErrorText(value, "Could not calculate the native armor preview."))
                     end
@@ -623,7 +685,8 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
                 return
             end
         end
-        browser:Pump()
+        if iconBrowserOpen then iconBrowser:Pump() end
+        if not inFlight then browser:Pump() end
     end
 
     function maker:FinishEditing()
@@ -643,6 +706,22 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         RefreshDraftPreview()
     end
 
+    function maker:SetIndependentAppearanceAvailable(value)
+        value = not not value
+        if independentAppearanceAvailable == value then return end
+        independentAppearanceAvailable = value
+        inspector:SetIndependentAppearanceAvailable(value)
+        if not value and iconBrowserOpen then ShowIconBrowser(false) end
+        if not draft then
+            ShowItem()
+            return
+        end
+        rejectedIcon = nil
+        if value and donorChoice and (not draft.icon or draft.icon == 0) then SetDraftIcon(donorChoice.icon) end
+        if not CanUseDraftIcon() then notice(needIconSupport) end
+        RefreshDraftPreview()
+    end
+
     function maker:SetActive(value)
         if active == value then return end
         active = value
@@ -651,6 +730,7 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
             HideTooltip()
         end
         browser:SetActive(active)
+        iconBrowser:SetActive(active and iconBrowserOpen)
         if active then self:Pump() end
     end
 
@@ -663,6 +743,7 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
         local cloneDraft = CopyDraft(detail)
         cloneDraft.name = NameForDraft(cloneDraft.name)
         cloneDraft.flavor = cloneDraft.flavor:gsub("[%c|]", "")
+        if not independentAppearanceAvailable then cloneDraft.icon = nil end
         StartDraft(cloneDraft)
     end)
     preview:SetScript("OnEnter", function()
@@ -692,11 +773,13 @@ function editor.CreateItemMaker(parent, request, notice, donorBrowserAvailable)
             job.stage, job.replayed, statusAt = "status", false, nil
         else
             if donorBrowserAvailable and not donorChoice then return end
+            if not CanUseDraftIcon() then return end
             local snapshot = CopyDraft(draft)
             if not snapshot.name:find("%S") then notice(errors.INVALID_NAME); return end
             job = { key = Token(), draft = snapshot, stage = "name" }
             WoWEditorItemPublication[storageKey] = { key = job.key, draft = snapshot }
         end
+        ShowIconBrowser(false)
         notice("Publishing item…")
         UpdateControls()
         maker:Pump()

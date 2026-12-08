@@ -153,6 +153,8 @@ private:
             return WoWEditor::ItemCatalog::Read(player, request.Arguments);
         if (request.Operation == "ITEM_DONORS")
             return WoWEditor::ItemCatalog::ReadDonors(player, request.Arguments);
+        if (request.Operation == "ITEM_ICONS")
+            return WoWEditor::ItemCatalog::ReadIcons(player, request.Arguments);
         return WoWEditor::ItemMaker::Handle(player, request.Operation, request.Arguments);
     }
 

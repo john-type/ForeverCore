@@ -23,6 +23,7 @@ struct ArmorDraft
     std::optional<uint16> Durability;
     uint32 SellPrice = 0;
     std::array<uint32, 5> Attributes{}; // Strength, Agility, Stamina, Intellect, Spirit.
+    uint32 IconFileDataID = 0;
 };
 
 struct CompiledArmor
@@ -33,6 +34,7 @@ struct CompiledArmor
     // Owns the strings referenced by Sparse's localized fields.
     std::shared_ptr<void const> Text;
     uint32 Armor;
+    uint32 IconOverrideFileDataID = 0;
 };
 
 struct ArmorDonor
@@ -47,6 +49,7 @@ struct ArmorDonor
 bool IsSupportedArmorType(uint32 subclass, uint32 slot);
 std::optional<ArmorDonor> FindArmorDonor(uint32 itemId);
 std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& error);
+std::string CanonicalArmorDraft(ArmorDraft const& draft, CompiledArmor const& rows);
 }
 
 #endif
