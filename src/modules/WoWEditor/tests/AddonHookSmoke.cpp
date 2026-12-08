@@ -16,10 +16,16 @@ unsigned CombatReads = 0;
 unsigned PlacementCalls = 0;
 unsigned CleanupCalls = 0;
 unsigned WorldCalls = 0;
+unsigned ItemCatalogInitializations = 0;
+unsigned ItemCatalogReads = 0;
+unsigned ItemMakerRegistrations = 0;
+unsigned ItemMakerUpdates = 0;
 bool SpawnStatsAvailable = false;
 bool CorpseDecayAvailable = false;
 bool SpawnNameAvailable = false;
 bool SpawnStatRangesAvailable = false;
+bool ItemMakerAvailable = false;
+bool ItemCatalogReady = false;
 std::function<void(WoWEditor::CatalogReply)> RespawnCallback;
 
 void TestNameProbe()
@@ -297,6 +303,26 @@ bool CanSaveName() { return SpawnNameAvailable; }
 void Update() { ++WorldCalls; }
 }
 
+namespace WoWEditor::ItemCatalog
+{
+bool Ready() { return ItemCatalogReady; }
+void Initialize() { ++ItemCatalogInitializations; }
+CatalogReply Read(Player const&, std::string_view arguments)
+{
+    ++ItemCatalogReads;
+    assert(arguments == "ORIGINAL|0|0|Oakwood%2C%20Gloves" || arguments == "CUSTOM|0|0|");
+    return { true, "0|0|1" };
+}
+}
+
+namespace WoWEditor::ItemMaker
+{
+bool Available() { return ItemMakerAvailable; }
+void Update() { ++ItemMakerUpdates; }
+}
+
+void AddSC_wow_editor_item_maker() { ++ItemMakerRegistrations; }
+
 int main()
 {
     AddSC_wow_editor();
@@ -306,6 +332,7 @@ int main()
     WorldScript::Script->OnWorldInitialized();
     WorldScript::Script->OnBeforeMapsUpdate(0);
     assert(WorldCalls == 3);
+    assert(ItemMakerRegistrations == 1 && ItemCatalogInitializations == 1 && ItemMakerUpdates == 1);
     WorldScript::Script->OnAfterReload("reload config");
     assert(WorldCalls == 3);
     WorldScript::Script->OnAfterReload("reload creature_template");
@@ -552,6 +579,52 @@ int main()
     PlayerScript::Script->OnLogout(&sender);
     deliver(CHAT_MSG_WHISPER, "WoWEditor", combatRange, &sender);
     assert(session.LastReply == "R|1|abcdabcf|OK|0.2.6|589|14|16|15|1550|2054|2000|1|1" && PlacementCalls == beforeRange + 2);
+
+    std::string const itemCapabilities = "Q|1|abcd123a|GET_ITEM_MAKER_CAPABILITIES";
+    std::string const itemCatalog = "Q|1|abcd123b|ITEM_CATALOG|ORIGINAL|0|0|Oakwood%2C%20Gloves";
+    auto expectItemUnavailable = [&](std::string_view reason)
+    {
+        deliver(CHAT_MSG_WHISPER, "WoWEditor", itemCapabilities, &sender);
+        assert(session.LastReply == "R|1|abcd123a|ERR|0.2.6|" + std::string(reason));
+        deliver(CHAT_MSG_WHISPER, "WoWEditor", itemCatalog, &sender);
+        assert(session.LastReply == "R|1|abcd123b|ERR|0.2.6|" + std::string(reason) && ItemCatalogReads == 0);
+    };
+    expectItemUnavailable("FORBIDDEN");
+    session.CanAddItem = true;
+    session.Security = 0;
+    expectItemUnavailable("FORBIDDEN");
+    session.Security = SEC_GAMEMASTER;
+    ConfigState.Enabled = false;
+    expectItemUnavailable("DISABLED");
+    ConfigState.Enabled = true;
+    expectItemUnavailable("ITEM_MAKER_UNAVAILABLE");
+    ItemMakerAvailable = true;
+    expectItemUnavailable("ITEM_MAKER_UNAVAILABLE");
+    ItemCatalogReady = true;
+
+    unsigned const beforeItemTraffic = session.Sent;
+    deliver(CHAT_MSG_PARTY, "WoWEditor", itemCatalog, &sender);
+    deliver(CHAT_MSG_WHISPER, "AnotherAddon", itemCatalog, &sender);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", itemCatalog, &other);
+    assert(session.Sent == beforeItemTraffic && ItemCatalogReads == 0);
+
+    session.CanAddNpc = false;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", itemCapabilities, &sender);
+    assert(session.LastReply == "R|1|abcd123a|OK|0.2.6|ITEM_CATALOG");
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", itemCatalog, &sender);
+    assert(session.LastReply == "R|1|abcd123b|OK|0.2.6|0|0|1" && ItemCatalogReads == 1);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", hello, &sender);
+    assert(session.LastReply == "R|1|abcd1234|ERR|0.2.6|FORBIDDEN");
+    session.CanAddNpc = true;
+    unsigned const beforeCreatureCatalog = CatalogCalls;
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd1234|NPC_CATALOG|0|", &sender);
+    assert(session.LastReply == "R|1|abcd1234|OK|0.2.6|0|1|1,Wolf" && CatalogCalls == beforeCreatureCatalog + 1);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", itemCatalog, &sender);
+    assert(session.LastReply == "R|1|abcd123b|ERR|0.2.6|RATE_LIMITED" && ItemCatalogReads == 1);
+    PlayerScript::Script->OnLogout(&sender);
+    deliver(CHAT_MSG_WHISPER, "WoWEditor", "Q|1|abcd123c|ITEM_CATALOG|CUSTOM|0|0|", &sender);
+    assert(session.LastReply == "R|1|abcd123c|OK|0.2.6|0|0|1" && ItemCatalogReads == 2);
+
     delete PlayerScript::Script;
     delete WorldScript::Script;
     delete CommandScript::Script;

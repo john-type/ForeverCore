@@ -1,7 +1,18 @@
 -- Use only for a successful installation after every item 399589 instance is gone.
 START TRANSACTION;
 SET @briarwood_item = 399589;
-SET @briarwood_owned = (
+SET @briarwood_hotfix_removed = 0;
+-- The legacy remover also works before Item Maker has been installed.
+SET @briarwood_managed = 1;
+SET @briarwood_guard_sql = IF(
+    EXISTS (SELECT 1 FROM `information_schema`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'woweditor_item'),
+    'SET @briarwood_managed = EXISTS (SELECT 1 FROM `woweditor_item` WHERE `itemId` = @briarwood_item)',
+    'SET @briarwood_managed = 0');
+PREPARE briarwood_guard FROM @briarwood_guard_sql;
+EXECUTE briarwood_guard;
+DEALLOCATE PREPARE briarwood_guard;
+
+SET @briarwood_owned = NOT @briarwood_managed AND (
     EXISTS (SELECT 1 FROM `item` WHERE `ID` = @briarwood_item AND `VerifiedBuild` = 71037
         AND `ClassID` = 4 AND `SubclassID` = 2 AND `InventoryType` = 10 AND `IconFileDataID` = 132955)
     AND EXISTS (SELECT 1 FROM `item_sparse` WHERE `ID` = @briarwood_item AND `VerifiedBuild` = 71037
@@ -26,6 +37,10 @@ DELETE FROM `item_modified_appearance` WHERE @briarwood_owned AND `ID` = @briarw
 DELETE FROM `item_sparse` WHERE @briarwood_owned AND `ID` = @briarwood_item AND `VerifiedBuild` = 71037;
 DELETE FROM `item` WHERE @briarwood_owned AND `ID` = @briarwood_item AND `VerifiedBuild` = 71037;
 COMMIT;
+SET @briarwood_hotfix_removed = @briarwood_owned;
 
-SELECT IF(@briarwood_owned, 'Removed Briarwood Gloves hotfixes (399589).',
-    'Blocked: Briarwood hotfix ownership could not be confirmed. Nothing changed.') AS `BriarwoodGloves`;
+SELECT CASE
+    WHEN @briarwood_managed THEN 'Blocked: Item Maker manages Briarwood Gloves. Nothing changed.'
+    WHEN @briarwood_owned THEN 'Removed Briarwood Gloves hotfixes (399589).'
+    ELSE 'Blocked: Briarwood hotfix ownership could not be confirmed. Nothing changed.'
+END AS `BriarwoodGloves`;

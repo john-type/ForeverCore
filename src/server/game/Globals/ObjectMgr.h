@@ -44,6 +44,7 @@
 #include <iterator>
 #include <map>
 #include <optional>
+#include <shared_mutex>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1123,6 +1124,7 @@ class TC_GAME_API ObjectMgr
         ItemTemplate const* GetItemTemplate(uint32 entry) const;
         // World-thread publication. The immutable DB2 records must outlive the template.
         ItemTemplate const* PublishRuntimeItemTemplate(ItemEntry const& basic, ItemSparseEntry const& sparse, uint16 expectedMaxDurability);
+        ItemTemplate const* PublishManagedItemTemplate(ItemEntry const& basic, ItemSparseEntry const& sparse, std::optional<uint16> durabilityOverride);
         ItemTemplateContainer const& GetItemTemplateStore() const { return _itemTemplateStore; }
 
         InstanceTemplateContainer const& GetInstanceTemplates() const { return _instanceTemplateStore; }
@@ -1340,6 +1342,7 @@ class TC_GAME_API ObjectMgr
         void LoadItemTemplates();
         void LoadItemTemplateAddon();
         void LoadClassicItemDurability();
+        void LoadWoWEditorItemDurability();
         void LoadClassicItemDamage();
         void LoadItemScriptNames();
         void LoadQuestTemplateLocale();
@@ -1962,8 +1965,10 @@ class TC_GAME_API ObjectMgr
         std::unordered_map<int32 /*choiceId*/, PlayerChoice> _playerChoices;
 
         ItemTemplateContainer _itemTemplateStore;
-        std::optional<ItemTemplate> _runtimeItemTemplate;
-        std::atomic<ItemTemplate const*> _publishedRuntimeItemTemplate{ nullptr };
+        ItemTemplate const* PublishRuntimeItemTemplate(ItemEntry const& basic, ItemSparseEntry const& sparse,
+            std::optional<uint16> durabilityOverride, std::optional<uint16> expectedMaxDurability);
+        mutable std::shared_mutex _runtimeItemTemplatesMutex;
+        ItemTemplateContainer _runtimeItemTemplates;
         QuestTemplateLocaleContainer _questTemplateLocaleStore;
         QuestObjectivesLocaleContainer _questObjectivesLocaleStore;
         QuestOfferRewardLocaleContainer _questOfferRewardLocaleStore;

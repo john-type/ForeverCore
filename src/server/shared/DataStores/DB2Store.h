@@ -23,6 +23,9 @@
 #include "DBStorageIterator.h"
 #include <atomic>
 #include <memory>
+#include <shared_mutex>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 class ByteBuffer;
@@ -45,7 +48,7 @@ public:
     bool HasRecord(uint32 id) const { return LookupRecord(id) != nullptr; }
     bool CanRegisterRuntimeRecord(uint32 id) const
     {
-        return id && !HasRecord(id) && !_runtimeRecord.load(std::memory_order_acquire);
+        return id && !HasRecord(id);
     }
     void WriteRecord(uint32 id, LocaleConstant locale, ByteBuffer& buffer) const;
     void EraseRecord(uint32 id) { if (id < _indexTableSize) _indexTable[id] = nullptr; }
@@ -61,21 +64,15 @@ public:
     void LoadStringsFromDB(LocaleConstant locale);
 
 protected:
-    struct RuntimeRecord
-    {
-        uint32 Id;
-        char const* Data;
-    };
+    bool RegisterRuntimeRecordData(uint32 id, std::shared_ptr<char const> data);
 
     char const* LookupRecord(uint32 id) const
     {
         if (id < _indexTableSize && _indexTable[id])
             return _indexTable[id];
-        RuntimeRecord const* record = _runtimeRecord.load(std::memory_order_acquire);
-        return record && record->Id == id ? record->Data : nullptr;
+        return _hasRuntimeRecords.load(std::memory_order_acquire) ? LookupRuntimeRecord(id) : nullptr;
     }
 
-    std::atomic<RuntimeRecord const*> _runtimeRecord{ nullptr };
     uint32 _tableHash;
     uint32 _layoutHash;
     std::string _fileName;
@@ -89,6 +86,13 @@ protected:
     uint32 _minId;
 
     friend class UnitTestDataLoader;
+
+private:
+    char const* LookupRuntimeRecord(uint32 id) const;
+
+    mutable std::shared_mutex _runtimeRecordsMutex;
+    std::unordered_map<uint32, std::shared_ptr<char const>> _runtimeRecords;
+    std::atomic<bool> _hasRuntimeRecords{ false };
 };
 
 template <class T> requires (std::is_standard_layout_v<T> && std::is_trivially_copyable_v<T>)
@@ -101,16 +105,18 @@ public:
 
     T const* LookupEntry(uint32 id) const { return reinterpret_cast<T const*>(LookupRecord(id)); }
 
-    // One immutable record can be published by the world thread. Its strings must
-    // outlive this store. Existing records and startup iteration remain stable.
-    T const* RegisterRuntimeRecord(T const& value)
+    // Runtime records are immutable and excluded from startup iteration. Keep
+    // externally allocated strings alive by passing their unchanged owner here.
+    T const* RegisterRuntimeRecord(T const& value, std::shared_ptr<void const> stringLifetime = {})
     {
         if (!CanRegisterRuntimeRecord(value.ID))
             return nullptr;
 
-        _runtimeEntry = std::make_unique<RuntimeEntry>(value);
-        _runtimeRecord.store(&_runtimeEntry->Index, std::memory_order_release);
-        return &_runtimeEntry->Value;
+        auto record = std::make_shared<RuntimeEntry>(value, std::move(stringLifetime));
+        T const* entry = &record->Value;
+        if (!RegisterRuntimeRecordData(value.ID, std::shared_ptr<char const>(std::move(record), reinterpret_cast<char const*>(entry))))
+            return nullptr;
+        return entry;
     }
     T const* AssertEntry(uint32 id) const
     {
@@ -125,13 +131,11 @@ public:
 private:
     struct RuntimeEntry
     {
-        explicit RuntimeEntry(T const& value) : Value(value), Index{ value.ID, reinterpret_cast<char const*>(&Value) } { }
+        RuntimeEntry(T const& value, std::shared_ptr<void const> stringLifetime) : Value(value), StringLifetime(std::move(stringLifetime)) { }
 
         T const Value;
-        RuntimeRecord const Index;
+        std::shared_ptr<void const> const StringLifetime;
     };
-
-    std::unique_ptr<RuntimeEntry> _runtimeEntry;
 };
 
 #endif

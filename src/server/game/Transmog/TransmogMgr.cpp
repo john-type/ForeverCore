@@ -25,7 +25,8 @@
 #include "Player.h"
 #include "TransmogrificationPackets.h"
 #include "Util.h"
-#include <atomic>
+#include <mutex>
+#include <shared_mutex>
 
 namespace
 {
@@ -55,7 +56,8 @@ struct TransmogOutfitSlotInfo
 };
 
 std::unordered_map<std::pair<uint32 /*itemId*/, uint32 /*appearanceMod*/>, ItemModifiedAppearanceEntry const*> ItemModifiedAppearancesByItem;
-std::atomic<ItemModifiedAppearanceEntry const*> RuntimeItemAppearance = nullptr;
+std::unordered_map<uint32, ItemModifiedAppearanceEntry const*> RuntimeItemAppearancesByItem;
+std::shared_mutex RuntimeItemAppearancesMutex;
 std::unordered_map<uint32, TransmogIllusionEntry const*> TransmogIllusionBySpellItemEnchantment;
 std::unordered_map<uint32, Trinity::Containers::FlatSet<TransmogSetEntry const*>> TransmogSetsByItemModifiedAppearance;
 std::vector<TransmogSetItemEntry const*> TransmogSetItemsByTransmogSet;
@@ -281,8 +283,11 @@ void TransmogMgr::Load()
 
 bool TransmogMgr::CanRegisterRuntimeItemAppearance(uint32 itemId)
 {
-    return itemId && !ItemModifiedAppearancesByItem.contains({ itemId, 0 })
-        && !RuntimeItemAppearance.load(std::memory_order_acquire);
+    if (!itemId || ItemModifiedAppearancesByItem.contains({ itemId, 0 }))
+        return false;
+
+    std::shared_lock lock(RuntimeItemAppearancesMutex);
+    return !RuntimeItemAppearancesByItem.contains(itemId);
 }
 
 bool TransmogMgr::RegisterRuntimeItemAppearance(ItemModifiedAppearanceEntry const& record)
@@ -290,8 +295,8 @@ bool TransmogMgr::RegisterRuntimeItemAppearance(ItemModifiedAppearanceEntry cons
     if (!record.ID || record.ItemAppearanceModifierID || !CanRegisterRuntimeItemAppearance(record.ItemID))
         return false;
 
-    ItemModifiedAppearanceEntry const* previous = nullptr;
-    return RuntimeItemAppearance.compare_exchange_strong(previous, &record, std::memory_order_release, std::memory_order_relaxed);
+    std::unique_lock lock(RuntimeItemAppearancesMutex);
+    return RuntimeItemAppearancesByItem.try_emplace(record.ItemID, &record).second;
 }
 
 ItemModifiedAppearanceEntry const* TransmogMgr::GetItemModifiedAppearance(uint32 itemId, uint32 appearanceModId)
@@ -308,8 +313,8 @@ ItemModifiedAppearanceEntry const* TransmogMgr::GetDefaultItemModifiedAppearance
     if (ItemModifiedAppearanceEntry const* appearance = Trinity::Containers::MapGetValuePtr(ItemModifiedAppearancesByItem, { itemId, 0 }))
         return appearance;
 
-    ItemModifiedAppearanceEntry const* runtime = RuntimeItemAppearance.load(std::memory_order_acquire);
-    return runtime && runtime->ItemID == itemId ? runtime : nullptr;
+    std::shared_lock lock(RuntimeItemAppearancesMutex);
+    return Trinity::Containers::MapGetValuePtr(RuntimeItemAppearancesByItem, itemId);
 }
 
 TransmogIllusionEntry const* TransmogMgr::GetTransmogIllusionForSpellItemEnchantment(uint32 spellItemEnchantmentId)

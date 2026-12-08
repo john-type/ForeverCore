@@ -4,13 +4,13 @@
 #include <string>
 
 static std::string Reply(std::string_view message, bool enabled = true, bool authorized = true, bool spawnStatsAvailable = false,
-    bool spawnNameAvailable = false, bool spawnStatRangesAvailable = false)
+    bool spawnNameAvailable = false, bool spawnStatRangesAvailable = false, bool itemMakerAvailable = false)
 {
     auto const request = WoWEditor::ParseRequest(message);
     if (!request)
         return {};
     return WoWEditor::FormatReply(*request,
-        WoWEditor::GetReply(*request, enabled, authorized, spawnStatsAvailable, spawnNameAvailable, spawnStatRangesAvailable));
+        WoWEditor::GetReply(*request, enabled, authorized, spawnStatsAvailable, spawnNameAvailable, spawnStatRangesAvailable, itemMakerAvailable));
 }
 
 int main()
@@ -52,6 +52,19 @@ int main()
     assert(Reply(rangeCapabilities, false, true, true, true, true) == "R|1|0123abcd|ERR|0.2.6|DISABLED");
     assert(Reply("Q|1|0123abcd|GET_STAT_RANGE_CAPABILITIES|extra") == "R|1|0123abcd|ERR|0.2.6|BAD_REQUEST");
     assert(Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES", true, true, true, true, true) == capabilities + ",NPC_STATS");
+    constexpr std::string_view itemCapabilities = "Q|1|0123abcd|GET_ITEM_MAKER_CAPABILITIES";
+    assert(Reply(itemCapabilities) == "R|1|0123abcd|ERR|0.2.6|ITEM_MAKER_UNAVAILABLE");
+    assert(Reply(itemCapabilities, true, true, false, false, false, true) == "R|1|0123abcd|OK|0.2.6|ITEM_CATALOG");
+    assert(Reply(itemCapabilities, false, true, false, false, false, true) == "R|1|0123abcd|ERR|0.2.6|DISABLED");
+    assert(Reply(itemCapabilities, true, false, false, false, false, true) == "R|1|0123abcd|ERR|0.2.6|FORBIDDEN");
+    assert(Reply("Q|1|0123abcd|GET_ITEM_MAKER_CAPABILITIES|extra") == "R|1|0123abcd|ERR|0.2.6|BAD_REQUEST");
+    assert(Reply("Q|1|0123abcd|GET_EDITOR_CAPABILITIES", true, true, true, true, true, true) == capabilities + ",NPC_STATS");
+    auto const itemCatalog = WoWEditor::ParseRequest("Q|1|0123abcd|ITEM_CATALOG|ORIGINAL|0|0|Oakwood%2C%20Gloves");
+    assert(itemCatalog && itemCatalog->Error.empty() && itemCatalog->Arguments == "ORIGINAL|0|0|Oakwood%2C%20Gloves"
+        && WoWEditor::GetRoute(itemCatalog->Operation) == WoWEditor::Route::ItemCatalog);
+    assert(Reply("Q|1|0123abcd|ITEM_CATALOG") == "R|1|0123abcd|ERR|0.2.6|BAD_REQUEST");
+    assert(Reply(std::string("Q|1|0123abcd|ITEM_CATALOG|CUSTOM|0|0|") + std::string(240, 'A')) == "R|1|0123abcd|ERR|0.2.6|BAD_REQUEST");
+
     auto const inspect = WoWEditor::ParseRequest("Q|1|0123abcd|NPC_INSPECT|448|COMBAT|0");
     assert(inspect && inspect->Error.empty() && inspect->Arguments == "448|COMBAT|0"
         && WoWEditor::GetRoute(inspect->Operation) == WoWEditor::Route::Catalog);

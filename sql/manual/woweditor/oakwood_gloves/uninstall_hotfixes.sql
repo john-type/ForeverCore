@@ -2,7 +2,17 @@
 -- Use the realm's HotfixDatabaseInfo database.
 START TRANSACTION;
 SET @oakwood_item = 399590;
-SET @oakwood_owned = (
+-- The legacy remover also works before Item Maker has been installed.
+SET @oakwood_managed = 1;
+SET @oakwood_guard_sql = IF(
+    EXISTS (SELECT 1 FROM `information_schema`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'woweditor_item'),
+    'SET @oakwood_managed = EXISTS (SELECT 1 FROM `woweditor_item` WHERE `itemId` = @oakwood_item)',
+    'SET @oakwood_managed = 0');
+PREPARE oakwood_guard FROM @oakwood_guard_sql;
+EXECUTE oakwood_guard;
+DEALLOCATE PREPARE oakwood_guard;
+
+SET @oakwood_owned = NOT @oakwood_managed AND (
     EXISTS (SELECT 1 FROM `item` WHERE `ID` = @oakwood_item AND `VerifiedBuild` = 71037
         AND `ClassID` = 4 AND `SubclassID` = 2 AND `InventoryType` = 10 AND `IconFileDataID` = 132939)
     AND EXISTS (SELECT 1 FROM `item_sparse` WHERE `ID` = @oakwood_item AND `VerifiedBuild` = 71037
@@ -37,5 +47,8 @@ DELETE FROM `item_sparse` WHERE @oakwood_owned AND `ID` = @oakwood_item AND `Ver
 DELETE FROM `item` WHERE @oakwood_owned AND `ID` = @oakwood_item AND `VerifiedBuild` = 71037;
 COMMIT;
 
-SELECT IF(@oakwood_owned, 'Removed Oakwood Gloves hotfixes (399590).',
-    'Blocked: Oakwood hotfix ownership could not be confirmed. Nothing changed.') AS `OakwoodGloves`;
+SELECT CASE
+    WHEN @oakwood_managed THEN 'Blocked: Item Maker manages Oakwood Gloves. Nothing changed.'
+    WHEN @oakwood_owned THEN 'Removed Oakwood Gloves hotfixes (399590).'
+    ELSE 'Blocked: Oakwood hotfix ownership could not be confirmed. Nothing changed.'
+END AS `OakwoodGloves`;

@@ -488,8 +488,11 @@ namespace
     DB2Manager::HotfixContainer _hotfixData;
     std::array<HotfixBlobMap, TOTAL_LOCALES> _hotfixBlob;
     constexpr int32 CreatureNamePushBase = 10'000'000;
-    constexpr int32 RuntimeItemPushBase = 27'000'600;
-    constexpr uint32 RuntimeItemUniqueSeedBase = 1'900'000'600;
+    constexpr int32 OakwoodItemPushBase = 27'000'600;
+    constexpr uint32 OakwoodItemUniqueSeedBase = 1'900'000'600;
+    constexpr int32 AuthoredItemFirstPush = 28'000'000;
+    constexpr int32 AuthoredItemLastPush = 28'029'999;
+    std::set<HotfixBlobKey> _itemHotfixRows;
     std::unordered_multimap<uint32 /*tableHash*/, AllowedHotfixOptionalData> _allowedHotfixOptionalData;
     std::array<std::map<HotfixBlobKey, std::vector<DB2Manager::HotfixOptionalData>>, TOTAL_LOCALES> _hotfixOptionalData;
 
@@ -2157,18 +2160,30 @@ void DB2Manager::FlushCreatureSpawnNameHotfixNotifications()
 
 bool DB2Manager::CanRegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask) const
 {
-    if (_runtimeItemHotfixes || !itemId || itemId > uint32(std::numeric_limits<int32>::max()) || !modifiedAppearanceId
-        || modifiedAppearanceId > uint32(std::numeric_limits<int32>::max()) || !localeMask || (localeMask & ~AllHotfixLocales))
+    return CanRegisterRuntimeItemHotfixes(itemId, modifiedAppearanceId, localeMask, OakwoodItemPushBase, OakwoodItemUniqueSeedBase);
+}
+
+bool DB2Manager::CanRegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask,
+    int32 firstPush, uint32 firstSeed) const
+{
+    if (!itemId || itemId > uint32(std::numeric_limits<int32>::max()) || !modifiedAppearanceId
+        || modifiedAppearanceId > uint32(std::numeric_limits<int32>::max()) || !localeMask || (localeMask & ~AllHotfixLocales)
+        || !firstSeed || firstSeed > std::numeric_limits<uint32>::max() - (RuntimeItemHotfixCount - 1)
+        || _runtimeItemHotfixes.contains(itemId))
+        return false;
+
+    if (itemId == OakwoodRuntimeItemId)
+    {
+        if (firstPush != OakwoodItemPushBase || firstSeed != OakwoodItemUniqueSeedBase)
+            return false;
+    }
+    else if (firstPush < AuthoredItemFirstPush || firstPush > AuthoredItemLastPush - int32(RuntimeItemHotfixCount - 1))
         return false;
 
     auto const keys = RuntimeItemHotfixKeys(itemId, modifiedAppearanceId);
     for (std::size_t i = 0; i < keys.size(); ++i)
-        if (!_stores.contains(keys[i].first) || HasHotfixBlob(keys[i]) || _hotfixData.contains(RuntimeItemPushBase + int32(i)))
-            return false;
-
-    for (auto const& [pushId, push] : _hotfixData)
-        if (std::ranges::any_of(push.Records, [&keys](HotfixRecord const& record)
-            { return std::ranges::find(keys, HotfixBlobKey{ record.TableHash, record.RecordID }) != keys.end(); }))
+        if (!_stores.contains(keys[i].first) || HasHotfixBlob(keys[i]) || _itemHotfixRows.contains(keys[i])
+            || _hotfixData.contains(firstPush + int32(i)))
             return false;
 
     return true;
@@ -2176,7 +2191,13 @@ bool DB2Manager::CanRegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAp
 
 bool DB2Manager::RegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask)
 {
-    if (!CanRegisterRuntimeItemHotfixes(itemId, modifiedAppearanceId, localeMask))
+    return RegisterRuntimeItemHotfixes(itemId, modifiedAppearanceId, localeMask, OakwoodItemPushBase, OakwoodItemUniqueSeedBase);
+}
+
+bool DB2Manager::RegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask,
+    int32 firstPush, uint32 firstSeed)
+{
+    if (!CanRegisterRuntimeItemHotfixes(itemId, modifiedAppearanceId, localeMask, firstPush, firstSeed))
         return false;
 
     ItemModifiedAppearanceEntry const* appearance = sItemModifiedAppearanceStore.LookupEntry(modifiedAppearanceId);
@@ -2185,49 +2206,62 @@ bool DB2Manager::RegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppea
         return false;
 
     auto const keys = RuntimeItemHotfixKeys(itemId, modifiedAppearanceId);
-    auto& records = _runtimeItemHotfixes.emplace();
-    for (std::size_t i = 0; i < records.size(); ++i)
+    RuntimeItemHotfixBundle bundle{ {}, ++_runtimeItemHotfixGeneration };
+    for (std::size_t i = 0; i < bundle.Records.size(); ++i)
     {
-        HotfixRecord& record = records[i];
+        HotfixRecord& record = bundle.Records[i];
         record.TableHash = keys[i].first;
         record.RecordID = keys[i].second;
-        record.ID = { RuntimeItemPushBase + int32(i), RuntimeItemUniqueSeedBase + uint32(i) };
+        record.ID = { firstPush + int32(i), firstSeed + uint32(i) };
         record.HotfixStatus = HotfixRecord::Status::Valid;
         record.AvailableLocalesMask = localeMask;
         ApplyHotfixContentIdentity(record);
         InsertHotfixRecord(record);
+        _runtimeItemHotfixParts.emplace(record.ID.PushID, RuntimeItemHotfixPart{ itemId, uint8(i) });
     }
+    _runtimeItemHotfixes.emplace(itemId, std::move(bundle));
     return true;
 }
 
 void DB2Manager::NotifyRuntimeItemHotfixes()
 {
-    if (!_runtimeItemHotfixes)
+    NotifyRuntimeItemHotfixes(OakwoodRuntimeItemId);
+}
+
+void DB2Manager::NotifyRuntimeItemHotfixes(uint32 itemId)
+{
+    auto const item = _runtimeItemHotfixes.find(itemId);
+    if (item == _runtimeItemHotfixes.end())
         return;
 
-    uint32 const locales = _runtimeItemHotfixes->front().AvailableLocalesMask;
+    RuntimeItemHotfixBundle const& bundle = item->second;
+    uint32 const locales = bundle.Records.front().AvailableLocalesMask;
     for (auto const& [accountId, session] : sWorld->GetAllSessions())
     {
-        if (!session->HasSentAvailableHotfixes() || session->_offeredRuntimeItemHotfixes
-            || session->_deliveredRuntimeItemHotfixes == RuntimeItemHotfixMask || !(locales & (1u << session->GetSessionDbcLocale())))
+        if (!session->HasSentAvailableHotfixes() || session->_runtimeItemManifestGeneration >= bundle.Generation
+            || !(locales & (1u << session->GetSessionDbcLocale())))
             continue;
 
-        session->_pendingRuntimeItemHotfixOffer = true;
+        auto const delivery = session->_runtimeItemHotfixDeliveries.find(itemId);
+        if (delivery != session->_runtimeItemHotfixDeliveries.end()
+            && (delivery->second.Offered || delivery->second.Mask == RuntimeItemHotfixMask))
+            continue;
+
+        session->_pendingRuntimeItemHotfixOffers.insert(itemId);
         _runtimeHotfixOffersPending = true;
     }
 }
 
-uint8 DB2Manager::RuntimeItemHotfixBit(HotfixRecord const& record) const
+DB2Manager::RuntimeItemHotfixPart const* DB2Manager::FindRuntimeItemHotfix(HotfixRecord const& record) const
 {
-    if (!_runtimeItemHotfixes || record.ID.PushID < RuntimeItemPushBase
-        || record.ID.PushID >= RuntimeItemPushBase + int32(RuntimeItemHotfixCount))
-        return 0;
+    auto const part = _runtimeItemHotfixParts.find(record.ID.PushID);
+    if (part == _runtimeItemHotfixParts.end())
+        return nullptr;
 
-    std::size_t const index = record.ID.PushID - RuntimeItemPushBase;
-    HotfixRecord const& item = (*_runtimeItemHotfixes)[index];
+    HotfixRecord const& item = _runtimeItemHotfixes.at(part->second.ItemId).Records[part->second.Index];
     if (item.ID != record.ID || item.TableHash != record.TableHash || item.RecordID != record.RecordID)
-        return 0;
-    return uint8(1u << index);
+        return nullptr;
+    return &part->second;
 }
 
 DB2Manager::HotfixRecord const* DB2Manager::GetCreatureSpawnNameHotfix(int32 recordId) const
@@ -2270,8 +2304,10 @@ DB2Manager::HotfixId DB2Manager::InsertNewHotfix(uint32 tableHash, uint32 record
     if (_maxHotfixId >= CreatureNamePushBase + CreatureSpawnName::FirstRecordId - 1
         && _maxHotfixId < CreatureNamePushBase + CreatureSpawnName::LastRecordId)
         _maxHotfixId = CreatureNamePushBase + CreatureSpawnName::LastRecordId;
-    if (_maxHotfixId >= RuntimeItemPushBase - 1 && _maxHotfixId < RuntimeItemPushBase + int32(RuntimeItemHotfixCount) - 1)
-        _maxHotfixId = RuntimeItemPushBase + int32(RuntimeItemHotfixCount) - 1;
+    if (_maxHotfixId >= OakwoodItemPushBase - 1 && _maxHotfixId < OakwoodItemPushBase + int32(RuntimeItemHotfixCount) - 1)
+        _maxHotfixId = OakwoodItemPushBase + int32(RuntimeItemHotfixCount) - 1;
+    if (_maxHotfixId >= AuthoredItemFirstPush - 1 && _maxHotfixId < AuthoredItemLastPush)
+        _maxHotfixId = AuthoredItemLastPush;
     hotfixRecord.ID.PushID = ++_maxHotfixId;
     hotfixRecord.ID.UniqueID = rand32();
     // without this the record went out as Invalid and the client ignored the changed data (nothing used it with notifyClient
@@ -2285,6 +2321,9 @@ DB2Manager::HotfixId DB2Manager::InsertHotfixRecord(HotfixRecord const& hotfixRe
 {
     if (hotfixRecord.TableHash == CreatureSpawnName::TableHash)
         _creatureNameHotfixes.try_emplace(hotfixRecord.RecordID, CreatureNameHotfix{ CreatureNameHotfixState::Other });
+    if (hotfixRecord.TableHash == sItemStore.GetTableHash() || hotfixRecord.TableHash == sItemSparseStore.GetTableHash()
+        || hotfixRecord.TableHash == sItemModifiedAppearanceStore.GetTableHash())
+        _itemHotfixRows.emplace(hotfixRecord.TableHash, hotfixRecord.RecordID);
     HotfixPush& push = _hotfixData[hotfixRecord.ID.PushID];
     push.Records.push_back(hotfixRecord);
     push.AvailableLocalesMask |= hotfixRecord.AvailableLocalesMask;

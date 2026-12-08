@@ -21,6 +21,7 @@ enum class Route
 {
     Control,
     Catalog,
+    ItemCatalog,
     Placement
 };
 
@@ -56,7 +57,7 @@ struct SpawnSaveOptions
 std::optional<Request> ParseRequest(std::string_view payload);
 Route GetRoute(std::string_view operation);
 Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable = false, bool spawnNameAvailable = false,
-    bool spawnStatRangesAvailable = false);
+    bool spawnStatRangesAvailable = false, bool itemMakerAvailable = false);
 std::string FormatReply(Request const& request, Reply const& reply);
 std::optional<Stats::Overrides> ParseLevelOverride(std::string_view field);
 std::optional<Stats::Overrides> ParseStatOverrides(std::string_view arguments, bool allowRanges = false);

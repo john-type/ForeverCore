@@ -80,6 +80,7 @@
 #include "advstd.h"
 #include <G3D/g3dmath.h>
 #include <limits>
+#include <mutex>
 #include <numeric>
 
 ScriptMapMap sEventScripts;
@@ -3952,6 +3953,17 @@ void ObjectMgr::LoadItemTemplates()
 
 ItemTemplate const* ObjectMgr::PublishRuntimeItemTemplate(ItemEntry const& basic, ItemSparseEntry const& sparse, uint16 expectedMaxDurability)
 {
+    return PublishRuntimeItemTemplate(basic, sparse, std::nullopt, expectedMaxDurability);
+}
+
+ItemTemplate const* ObjectMgr::PublishManagedItemTemplate(ItemEntry const& basic, ItemSparseEntry const& sparse, std::optional<uint16> durabilityOverride)
+{
+    return PublishRuntimeItemTemplate(basic, sparse, durabilityOverride, std::nullopt);
+}
+
+ItemTemplate const* ObjectMgr::PublishRuntimeItemTemplate(ItemEntry const& basic, ItemSparseEntry const& sparse,
+    std::optional<uint16> durabilityOverride, std::optional<uint16> expectedMaxDurability)
+{
     if (!sparse.ID || basic.ID != sparse.ID || basic.InventoryType != sparse.InventoryType
         || sparse.InventoryType < 0 || sparse.InventoryType >= MAX_INVTYPE
         || sparse.OverallQualityID < 0 || sparse.OverallQualityID >= MAX_ITEM_QUALITY
@@ -3959,17 +3971,21 @@ ItemTemplate const* ObjectMgr::PublishRuntimeItemTemplate(ItemEntry const& basic
         || _itemTemplateStore.contains(sparse.ID))
         return nullptr;
 
-    if (ItemTemplate const* published = _publishedRuntimeItemTemplate.load(std::memory_order_relaxed))
-        return published->BasicData == &basic && published->ExtendedData == &sparse && published->MaxDurability == expectedMaxDurability ? published : nullptr;
-
     ItemTemplate itemTemplate{};
     InitializeItemTemplate(itemTemplate, &basic, &sparse);
-    if (itemTemplate.MaxDurability != expectedMaxDurability)
+    if (expectedMaxDurability && itemTemplate.MaxDurability != *expectedMaxDurability)
+        return nullptr;
+    if (durabilityOverride)
+        itemTemplate.MaxDurability = *durabilityOverride;
+
+    uint32 const maxDurability = itemTemplate.MaxDurability;
+    std::unique_lock lock(_runtimeItemTemplatesMutex);
+    auto const [iterator, inserted] = _runtimeItemTemplates.try_emplace(sparse.ID, std::move(itemTemplate));
+    ItemTemplate const& published = iterator->second;
+    if (!inserted && (published.BasicData != &basic || published.ExtendedData != &sparse || published.MaxDurability != maxDurability))
         return nullptr;
 
-    ItemTemplate const* published = &_runtimeItemTemplate.emplace(std::move(itemTemplate));
-    _publishedRuntimeItemTemplate.store(published, std::memory_order_release);
-    return published;
+    return &published;
 }
 
 void ObjectMgr::LoadItemTemplateAddon()
@@ -4038,6 +4054,44 @@ void ObjectMgr::LoadClassicItemDurability()
     } while (result->NextRow());
 
     TC_LOG_INFO("server.loading", ">> Loaded {} classic item durabilities in {} ms", count, GetMSTimeDiffToNow(oldMSTime));
+}
+
+void ObjectMgr::LoadWoWEditorItemDurability()
+{
+    // Managed definitions can outlive the editor module and its configuration.
+    QueryResult schema = HotfixDatabase.Query("SELECT COUNT(*) = 3 FROM information_schema.columns "
+        "WHERE table_schema = DATABASE() AND table_name = 'woweditor_item' "
+        "AND column_name IN ('itemId', 'appearanceId', 'durabilityOverride')");
+    if (!schema || !schema->Fetch()[0].GetUInt64())
+        return;
+
+    QueryResult rows = HotfixDatabase.Query("SELECT itemId, appearanceId, durabilityOverride FROM woweditor_item WHERE durabilityOverride IS NOT NULL");
+    if (!rows)
+        return;
+
+    do
+    {
+        Field const* fields = rows->Fetch();
+        uint64 const itemId = fields[0].GetUInt64();
+        uint64 const appearanceId = fields[1].GetUInt64();
+        uint64 const maxDurability = fields[2].GetUInt64();
+        constexpr uint64 MaxRecordId = std::numeric_limits<int32>::max();
+        if (!itemId || itemId > MaxRecordId || !appearanceId || appearanceId > MaxRecordId || maxDurability > std::numeric_limits<uint16>::max())
+        {
+            TC_LOG_ERROR("sql.sql", "Ignoring invalid WoWEditor durability for item {}", itemId);
+            continue;
+        }
+
+        ItemTemplate* item = Trinity::Containers::MapGetValuePtr(_itemTemplateStore, uint32(itemId));
+        ItemModifiedAppearanceEntry const* appearance = sItemModifiedAppearanceStore.LookupEntry(uint32(appearanceId));
+        if (!item || !appearance || appearance->ItemID != itemId || appearance->ItemAppearanceModifierID)
+        {
+            TC_LOG_ERROR("sql.sql", "Ignoring WoWEditor durability for item {} with a missing or mismatched item appearance {}", itemId, appearanceId);
+            continue;
+        }
+
+        item->MaxDurability = uint16(maxDurability);
+    } while (rows->NextRow());
 }
 
 // Classic 1.60: vanilla weapon damage. The item level tables (ItemDamageOneHand/TwoHand) give vanilla damage for melee weapons only;
@@ -4118,8 +4172,8 @@ ItemTemplate const* ObjectMgr::GetItemTemplate(uint32 entry) const
     if (ItemTemplate const* itemTemplate = Trinity::Containers::MapGetValuePtr(_itemTemplateStore, entry))
         return itemTemplate;
 
-    ItemTemplate const* published = _publishedRuntimeItemTemplate.load(std::memory_order_acquire);
-    return published && published->GetId() == entry ? published : nullptr;
+    std::shared_lock lock(_runtimeItemTemplatesMutex);
+    return Trinity::Containers::MapGetValuePtr(_runtimeItemTemplates, entry);
 }
 
 void ObjectMgr::LoadVehicleTemplateAccessories()

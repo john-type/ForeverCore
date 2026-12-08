@@ -141,6 +141,8 @@ std::optional<Stats::Overrides> ParseLevelSpec(std::string_view field, bool allo
 
 Route GetRoute(std::string_view operation)
 {
+    if (operation == "ITEM_CATALOG")
+        return Route::ItemCatalog;
     if (std::ranges::find(CatalogOperations, operation) != CatalogOperations.end())
         return Route::Catalog;
     if (std::ranges::find(PlacementOperations, operation) != PlacementOperations.end())
@@ -193,7 +195,7 @@ std::optional<Request> ParseRequest(std::string_view payload)
 }
 
 Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawnStatsAvailable, bool spawnNameAvailable,
-    bool spawnStatRangesAvailable)
+    bool spawnStatRangesAvailable, bool itemMakerAvailable)
 {
     if (!enabled)
         return { false, "DISABLED" };
@@ -213,6 +215,8 @@ Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawn
     if (request.Operation == "GET_STAT_RANGE_CAPABILITIES")
         return spawnStatRangesAvailable ? Reply{ true, "NPC_STATS_RANGE,NPC_COMBAT_RANGE,STAT_RANGES" }
             : Reply{ false, "STAT_RANGES_UNAVAILABLE" };
+    if (request.Operation == "GET_ITEM_MAKER_CAPABILITIES")
+        return itemMakerAvailable ? Reply{ true, "ITEM_CATALOG" } : Reply{ false, "ITEM_MAKER_UNAVAILABLE" };
     if (request.Operation == "GET_EDITOR_CAPABILITIES")
     {
         constexpr std::string_view capabilities =

@@ -1052,8 +1052,10 @@ class TC_GAME_API WorldSession
         bool HasSentAvailableHotfixes() const { return _hasSentAvailableHotfixes; }
         // The realm socket queued the matching name row. The client does not acknowledge applying it.
         bool HasDeliveredCreatureSpawnNameHotfix(int32 recordId) const;
-        // Reports all three valid runtime item rows queued on this realm session.
+        // Reports all three valid rows for this item queued on this realm session, with a short delivery grace.
+        // The client does not acknowledge applying the rows. The no-argument form is for Oakwood.
         bool HasDeliveredRuntimeItemHotfixes() const;
+        bool HasDeliveredRuntimeItemHotfixes(uint32 itemId) const;
 
         void InitializeSession();
         void InitializeSessionCallback(LoginDatabaseQueryHolder const& holder, CharacterDatabaseQueryHolder const& realmHolder);
@@ -2150,10 +2152,15 @@ class TC_GAME_API WorldSession
         std::set<int32> _pendingCreatureSpawnNameHotfixes;
         std::unordered_set<int32> _offeredCreaturePreviewNameHotfixes;
         std::unordered_map<int32, std::chrono::steady_clock::time_point> _deliveredCreatureNameHotfixes;
-        bool _pendingRuntimeItemHotfixOffer = false;
-        bool _offeredRuntimeItemHotfixes = false;
-        uint8 _deliveredRuntimeItemHotfixes = 0;
-        std::chrono::steady_clock::time_point _runtimeItemHotfixesReady;
+        struct RuntimeItemHotfixDelivery
+        {
+            uint8 Mask = 0;
+            bool Offered = false;
+            std::chrono::steady_clock::time_point Ready;
+        };
+        std::set<uint32> _pendingRuntimeItemHotfixOffers;
+        std::unordered_map<uint32, RuntimeItemHotfixDelivery> _runtimeItemHotfixDeliveries;
+        uint32 _runtimeItemManifestGeneration = 0;
         bool FlushRuntimeHotfixOffers();
         ObjectGuid m_playerLoading;                         // code processed in LoginPlayer
         bool m_playerLogout;                                // code processed in LogoutPlayer

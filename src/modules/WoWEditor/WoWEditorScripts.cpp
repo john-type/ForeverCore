@@ -1,5 +1,7 @@
 #include "WoWEditorCatalog.h"
 #include "WoWEditorInspector.h"
+#include "WoWEditorItemCatalog.h"
+#include "WoWEditorItemMaker.h"
 #include "WoWEditorPersistence.h"
 #include "WoWEditorPlacement.h"
 #include "WoWEditorProtocol.h"
@@ -24,9 +26,14 @@ bool IsEnabled()
     return sConfigMgr->GetBoolDefault("WoWEditor.Enable", false, true);
 }
 
-bool IsAuthorized(WorldSession& session)
+bool IsAuthorized(WorldSession& session, uint32 permission = rbac::RBAC_PERM_COMMAND_NPC_ADD)
 {
-    return session.GetSecurity() >= SEC_GAMEMASTER && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD);
+    return session.GetSecurity() >= SEC_GAMEMASTER && session.HasPermission(permission);
+}
+
+bool IsItemMakerAvailable()
+{
+    return WoWEditor::ItemMaker::Available() && WoWEditor::ItemCatalog::Ready();
 }
 
 void SendReply(Player& player, WorldSession& session, WoWEditor::Request const& request, WoWEditor::CatalogReply const& reply)
@@ -59,7 +66,10 @@ public:
             return;
 
         bool const enabled = IsEnabled();
-        bool const authorized = enabled && IsAuthorized(*session);
+        bool const itemMaker = request->Operation == "GET_ITEM_MAKER_CAPABILITIES" ||
+            WoWEditor::GetRoute(request->Operation) == WoWEditor::Route::ItemCatalog;
+        bool const authorized = enabled && IsAuthorized(*session,
+            itemMaker ? rbac::RBAC_PERM_COMMAND_ADDITEM : rbac::RBAC_PERM_COMMAND_NPC_ADD);
         if (authorized && request->Error.empty() && (request->Operation == "NPC_RESPAWN" || request->Operation == "SPAWN_RESPAWN"))
         {
             ReadRespawn(*player, *session, *request);
@@ -85,6 +95,7 @@ private:
     struct Limits
     {
         Clock::time_point NextSearch;
+        Clock::time_point NextItemSearch;
         Clock::time_point NextPlacement;
         Clock::time_point NextStats;
         Clock::time_point NextRespawn;
@@ -127,25 +138,34 @@ private:
                 request.Error.empty() && WoWEditor::Persistence::CanSaveName() && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
             bool const spawnStatRangesAvailable = enabled && authorized && request.Operation == "GET_STAT_RANGE_CAPABILITIES" &&
                 request.Error.empty() && WoWEditor::Persistence::CanSaveStatRanges() && session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP);
+            bool const itemMakerAvailable = enabled && authorized && request.Operation == "GET_ITEM_MAKER_CAPABILITIES" &&
+                request.Error.empty() && IsItemMakerAvailable();
             WoWEditor::Reply const reply = WoWEditor::GetReply(request, enabled, authorized, spawnStatsAvailable, spawnNameAvailable,
-                spawnStatRangesAvailable);
+                spawnStatRangesAvailable, itemMakerAvailable);
             return { reply.Ok, std::string(reply.Value) };
         }
 
         bool const search = request.Operation == "NPC_SEARCH" || request.Operation == "NPC_CATALOG" ||
             request.Operation == "NPC_CATALOG_SCROLL";
+        bool const itemSearch = route == WoWEditor::Route::ItemCatalog;
+        if (itemSearch && !IsItemMakerAvailable())
+            return { false, "ITEM_MAKER_UNAVAILABLE" };
+
         bool const stats = request.Operation == "NPC_STATS" || request.Operation == "NPC_COMBAT_DEFAULTS" ||
             request.Operation == "NPC_STATS_RANGE" || request.Operation == "NPC_COMBAT_RANGE";
-        if (search || stats || route == WoWEditor::Route::Placement)
+        if (search || itemSearch || stats || route == WoWEditor::Route::Placement)
         {
             Limits& limits = _limits[session.GetAccountId()];
-            Clock::time_point& next = search ? limits.NextSearch : (stats ? limits.NextStats : limits.NextPlacement);
+            Clock::time_point& next = itemSearch ? limits.NextItemSearch :
+                (search ? limits.NextSearch : (stats ? limits.NextStats : limits.NextPlacement));
             Clock::time_point const now = Clock::now();
             if (now < next && request.Operation != "PREVIEW_CANCEL")
                 return { false, "RATE_LIMITED" };
-            next = now + (search ? std::chrono::milliseconds(200) : std::chrono::milliseconds(60));
+            next = now + std::chrono::milliseconds(search || itemSearch ? 200 : 60);
         }
 
+        if (itemSearch)
+            return WoWEditor::ItemCatalog::Read(player, request.Arguments);
         if (request.Operation == "NPC_CORPSE")
             return WoWEditor::Inspector::ReadCorpseDecay(request.Arguments, WoWEditor::Persistence::CanSaveCorpseDecay() &&
                 session.HasPermission(rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP));
@@ -169,6 +189,7 @@ public:
     void OnWorldInitialized() override
     {
         WoWEditor::Catalog::Initialize();
+        WoWEditor::ItemCatalog::Initialize();
     }
 
     void OnAfterReload(std::string_view command) override
@@ -182,6 +203,7 @@ public:
     {
         WoWEditor::Persistence::Update();
         WoWEditor::Placement::Update();
+        WoWEditor::ItemMaker::Update();
     }
 };
 }
@@ -192,4 +214,5 @@ void AddSC_wow_editor()
     new WoWEditorWorldScript();
     AddSC_wow_editor_name_probe();
     AddSC_wow_editor_item_probe();
+    AddSC_wow_editor_item_maker();
 }

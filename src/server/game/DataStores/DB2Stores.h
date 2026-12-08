@@ -476,10 +476,14 @@ public:
     void NotifyCreatureSpawnNameHotfix(int32 recordId);
     void NotifyCreaturePreviewNameHotfix(int32 recordId, WorldSession& session);
     void FlushCreatureSpawnNameHotfixNotifications();
-    // World thread only. Oakwood's three immutable DB2 rows must be registered before publication.
+    // World thread only, before map updates. Register the three immutable DB2 rows before their hotfix push.
+    // Persist and reuse firstPush and firstSeed for the same item. The shorter forms are for Oakwood.
     bool CanRegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask) const;
+    bool CanRegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask, int32 firstPush, uint32 firstSeed) const;
     bool RegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask);
+    bool RegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask, int32 firstPush, uint32 firstSeed);
     void NotifyRuntimeItemHotfixes();
+    void NotifyRuntimeItemHotfixes(uint32 itemId);
 
     uint32 GetEmptyAnimStateID() const;
     std::vector<uint32> GetAreasForGroup(uint32 areaGroupId) const;
@@ -603,10 +607,23 @@ private:
     uint32 GetCreatureNameHotfixPreviewAccount(HotfixRecord const& record) const;
     HotfixId InsertHotfixRecord(HotfixRecord const& record);
     HotfixId InsertNewHotfix(uint32 tableHash, uint32 recordId, uint32 localeMask = AllHotfixLocales);
+    static constexpr uint32 OakwoodRuntimeItemId = 399590;
     static constexpr std::size_t RuntimeItemHotfixCount = 3;
     static constexpr uint8 RuntimeItemHotfixMask = (1u << RuntimeItemHotfixCount) - 1;
-    uint8 RuntimeItemHotfixBit(HotfixRecord const& record) const;
-    std::optional<std::array<HotfixRecord, RuntimeItemHotfixCount>> _runtimeItemHotfixes;
+    struct RuntimeItemHotfixBundle
+    {
+        std::array<HotfixRecord, RuntimeItemHotfixCount> Records;
+        uint32 Generation;
+    };
+    struct RuntimeItemHotfixPart
+    {
+        uint32 ItemId;
+        uint8 Index;
+    };
+    RuntimeItemHotfixPart const* FindRuntimeItemHotfix(HotfixRecord const& record) const;
+    std::unordered_map<uint32, RuntimeItemHotfixBundle> _runtimeItemHotfixes;
+    std::unordered_map<int32, RuntimeItemHotfixPart> _runtimeItemHotfixParts;
+    uint32 _runtimeItemHotfixGeneration = 0;
     std::unordered_map<int32, CreatureNameHotfix> _creatureNameHotfixes;
     bool _runtimeHotfixOffersPending = false;
     int32 _maxHotfixId = 0;

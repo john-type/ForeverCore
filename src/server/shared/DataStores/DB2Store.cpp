@@ -22,6 +22,7 @@
 #include "DB2Meta.h"
 #include "Log.h"
 #include "StringFormat.h"
+#include <mutex>
 
 DB2StorageBase::DB2StorageBase(char const* fileName, DB2LoadInfo const* loadInfo)
     : _tableHash(0), _layoutHash(0), _fileName(fileName), _fieldCount(0), _loadInfo(loadInfo), _dataTable(nullptr), _dataTableEx(),
@@ -37,6 +38,26 @@ DB2StorageBase::~DB2StorageBase()
     for (char* strings : _stringPool)
         delete[] strings;
     delete[] _indexTable;
+}
+
+bool DB2StorageBase::RegisterRuntimeRecordData(uint32 id, std::shared_ptr<char const> data)
+{
+    if (!id || (id < _indexTableSize && _indexTable[id]))
+        return false;
+
+    std::unique_lock lock(_runtimeRecordsMutex);
+    if (!_runtimeRecords.try_emplace(id, std::move(data)).second)
+        return false;
+
+    _hasRuntimeRecords.store(true, std::memory_order_release);
+    return true;
+}
+
+char const* DB2StorageBase::LookupRuntimeRecord(uint32 id) const
+{
+    std::shared_lock lock(_runtimeRecordsMutex);
+    auto const record = _runtimeRecords.find(id);
+    return record != _runtimeRecords.end() ? record->second.get() : nullptr;
 }
 
 void DB2StorageBase::WriteRecord(uint32 id, LocaleConstant locale, ByteBuffer& buffer) const

@@ -1,0 +1,41 @@
+#ifndef WOWEDITOR_ARMOR_H
+#define WOWEDITOR_ARMOR_H
+
+#include "DB2Structure.h"
+#include <array>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace WoWEditor::ItemMaker
+{
+struct ArmorDraft
+{
+    std::string Name;
+    std::string Flavor;
+    uint32 Donor = 0;
+    uint8 Quality = 0;
+    uint8 Subclass = 0;
+    uint8 Slot = 0;
+    uint16 ItemLevel = 0;
+    uint8 RequiredLevel = 0;
+    uint8 Bonding = 0;
+    std::optional<uint16> Durability;
+    uint32 SellPrice = 0;
+    std::array<uint32, 5> Attributes{}; // Strength, Agility, Stamina, Intellect, Spirit.
+};
+
+struct CompiledArmor
+{
+    ItemEntry Basic;
+    ItemSparseEntry Sparse;
+    ItemModifiedAppearanceEntry Appearance;
+    // Owns the strings referenced by Sparse's localized fields.
+    std::shared_ptr<void const> Text;
+    uint32 Armor;
+};
+
+std::optional<CompiledArmor> CompileArmor(ArmorDraft const& draft, std::string& error);
+}
+
+#endif

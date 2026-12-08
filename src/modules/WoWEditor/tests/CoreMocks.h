@@ -18,7 +18,7 @@ template<typename T> using Optional = std::optional<T>;
 enum { CHAT_MSG_WHISPER = 7, CHAT_MSG_PARTY = 8, LANG_ADDON = 0, SEC_GAMEMASTER = 2 };
 enum LocaleConstant : uint8 { DEFAULT_LOCALE = 0, LOCALE_deDE = 3, LOCALE_none = 9, TOTAL_LOCALES = 12 };
 constexpr bool IsValidLocale(LocaleConstant locale) { return locale < TOTAL_LOCALES && locale != LOCALE_none; }
-namespace rbac { enum { RBAC_PERM_COMMAND_NPC_ADD = 571, RBAC_PERM_COMMAND_NPC_ADD_TEMP = 572 }; }
+namespace rbac { enum { RBAC_PERM_COMMAND_ADDITEM = 488, RBAC_PERM_COMMAND_NPC_ADD = 571, RBAC_PERM_COMMAND_NPC_ADD_TEMP = 572 }; }
 
 struct Player;
 namespace WorldPackets::Chat
@@ -44,6 +44,7 @@ struct Chat
 struct WorldSession
 {
     bool IsRegistered = true;
+    bool CanAddItem = false;
     bool CanAddNpc = true;
     bool CanAddTempNpc = true;
     uint32 Security = SEC_GAMEMASTER;
@@ -59,6 +60,8 @@ struct WorldSession
     Player* GetPlayer() const { return CurrentPlayer; }
     bool HasPermission(uint32 perm)
     {
+        if (perm == rbac::RBAC_PERM_COMMAND_ADDITEM)
+            return CanAddItem;
         if (perm == rbac::RBAC_PERM_COMMAND_NPC_ADD_TEMP)
             return CanAddTempNpc;
         assert(perm == rbac::RBAC_PERM_COMMAND_NPC_ADD);

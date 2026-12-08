@@ -1629,6 +1629,7 @@ bool World::SetInitialWorldSettings()
 
     TC_LOG_INFO("server.loading", "Loading Classic item durability...");      // must be after LoadItemTemplates
     sObjectMgr->LoadClassicItemDurability();
+    sObjectMgr->LoadWoWEditorItemDurability();
 
     TC_LOG_INFO("server.loading", "Loading Classic weapon damage...");        // must be after LoadItemTemplates
     sObjectMgr->LoadClassicItemDamage();

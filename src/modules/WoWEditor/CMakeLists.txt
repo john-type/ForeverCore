@@ -4,6 +4,8 @@ if(NOT BUILD_WOW_EDITOR)
 endif()
 
 add_library(wow-editor STATIC
+  WoWEditorArmor.cpp
+  WoWEditorArmor.h
   WoWEditorCatalog.cpp
   WoWEditorCatalog.h
   WoWEditorInspector.cpp
@@ -11,6 +13,10 @@ add_library(wow-editor STATIC
   WoWEditorInspectorCombat.cpp
   WoWEditorInspectorSpawn.cpp
   WoWEditorItemProbe.cpp
+  WoWEditorItemCatalog.cpp
+  WoWEditorItemCatalog.h
+  WoWEditorItemMaker.cpp
+  WoWEditorItemMaker.h
   WoWEditorNameProbe.cpp
   WoWEditorPersistence.cpp
   WoWEditorPersistence.h

@@ -31,7 +31,7 @@ constexpr uint32 TactKeyTableHash = 0xDF2F53CF;
 using Clock = std::chrono::steady_clock;
 constexpr auto RuntimeHotfixOfferInterval = std::chrono::milliseconds(1250);
 constexpr auto RuntimeHotfixDeliveryGrace = std::chrono::milliseconds(125);
-constexpr std::size_t MaxCreatureNamesInOffer = 64;
+constexpr std::size_t MaxRuntimeHotfixesInOffer = 64;
 }
 
 void WorldSession::HandleDBQueryBulk(WorldPackets::Hotfix::DBQueryBulk& dbQuery)
@@ -78,8 +78,6 @@ void WorldSession::SendAvailableHotfixes()
 {
     WorldPackets::Hotfix::AvailableHotfixes availableHotfixes;
     availableHotfixes.VirtualRealmAddress = GetVirtualRealmAddress();
-    uint8 runtimeItemMask = 0;
-
     for (auto const& [pushId, push] : sDB2Manager.GetHotfixData())
     {
         if (!(push.AvailableLocalesMask & (1 << GetSessionDbcLocale())))
@@ -89,7 +87,6 @@ void WorldSession::SendAvailableHotfixes()
         if (sDB2Manager.GetCreatureNameHotfixPreviewAccount(first))
             continue;
         availableHotfixes.Hotfixes.insert(first.ID);
-        runtimeItemMask |= sDB2Manager.RuntimeItemHotfixBit(first);
         if (sDB2Manager.IsCreatureSpawnNameHotfix(first))
             _pendingCreatureSpawnNameHotfixes.erase(first.RecordID);
     }
@@ -97,11 +94,9 @@ void WorldSession::SendAvailableHotfixes()
     SendPacket(availableHotfixes.Write());
     _hasSentAvailableHotfixes = true;
     _nextRuntimeHotfixOffer = Clock::now() + RuntimeHotfixOfferInterval;
-    if (runtimeItemMask == DB2Manager::RuntimeItemHotfixMask)
-    {
-        _pendingRuntimeItemHotfixOffer = false;
-        _offeredRuntimeItemHotfixes = true;
-    }
+    // The complete manifest already offered every runtime item registered for this locale.
+    _runtimeItemManifestGeneration = sDB2Manager._runtimeItemHotfixGeneration;
+    _pendingRuntimeItemHotfixOffers.clear();
 }
 
 bool WorldSession::HasDeliveredCreatureSpawnNameHotfix(int32 recordId) const
@@ -112,18 +107,25 @@ bool WorldSession::HasDeliveredCreatureSpawnNameHotfix(int32 recordId) const
 
 bool WorldSession::HasDeliveredRuntimeItemHotfixes() const
 {
-    return _deliveredRuntimeItemHotfixes == DB2Manager::RuntimeItemHotfixMask && Clock::now() >= _runtimeItemHotfixesReady;
+    return HasDeliveredRuntimeItemHotfixes(DB2Manager::OakwoodRuntimeItemId);
+}
+
+bool WorldSession::HasDeliveredRuntimeItemHotfixes(uint32 itemId) const
+{
+    auto const delivery = _runtimeItemHotfixDeliveries.find(itemId);
+    return delivery != _runtimeItemHotfixDeliveries.end() && delivery->second.Mask == DB2Manager::RuntimeItemHotfixMask
+        && Clock::now() >= delivery->second.Ready;
 }
 
 bool WorldSession::FlushRuntimeHotfixOffers()
 {
-    if (!_pendingCreaturePreviewNameHotfix && _pendingCreatureSpawnNameHotfixes.empty() && !_pendingRuntimeItemHotfixOffer)
+    if (!_pendingCreaturePreviewNameHotfix && _pendingCreatureSpawnNameHotfixes.empty() && _pendingRuntimeItemHotfixOffers.empty())
         return false;
     if (!m_Socket[CONNECTION_TYPE_REALM] || !m_Socket[CONNECTION_TYPE_REALM]->IsOpen())
     {
         _pendingCreaturePreviewNameHotfix.reset();
         _pendingCreatureSpawnNameHotfixes.clear();
-        _pendingRuntimeItemHotfixOffer = false;
+        _pendingRuntimeItemHotfixOffers.clear();
         return false;
     }
 
@@ -147,17 +149,21 @@ bool WorldSession::FlushRuntimeHotfixOffers()
         }
     }
 
-    if (_pendingRuntimeItemHotfixOffer)
+    // Leave room for all missing rows of an item in the same native request.
+    while (!_pendingRuntimeItemHotfixOffers.empty()
+        && offer.Hotfixes.size() <= MaxRuntimeHotfixesInOffer - DB2Manager::RuntimeItemHotfixCount)
     {
-        _pendingRuntimeItemHotfixOffer = false;
-        ASSERT(sDB2Manager._runtimeItemHotfixes);
-        for (DB2Manager::HotfixRecord const& record : *sDB2Manager._runtimeItemHotfixes)
-            if (!(_deliveredRuntimeItemHotfixes & sDB2Manager.RuntimeItemHotfixBit(record)))
-                offer.Hotfixes.insert(record.ID);
-        _offeredRuntimeItemHotfixes = true;
+        uint32 const itemId = *_pendingRuntimeItemHotfixOffers.begin();
+        _pendingRuntimeItemHotfixOffers.erase(_pendingRuntimeItemHotfixOffers.begin());
+        auto const& records = sDB2Manager._runtimeItemHotfixes.at(itemId).Records;
+        RuntimeItemHotfixDelivery& delivery = _runtimeItemHotfixDeliveries[itemId];
+        for (std::size_t i = 0; i < records.size(); ++i)
+            if (!(delivery.Mask & (1u << i)))
+                offer.Hotfixes.insert(records[i].ID);
+        delivery.Offered = true;
     }
 
-    while (!_pendingCreatureSpawnNameHotfixes.empty() && offer.Hotfixes.size() < MaxCreatureNamesInOffer)
+    while (!_pendingCreatureSpawnNameHotfixes.empty() && offer.Hotfixes.size() < MaxRuntimeHotfixesInOffer)
     {
         int32 const id = *_pendingCreatureSpawnNameHotfixes.begin();
         _pendingCreatureSpawnNameHotfixes.erase(_pendingCreatureSpawnNameHotfixes.begin());
@@ -172,7 +178,7 @@ bool WorldSession::FlushRuntimeHotfixOffers()
         _nextRuntimeHotfixOffer = now + RuntimeHotfixOfferInterval;
         TC_LOG_TRACE("network.hotfix", "Offered {} runtime hotfixes to {}.", offer.Hotfixes.size(), GetPlayerInfo());
     }
-    return !_pendingCreatureSpawnNameHotfixes.empty();
+    return !_pendingCreatureSpawnNameHotfixes.empty() || !_pendingRuntimeItemHotfixOffers.empty();
 }
 
 void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotfixQuery)
@@ -235,7 +241,6 @@ void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotf
         return;
 
     Clock::time_point const ready = Clock::now() + RuntimeHotfixDeliveryGrace;
-    uint8 runtimeItemMask = _deliveredRuntimeItemHotfixes;
     for (WorldPackets::Hotfix::HotfixConnect::HotfixData const& hotfix : hotfixQueryResponse.Hotfixes)
     {
         if (!hotfix.Size || hotfix.Record.HotfixStatus != DB2Manager::HotfixRecord::Status::Valid)
@@ -245,20 +250,21 @@ void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotf
             _deliveredCreatureNameHotfixes.try_emplace(hotfix.Record.RecordID, ready);
             _pendingCreatureSpawnNameHotfixes.erase(hotfix.Record.RecordID);
         }
-        if (uint8 const bit = sDB2Manager.RuntimeItemHotfixBit(hotfix.Record))
+        if (auto const* part = sDB2Manager.FindRuntimeItemHotfix(hotfix.Record))
         {
-            runtimeItemMask |= bit;
+            RuntimeItemHotfixDelivery& delivery = _runtimeItemHotfixDeliveries[part->ItemId];
+            uint8 const bit = 1u << part->Index;
+            if (!(delivery.Mask & bit))
+            {
+                delivery.Mask |= bit;
+                if (delivery.Mask == DB2Manager::RuntimeItemHotfixMask)
+                {
+                    _pendingRuntimeItemHotfixOffers.erase(part->ItemId);
+                    delivery.Ready = ready;
+                }
+            }
             TC_LOG_TRACE("network.hotfix", "Queued runtime item hotfix push {}, record {}, table 0x{:X}, {} bytes, for {}.",
                 hotfix.Record.ID.PushID, hotfix.Record.RecordID, hotfix.Record.TableHash, hotfix.Size, GetPlayerInfo());
-        }
-    }
-    if (_deliveredRuntimeItemHotfixes != runtimeItemMask)
-    {
-        _deliveredRuntimeItemHotfixes = runtimeItemMask;
-        if (runtimeItemMask == DB2Manager::RuntimeItemHotfixMask)
-        {
-            _pendingRuntimeItemHotfixOffer = false;
-            _runtimeItemHotfixesReady = ready;
         }
     }
 }

@@ -15,6 +15,10 @@ WoWEditor.NameProbe.Enable = 0
 # Enables .woweditor itemprobe for the one-item live hotfix experiment.
 WoWEditor.ItemProbe.Enable = 0
 
+# Enables Item Maker authoring, adoption, and library requests for authorized GMs.
+# Existing published items load and work independently of this setting.
+WoWEditor.ItemMaker.Enable = 0
+
 # Optional editor debug messages in the standard Server.log.
 # Logger.scripts.woweditor=2,Server
 
