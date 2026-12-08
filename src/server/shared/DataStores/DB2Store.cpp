@@ -41,8 +41,7 @@ DB2StorageBase::~DB2StorageBase()
 
 void DB2StorageBase::WriteRecord(uint32 id, LocaleConstant locale, ByteBuffer& buffer) const
 {
-    ASSERT(id < _indexTableSize);
-    char const* entry = ASSERT_NOTNULL(_indexTable[id]);
+    char const* entry = ASSERT_NOTNULL(LookupRecord(id));
 
     if (!_loadInfo->Meta->HasIndexFieldInData())
         entry += 4;

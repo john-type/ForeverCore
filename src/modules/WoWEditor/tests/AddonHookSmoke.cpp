@@ -5,6 +5,9 @@
 
 void AddSC_wow_editor();
 
+// The item probe is compiled against the real game and DB2 types.
+void AddSC_wow_editor_item_probe() { }
+
 namespace
 {
 unsigned CatalogCalls = 0;

@@ -15,6 +15,7 @@
 #include <unordered_map>
 
 void AddSC_wow_editor_name_probe();
+void AddSC_wow_editor_item_probe();
 
 namespace
 {
@@ -190,4 +191,5 @@ void AddSC_wow_editor()
     new WoWEditorAddonScript();
     new WoWEditorWorldScript();
     AddSC_wow_editor_name_probe();
+    AddSC_wow_editor_item_probe();
 }

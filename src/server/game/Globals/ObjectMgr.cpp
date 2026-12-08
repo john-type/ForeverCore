@@ -3841,6 +3841,86 @@ struct ItemSpecStats
     }
 };
 
+namespace
+{
+void InitializeItemTemplate(ItemTemplate& itemTemplate, ItemEntry const* db2Data, ItemSparseEntry const* sparse)
+{
+    itemTemplate.BasicData = db2Data;
+    itemTemplate.ExtendedData = sparse;
+
+    itemTemplate.MaxDurability = FillMaxDurability(db2Data->ClassID, db2Data->SubclassID, sparse->InventoryType, sparse->OverallQualityID, sparse->ItemLevel);
+    itemTemplate.ScriptId = 0;
+    // The pet food type is the client's own (Item.ItemPetFoodID, a row of ItemPetFood: 1 meat .. 8 raw fish); item_template_addon
+    // only fills in an item the client gives none (idea from the Everlake core, GPL).
+    itemTemplate.FoodType = db2Data->ItemPetFoodID > 0 ? uint32(db2Data->ItemPetFoodID) : 0;
+    itemTemplate.MinMoneyLoot = 0;
+    itemTemplate.MaxMoneyLoot = 0;
+    itemTemplate.FlagsCu = 0;
+    itemTemplate.SpellPPMRate = 0.0f;
+    itemTemplate.RandomBonusListTemplateId = 0;
+    itemTemplate.ItemSpecClassMask = 0;
+    itemTemplate.QuestLogItemId = 0;
+    itemTemplate.ClassicMinDamage = 0.0f;
+    itemTemplate.ClassicMaxDamage = 0.0f;
+
+    if (std::vector<ItemSpecOverrideEntry const*> const* itemSpecOverrides = sDB2Manager.GetItemSpecOverrides(sparse->ID))
+    {
+        for (ItemSpecOverrideEntry const* itemSpecOverride : *itemSpecOverrides)
+        {
+            if (ChrSpecializationEntry const* specialization = sChrSpecializationStore.LookupEntry(itemSpecOverride->SpecID))
+            {
+                itemTemplate.ItemSpecClassMask |= 1 << (specialization->ClassID - 1);
+                itemTemplate.Specializations[0].set(ItemTemplate::CalculateItemSpecBit(specialization));
+                itemTemplate.Specializations[1] |= itemTemplate.Specializations[0];
+                itemTemplate.Specializations[2] |= itemTemplate.Specializations[0];
+            }
+        }
+    }
+    else
+    {
+        ItemSpecStats itemSpecStats(db2Data, sparse);
+
+        for (ItemSpecEntry const* itemSpec : sItemSpecStore)
+        {
+            if (itemSpecStats.ItemType != itemSpec->ItemType)
+                continue;
+
+            bool hasPrimary = itemSpec->PrimaryStat == ITEM_SPEC_STAT_NONE;
+            bool hasSecondary = itemSpec->SecondaryStat == ITEM_SPEC_STAT_NONE;
+            for (uint32 i = 0; i < itemSpecStats.ItemSpecStatCount; ++i)
+            {
+                if (itemSpecStats.ItemSpecStatTypes[i] == itemSpec->PrimaryStat)
+                    hasPrimary = true;
+                if (itemSpecStats.ItemSpecStatTypes[i] == itemSpec->SecondaryStat)
+                    hasSecondary = true;
+            }
+
+            if (!hasPrimary || !hasSecondary)
+                continue;
+
+            if (ChrSpecializationEntry const* specialization = sChrSpecializationStore.LookupEntry(itemSpec->SpecializationID))
+            {
+                if ((1 << (specialization->ClassID - 1)) & sparse->AllowableClass)
+                {
+                    itemTemplate.ItemSpecClassMask |= 1 << (specialization->ClassID - 1);
+                    std::size_t specBit = ItemTemplate::CalculateItemSpecBit(specialization);
+                    itemTemplate.Specializations[0].set(specBit);
+                    if (itemSpec->MaxLevel > 40)
+                        itemTemplate.Specializations[1].set(specBit);
+                    if (itemSpec->MaxLevel >= 110)
+                        itemTemplate.Specializations[2].set(specBit);
+                }
+            }
+        }
+    }
+
+    // Items that have no specializations set can be used by everyone
+    for (auto& specs : itemTemplate.Specializations)
+        if (specs.count() == 0)
+            specs.set();
+}
+}
+
 void ObjectMgr::LoadItemTemplates()
 {
     uint32 oldMSTime = getMSTime();
@@ -3851,81 +3931,7 @@ void ObjectMgr::LoadItemTemplates()
         if (!db2Data)
             continue;
 
-        ItemTemplate& itemTemplate = _itemTemplateStore[sparse->ID];
-
-        itemTemplate.BasicData = db2Data;
-        itemTemplate.ExtendedData = sparse;
-
-        itemTemplate.MaxDurability = FillMaxDurability(db2Data->ClassID, db2Data->SubclassID, sparse->InventoryType, sparse->OverallQualityID, sparse->ItemLevel);
-        itemTemplate.ScriptId = 0;
-        // The pet food type is the client's own (Item.ItemPetFoodID, a row of ItemPetFood: 1 meat .. 8 raw fish); item_template_addon
-        // only fills in an item the client gives none (idea from the Everlake core, GPL).
-        itemTemplate.FoodType = db2Data->ItemPetFoodID > 0 ? uint32(db2Data->ItemPetFoodID) : 0;
-        itemTemplate.MinMoneyLoot = 0;
-        itemTemplate.MaxMoneyLoot = 0;
-        itemTemplate.FlagsCu = 0;
-        itemTemplate.SpellPPMRate = 0.0f;
-        itemTemplate.RandomBonusListTemplateId = 0;
-        itemTemplate.ItemSpecClassMask = 0;
-        itemTemplate.QuestLogItemId = 0;
-        itemTemplate.ClassicMinDamage = 0.0f;
-        itemTemplate.ClassicMaxDamage = 0.0f;
-
-        if (std::vector<ItemSpecOverrideEntry const*> const* itemSpecOverrides = sDB2Manager.GetItemSpecOverrides(sparse->ID))
-        {
-            for (ItemSpecOverrideEntry const* itemSpecOverride : *itemSpecOverrides)
-            {
-                if (ChrSpecializationEntry const* specialization = sChrSpecializationStore.LookupEntry(itemSpecOverride->SpecID))
-                {
-                    itemTemplate.ItemSpecClassMask |= 1 << (specialization->ClassID - 1);
-                    itemTemplate.Specializations[0].set(ItemTemplate::CalculateItemSpecBit(specialization));
-                    itemTemplate.Specializations[1] |= itemTemplate.Specializations[0];
-                    itemTemplate.Specializations[2] |= itemTemplate.Specializations[0];
-                }
-            }
-        }
-        else
-        {
-            ItemSpecStats itemSpecStats(db2Data, sparse);
-
-            for (ItemSpecEntry const* itemSpec : sItemSpecStore)
-            {
-                if (itemSpecStats.ItemType != itemSpec->ItemType)
-                    continue;
-
-                bool hasPrimary = itemSpec->PrimaryStat == ITEM_SPEC_STAT_NONE;
-                bool hasSecondary = itemSpec->SecondaryStat == ITEM_SPEC_STAT_NONE;
-                for (uint32 i = 0; i < itemSpecStats.ItemSpecStatCount; ++i)
-                {
-                    if (itemSpecStats.ItemSpecStatTypes[i] == itemSpec->PrimaryStat)
-                        hasPrimary = true;
-                    if (itemSpecStats.ItemSpecStatTypes[i] == itemSpec->SecondaryStat)
-                        hasSecondary = true;
-                }
-
-                if (!hasPrimary || !hasSecondary)
-                    continue;
-
-                if (ChrSpecializationEntry const* specialization = sChrSpecializationStore.LookupEntry(itemSpec->SpecializationID))
-                {
-                    if ((1 << (specialization->ClassID - 1)) & sparse->AllowableClass)
-                    {
-                        itemTemplate.ItemSpecClassMask |= 1 << (specialization->ClassID - 1);
-                        std::size_t specBit = ItemTemplate::CalculateItemSpecBit(specialization);
-                        itemTemplate.Specializations[0].set(specBit);
-                        if (itemSpec->MaxLevel > 40)
-                            itemTemplate.Specializations[1].set(specBit);
-                        if (itemSpec->MaxLevel >= 110)
-                            itemTemplate.Specializations[2].set(specBit);
-                    }
-                }
-            }
-        }
-
-        // Items that have no specializations set can be used by everyone
-        for (auto& specs : itemTemplate.Specializations)
-            if (specs.count() == 0)
-                specs.set();
+        InitializeItemTemplate(_itemTemplateStore[sparse->ID], db2Data, sparse);
     }
 
     // Load item effects (spells)
@@ -3944,6 +3950,28 @@ void ObjectMgr::LoadItemTemplates()
     TC_LOG_INFO("server.loading", ">> Loaded {} item templates in {} ms", _itemTemplateStore.size(), GetMSTimeDiffToNow(oldMSTime));
 }
 
+ItemTemplate const* ObjectMgr::PublishRuntimeItemTemplate(ItemEntry const& basic, ItemSparseEntry const& sparse, uint16 expectedMaxDurability)
+{
+    if (!sparse.ID || basic.ID != sparse.ID || basic.InventoryType != sparse.InventoryType
+        || sparse.InventoryType < 0 || sparse.InventoryType >= MAX_INVTYPE
+        || sparse.OverallQualityID < 0 || sparse.OverallQualityID >= MAX_ITEM_QUALITY
+        || (basic.ClassID == ITEM_CLASS_WEAPON && basic.SubclassID >= MAX_ITEM_SUBCLASS_WEAPON)
+        || _itemTemplateStore.contains(sparse.ID))
+        return nullptr;
+
+    if (ItemTemplate const* published = _publishedRuntimeItemTemplate.load(std::memory_order_relaxed))
+        return published->BasicData == &basic && published->ExtendedData == &sparse && published->MaxDurability == expectedMaxDurability ? published : nullptr;
+
+    ItemTemplate itemTemplate{};
+    InitializeItemTemplate(itemTemplate, &basic, &sparse);
+    if (itemTemplate.MaxDurability != expectedMaxDurability)
+        return nullptr;
+
+    ItemTemplate const* published = &_runtimeItemTemplate.emplace(std::move(itemTemplate));
+    _publishedRuntimeItemTemplate.store(published, std::memory_order_release);
+    return published;
+}
+
 void ObjectMgr::LoadItemTemplateAddon()
 {
     uint32 oldMSTime = getMSTime();
@@ -3956,7 +3984,7 @@ void ObjectMgr::LoadItemTemplateAddon()
         {
             Field* fields = result->Fetch();
             uint32 itemId = fields[0].GetUInt32();
-            ItemTemplate* itemTemplate = const_cast<ItemTemplate*>(GetItemTemplate(itemId));
+            ItemTemplate* itemTemplate = Trinity::Containers::MapGetValuePtr(_itemTemplateStore, itemId);
             if (!itemTemplate)
             {
                 TC_LOG_ERROR("sql.sql", "Item {} specified in `item_template_addon` does not exist, skipped.", itemId);
@@ -4070,7 +4098,7 @@ void ObjectMgr::LoadItemScriptNames()
         {
             Field* fields = result->Fetch();
             uint32 itemId = fields[0].GetUInt32();
-            ItemTemplate* itemTemplate = const_cast<ItemTemplate*>(GetItemTemplate(itemId));
+            ItemTemplate* itemTemplate = Trinity::Containers::MapGetValuePtr(_itemTemplateStore, itemId);
             if (!itemTemplate)
             {
                 TC_LOG_ERROR("sql.sql", "Item {} specified in `item_script_names` does not exist, skipped.", itemId);
@@ -4087,7 +4115,11 @@ void ObjectMgr::LoadItemScriptNames()
 
 ItemTemplate const* ObjectMgr::GetItemTemplate(uint32 entry) const
 {
-    return Trinity::Containers::MapGetValuePtr(_itemTemplateStore, entry);
+    if (ItemTemplate const* itemTemplate = Trinity::Containers::MapGetValuePtr(_itemTemplateStore, entry))
+        return itemTemplate;
+
+    ItemTemplate const* published = _publishedRuntimeItemTemplate.load(std::memory_order_acquire);
+    return published && published->GetId() == entry ? published : nullptr;
 }
 
 void ObjectMgr::LoadVehicleTemplateAccessories()

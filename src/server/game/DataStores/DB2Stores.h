@@ -23,6 +23,7 @@
 #include "Optional.h"
 #include "SharedDefines.h"
 #include "advstd.h"
+#include <array>
 #include <map>
 #include <optional>
 #include <set>
@@ -475,6 +476,10 @@ public:
     void NotifyCreatureSpawnNameHotfix(int32 recordId);
     void NotifyCreaturePreviewNameHotfix(int32 recordId, WorldSession& session);
     void FlushCreatureSpawnNameHotfixNotifications();
+    // World thread only. Oakwood's three immutable DB2 rows must be registered before publication.
+    bool CanRegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask) const;
+    bool RegisterRuntimeItemHotfixes(uint32 itemId, uint32 modifiedAppearanceId, uint32 localeMask);
+    void NotifyRuntimeItemHotfixes();
 
     uint32 GetEmptyAnimStateID() const;
     std::vector<uint32> GetAreasForGroup(uint32 areaGroupId) const;
@@ -598,8 +603,12 @@ private:
     uint32 GetCreatureNameHotfixPreviewAccount(HotfixRecord const& record) const;
     HotfixId InsertHotfixRecord(HotfixRecord const& record);
     HotfixId InsertNewHotfix(uint32 tableHash, uint32 recordId, uint32 localeMask = AllHotfixLocales);
+    static constexpr std::size_t RuntimeItemHotfixCount = 3;
+    static constexpr uint8 RuntimeItemHotfixMask = (1u << RuntimeItemHotfixCount) - 1;
+    uint8 RuntimeItemHotfixBit(HotfixRecord const& record) const;
+    std::optional<std::array<HotfixRecord, RuntimeItemHotfixCount>> _runtimeItemHotfixes;
     std::unordered_map<int32, CreatureNameHotfix> _creatureNameHotfixes;
-    bool _creatureNameHotfixOffersPending = false;
+    bool _runtimeHotfixOffersPending = false;
     int32 _maxHotfixId = 0;
 };
 

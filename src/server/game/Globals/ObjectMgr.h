@@ -43,6 +43,7 @@
 #include <atomic>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -1120,6 +1121,8 @@ class TC_GAME_API ObjectMgr
         std::vector<float> const* GetCreatureTemplateSparringValues(uint32 entry) const;
         CreatureMovementData const* GetCreatureMovementOverride(ObjectGuid::LowType spawnId) const;
         ItemTemplate const* GetItemTemplate(uint32 entry) const;
+        // World-thread publication. The immutable DB2 records must outlive the template.
+        ItemTemplate const* PublishRuntimeItemTemplate(ItemEntry const& basic, ItemSparseEntry const& sparse, uint16 expectedMaxDurability);
         ItemTemplateContainer const& GetItemTemplateStore() const { return _itemTemplateStore; }
 
         InstanceTemplateContainer const& GetInstanceTemplates() const { return _instanceTemplateStore; }
@@ -1959,6 +1962,8 @@ class TC_GAME_API ObjectMgr
         std::unordered_map<int32 /*choiceId*/, PlayerChoice> _playerChoices;
 
         ItemTemplateContainer _itemTemplateStore;
+        std::optional<ItemTemplate> _runtimeItemTemplate;
+        std::atomic<ItemTemplate const*> _publishedRuntimeItemTemplate{ nullptr };
         QuestTemplateLocaleContainer _questTemplateLocaleStore;
         QuestObjectivesLocaleContainer _questObjectivesLocaleStore;
         QuestOfferRewardLocaleContainer _questOfferRewardLocaleStore;

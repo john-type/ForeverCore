@@ -1052,6 +1052,8 @@ class TC_GAME_API WorldSession
         bool HasSentAvailableHotfixes() const { return _hasSentAvailableHotfixes; }
         // The realm socket queued the matching name row. The client does not acknowledge applying it.
         bool HasDeliveredCreatureSpawnNameHotfix(int32 recordId) const;
+        // Reports all three valid runtime item rows queued on this realm session.
+        bool HasDeliveredRuntimeItemHotfixes() const;
 
         void InitializeSession();
         void InitializeSessionCallback(LoginDatabaseQueryHolder const& holder, CharacterDatabaseQueryHolder const& realmHolder);
@@ -2143,12 +2145,16 @@ class TC_GAME_API WorldSession
         bool m_inQueue;                                     // session wait in auth.queue
         bool _hasSentAvailableHotfixes = false;
         time_t _lastHotfixRequest = 0;
-        std::chrono::steady_clock::time_point _nextCreatureNameHotfixOffer;
+        std::chrono::steady_clock::time_point _nextRuntimeHotfixOffer;
         Optional<int32> _pendingCreaturePreviewNameHotfix;
         std::set<int32> _pendingCreatureSpawnNameHotfixes;
         std::unordered_set<int32> _offeredCreaturePreviewNameHotfixes;
         std::unordered_map<int32, std::chrono::steady_clock::time_point> _deliveredCreatureNameHotfixes;
-        bool FlushCreatureNameHotfixOffers();
+        bool _pendingRuntimeItemHotfixOffer = false;
+        bool _offeredRuntimeItemHotfixes = false;
+        uint8 _deliveredRuntimeItemHotfixes = 0;
+        std::chrono::steady_clock::time_point _runtimeItemHotfixesReady;
+        bool FlushRuntimeHotfixOffers();
         ObjectGuid m_playerLoading;                         // code processed in LoginPlayer
         bool m_playerLogout;                                // code processed in LogoutPlayer
         bool m_playerRecentlyLogout;

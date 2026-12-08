@@ -70,6 +70,9 @@ inline constexpr uint32 DefaultOutfitIcon = 134400;
 
 void Load();
 
+// After Load(), one immutable base appearance can be registered for the process lifetime.
+bool CanRegisterRuntimeItemAppearance(uint32 itemId);
+bool RegisterRuntimeItemAppearance(ItemModifiedAppearanceEntry const& record);
 ItemModifiedAppearanceEntry const* GetItemModifiedAppearance(uint32 itemId, uint32 appearanceModId);
 ItemModifiedAppearanceEntry const* GetDefaultItemModifiedAppearance(uint32 itemId);
 TransmogIllusionEntry const* GetTransmogIllusionForSpellItemEnchantment(uint32 spellItemEnchantmentId);

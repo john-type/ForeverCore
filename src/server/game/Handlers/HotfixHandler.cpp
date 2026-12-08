@@ -29,8 +29,8 @@ namespace
 // TactKey.db2
 constexpr uint32 TactKeyTableHash = 0xDF2F53CF;
 using Clock = std::chrono::steady_clock;
-constexpr auto CreatureNameOfferInterval = std::chrono::milliseconds(1250);
-constexpr auto CreatureNameDeliveryGrace = std::chrono::milliseconds(125);
+constexpr auto RuntimeHotfixOfferInterval = std::chrono::milliseconds(1250);
+constexpr auto RuntimeHotfixDeliveryGrace = std::chrono::milliseconds(125);
 constexpr std::size_t MaxCreatureNamesInOffer = 64;
 }
 
@@ -78,6 +78,7 @@ void WorldSession::SendAvailableHotfixes()
 {
     WorldPackets::Hotfix::AvailableHotfixes availableHotfixes;
     availableHotfixes.VirtualRealmAddress = GetVirtualRealmAddress();
+    uint8 runtimeItemMask = 0;
 
     for (auto const& [pushId, push] : sDB2Manager.GetHotfixData())
     {
@@ -88,13 +89,19 @@ void WorldSession::SendAvailableHotfixes()
         if (sDB2Manager.GetCreatureNameHotfixPreviewAccount(first))
             continue;
         availableHotfixes.Hotfixes.insert(first.ID);
+        runtimeItemMask |= sDB2Manager.RuntimeItemHotfixBit(first);
         if (sDB2Manager.IsCreatureSpawnNameHotfix(first))
             _pendingCreatureSpawnNameHotfixes.erase(first.RecordID);
     }
 
     SendPacket(availableHotfixes.Write());
     _hasSentAvailableHotfixes = true;
-    _nextCreatureNameHotfixOffer = Clock::now() + CreatureNameOfferInterval;
+    _nextRuntimeHotfixOffer = Clock::now() + RuntimeHotfixOfferInterval;
+    if (runtimeItemMask == DB2Manager::RuntimeItemHotfixMask)
+    {
+        _pendingRuntimeItemHotfixOffer = false;
+        _offeredRuntimeItemHotfixes = true;
+    }
 }
 
 bool WorldSession::HasDeliveredCreatureSpawnNameHotfix(int32 recordId) const
@@ -103,20 +110,26 @@ bool WorldSession::HasDeliveredCreatureSpawnNameHotfix(int32 recordId) const
     return delivered != _deliveredCreatureNameHotfixes.end() && Clock::now() >= delivered->second;
 }
 
-bool WorldSession::FlushCreatureNameHotfixOffers()
+bool WorldSession::HasDeliveredRuntimeItemHotfixes() const
 {
-    if (!_pendingCreaturePreviewNameHotfix && _pendingCreatureSpawnNameHotfixes.empty())
+    return _deliveredRuntimeItemHotfixes == DB2Manager::RuntimeItemHotfixMask && Clock::now() >= _runtimeItemHotfixesReady;
+}
+
+bool WorldSession::FlushRuntimeHotfixOffers()
+{
+    if (!_pendingCreaturePreviewNameHotfix && _pendingCreatureSpawnNameHotfixes.empty() && !_pendingRuntimeItemHotfixOffer)
         return false;
     if (!m_Socket[CONNECTION_TYPE_REALM] || !m_Socket[CONNECTION_TYPE_REALM]->IsOpen())
     {
         _pendingCreaturePreviewNameHotfix.reset();
         _pendingCreatureSpawnNameHotfixes.clear();
+        _pendingRuntimeItemHotfixOffer = false;
         return false;
     }
 
     Clock::time_point const now = Clock::now();
     // Share the native request bucket with login and ordinary hotfix traffic.
-    if (now < _nextCreatureNameHotfixOffer || GameTime::GetGameTime() <= _lastHotfixRequest)
+    if (now < _nextRuntimeHotfixOffer || GameTime::GetGameTime() <= _lastHotfixRequest)
         return true;
 
     WorldPackets::Hotfix::AvailableHotfixes offer;
@@ -134,6 +147,16 @@ bool WorldSession::FlushCreatureNameHotfixOffers()
         }
     }
 
+    if (_pendingRuntimeItemHotfixOffer)
+    {
+        _pendingRuntimeItemHotfixOffer = false;
+        ASSERT(sDB2Manager._runtimeItemHotfixes);
+        for (DB2Manager::HotfixRecord const& record : *sDB2Manager._runtimeItemHotfixes)
+            if (!(_deliveredRuntimeItemHotfixes & sDB2Manager.RuntimeItemHotfixBit(record)))
+                offer.Hotfixes.insert(record.ID);
+        _offeredRuntimeItemHotfixes = true;
+    }
+
     while (!_pendingCreatureSpawnNameHotfixes.empty() && offer.Hotfixes.size() < MaxCreatureNamesInOffer)
     {
         int32 const id = *_pendingCreatureSpawnNameHotfixes.begin();
@@ -146,8 +169,8 @@ bool WorldSession::FlushCreatureNameHotfixOffers()
     if (!offer.Hotfixes.empty())
     {
         SendPacket(offer.Write());
-        _nextCreatureNameHotfixOffer = now + CreatureNameOfferInterval;
-        TC_LOG_TRACE("network.hotfix", "Offered {} creature name hotfixes to {}.", offer.Hotfixes.size(), GetPlayerInfo());
+        _nextRuntimeHotfixOffer = now + RuntimeHotfixOfferInterval;
+        TC_LOG_TRACE("network.hotfix", "Offered {} runtime hotfixes to {}.", offer.Hotfixes.size(), GetPlayerInfo());
     }
     return !_pendingCreatureSpawnNameHotfixes.empty();
 }
@@ -211,12 +234,31 @@ void WorldSession::HandleHotfixRequest(WorldPackets::Hotfix::HotfixRequest& hotf
     if (!realmConnected)
         return;
 
-    Clock::time_point const ready = Clock::now() + CreatureNameDeliveryGrace;
+    Clock::time_point const ready = Clock::now() + RuntimeHotfixDeliveryGrace;
+    uint8 runtimeItemMask = _deliveredRuntimeItemHotfixes;
     for (WorldPackets::Hotfix::HotfixConnect::HotfixData const& hotfix : hotfixQueryResponse.Hotfixes)
-        if (hotfix.Size && hotfix.Record.HotfixStatus == DB2Manager::HotfixRecord::Status::Valid
-            && sDB2Manager.IsCreatureSpawnNameHotfix(hotfix.Record))
+    {
+        if (!hotfix.Size || hotfix.Record.HotfixStatus != DB2Manager::HotfixRecord::Status::Valid)
+            continue;
+        if (sDB2Manager.IsCreatureSpawnNameHotfix(hotfix.Record))
         {
             _deliveredCreatureNameHotfixes.try_emplace(hotfix.Record.RecordID, ready);
             _pendingCreatureSpawnNameHotfixes.erase(hotfix.Record.RecordID);
         }
+        if (uint8 const bit = sDB2Manager.RuntimeItemHotfixBit(hotfix.Record))
+        {
+            runtimeItemMask |= bit;
+            TC_LOG_TRACE("network.hotfix", "Queued runtime item hotfix push {}, record {}, table 0x{:X}, {} bytes, for {}.",
+                hotfix.Record.ID.PushID, hotfix.Record.RecordID, hotfix.Record.TableHash, hotfix.Size, GetPlayerInfo());
+        }
+    }
+    if (_deliveredRuntimeItemHotfixes != runtimeItemMask)
+    {
+        _deliveredRuntimeItemHotfixes = runtimeItemMask;
+        if (runtimeItemMask == DB2Manager::RuntimeItemHotfixMask)
+        {
+            _pendingRuntimeItemHotfixOffer = false;
+            _runtimeItemHotfixesReady = ready;
+        }
+    }
 }

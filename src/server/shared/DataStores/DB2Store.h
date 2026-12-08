@@ -21,6 +21,8 @@
 #include "Common.h"
 #include "Errors.h"
 #include "DBStorageIterator.h"
+#include <atomic>
+#include <memory>
 #include <vector>
 
 class ByteBuffer;
@@ -40,7 +42,11 @@ public:
     uint32 GetTableHash() const { return _tableHash; }
     uint32 GetLayoutHash() const { return _layoutHash; }
 
-    bool HasRecord(uint32 id) const { return id < _indexTableSize && _indexTable[id] != nullptr; }
+    bool HasRecord(uint32 id) const { return LookupRecord(id) != nullptr; }
+    bool CanRegisterRuntimeRecord(uint32 id) const
+    {
+        return id && !HasRecord(id) && !_runtimeRecord.load(std::memory_order_acquire);
+    }
     void WriteRecord(uint32 id, LocaleConstant locale, ByteBuffer& buffer) const;
     void EraseRecord(uint32 id) { if (id < _indexTableSize) _indexTable[id] = nullptr; }
 
@@ -55,6 +61,21 @@ public:
     void LoadStringsFromDB(LocaleConstant locale);
 
 protected:
+    struct RuntimeRecord
+    {
+        uint32 Id;
+        char const* Data;
+    };
+
+    char const* LookupRecord(uint32 id) const
+    {
+        if (id < _indexTableSize && _indexTable[id])
+            return _indexTable[id];
+        RuntimeRecord const* record = _runtimeRecord.load(std::memory_order_acquire);
+        return record && record->Id == id ? record->Data : nullptr;
+    }
+
+    std::atomic<RuntimeRecord const*> _runtimeRecord{ nullptr };
     uint32 _tableHash;
     uint32 _layoutHash;
     std::string _fileName;
@@ -78,7 +99,19 @@ public:
 
     using DB2StorageBase::DB2StorageBase;
 
-    T const* LookupEntry(uint32 id) const { return (id >= _indexTableSize) ? nullptr : reinterpret_cast<T const*>(_indexTable[id]); }
+    T const* LookupEntry(uint32 id) const { return reinterpret_cast<T const*>(LookupRecord(id)); }
+
+    // One immutable record can be published by the world thread. Its strings must
+    // outlive this store. Existing records and startup iteration remain stable.
+    T const* RegisterRuntimeRecord(T const& value)
+    {
+        if (!CanRegisterRuntimeRecord(value.ID))
+            return nullptr;
+
+        _runtimeEntry = std::make_unique<RuntimeEntry>(value);
+        _runtimeRecord.store(&_runtimeEntry->Index, std::memory_order_release);
+        return &_runtimeEntry->Value;
+    }
     T const* AssertEntry(uint32 id) const
     {
         T const* record = LookupEntry(id);
@@ -88,6 +121,17 @@ public:
 
     iterator begin() const { return iterator(reinterpret_cast<T const* const*>(_indexTable), _indexTableSize, _minId); }
     iterator end() const { return iterator(reinterpret_cast<T const* const*>(_indexTable), _indexTableSize, _indexTableSize); }
+
+private:
+    struct RuntimeEntry
+    {
+        explicit RuntimeEntry(T const& value) : Value(value), Index{ value.ID, reinterpret_cast<char const*>(&Value) } { }
+
+        T const Value;
+        RuntimeRecord const Index;
+    };
+
+    std::unique_ptr<RuntimeEntry> _runtimeEntry;
 };
 
 #endif

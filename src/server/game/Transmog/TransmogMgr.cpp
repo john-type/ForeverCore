@@ -25,6 +25,7 @@
 #include "Player.h"
 #include "TransmogrificationPackets.h"
 #include "Util.h"
+#include <atomic>
 
 namespace
 {
@@ -54,6 +55,7 @@ struct TransmogOutfitSlotInfo
 };
 
 std::unordered_map<std::pair<uint32 /*itemId*/, uint32 /*appearanceMod*/>, ItemModifiedAppearanceEntry const*> ItemModifiedAppearancesByItem;
+std::atomic<ItemModifiedAppearanceEntry const*> RuntimeItemAppearance = nullptr;
 std::unordered_map<uint32, TransmogIllusionEntry const*> TransmogIllusionBySpellItemEnchantment;
 std::unordered_map<uint32, Trinity::Containers::FlatSet<TransmogSetEntry const*>> TransmogSetsByItemModifiedAppearance;
 std::vector<TransmogSetItemEntry const*> TransmogSetItemsByTransmogSet;
@@ -277,22 +279,37 @@ void TransmogMgr::Load()
             AllSlots.size(), uint32(WorldPackets::Transmogrification::TransmogOutfitUpdateSlots::MAX_TRANSMOG_OUTFIT_SLOTS));
 }
 
+bool TransmogMgr::CanRegisterRuntimeItemAppearance(uint32 itemId)
+{
+    return itemId && !ItemModifiedAppearancesByItem.contains({ itemId, 0 })
+        && !RuntimeItemAppearance.load(std::memory_order_acquire);
+}
+
+bool TransmogMgr::RegisterRuntimeItemAppearance(ItemModifiedAppearanceEntry const& record)
+{
+    if (!record.ID || record.ItemAppearanceModifierID || !CanRegisterRuntimeItemAppearance(record.ItemID))
+        return false;
+
+    ItemModifiedAppearanceEntry const* previous = nullptr;
+    return RuntimeItemAppearance.compare_exchange_strong(previous, &record, std::memory_order_release, std::memory_order_relaxed);
+}
+
 ItemModifiedAppearanceEntry const* TransmogMgr::GetItemModifiedAppearance(uint32 itemId, uint32 appearanceModId)
 {
-    auto itr = ItemModifiedAppearancesByItem.find({ itemId, appearanceModId });
-    if (itr != ItemModifiedAppearancesByItem.end())
-        return itr->second;
-
-    // Fall back to unmodified appearance
     if (appearanceModId)
-        return GetDefaultItemModifiedAppearance(itemId);
+        if (ItemModifiedAppearanceEntry const* appearance = Trinity::Containers::MapGetValuePtr(ItemModifiedAppearancesByItem, { itemId, appearanceModId }))
+            return appearance;
 
-    return nullptr;
+    return GetDefaultItemModifiedAppearance(itemId);
 }
 
 ItemModifiedAppearanceEntry const* TransmogMgr::GetDefaultItemModifiedAppearance(uint32 itemId)
 {
-    return Trinity::Containers::MapGetValuePtr(ItemModifiedAppearancesByItem, { itemId, 0 });
+    if (ItemModifiedAppearanceEntry const* appearance = Trinity::Containers::MapGetValuePtr(ItemModifiedAppearancesByItem, { itemId, 0 }))
+        return appearance;
+
+    ItemModifiedAppearanceEntry const* runtime = RuntimeItemAppearance.load(std::memory_order_acquire);
+    return runtime && runtime->ItemID == itemId ? runtime : nullptr;
 }
 
 TransmogIllusionEntry const* TransmogMgr::GetTransmogIllusionForSpellItemEnchantment(uint32 spellItemEnchantmentId)

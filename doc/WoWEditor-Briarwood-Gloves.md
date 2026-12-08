@@ -4,6 +4,8 @@
 
 The gloves reuse the green leather hands and lower-arm appearance of **Forest Leather Gloves (3058)**. The existing icon is `INV_Gauntlets_21` (file **132955**). The existing `ItemAppearance` record **64154** points to `ItemDisplayInfo` **10303**. [71037 donor item](https://forever.rexas.tools/api/db2/Item/record/3058?builds=wowf%401.60.1.71037) · [Appearance](https://forever.rexas.tools/api/db2/ItemAppearance/record/64154?builds=wowf%401.60.1.71037)
 
+In the live Forever test, the native tooltip showed **41 Armor**. The extra point from `QualityModifier` was visible in the equipped stats only. Equipping raised Agility from **76 to 79**, Stamina from **113 to 115**, and character-sheet Armor from **171 to 219**. The native icon, uncommon quality, name, description, required level and 25 durability were also confirmed.
+
 ## Why these records are sufficient
 
 - `ObjectMgr::LoadItemTemplates` pairs one `ItemSparse` record with an `Item` record at the same ID. `Item` supplies the class, subclass, slot, and icon. `ItemSparse` supplies the name, description, binding, required level, and stat allocations. The new `ItemModifiedAppearance` links the new item to the existing stock appearance. `HotfixData` advertises the three new records through the normal login hotfix handshake. [Item template loader](../src/server/game/Globals/ObjectMgr.cpp#L3844) · [Hotfix loader](../src/server/game/DataStores/DB2Stores.cpp#L1804) · [Client hotfix response](../src/server/game/Handlers/HotfixHandler.cpp)
