@@ -1,0 +1,67 @@
+# Development roadmap
+
+The roadmap is a priority guide, not a schedule or promise of compatibility. Establish technical feasibility in small isolated experiments before building complete editors. Preserve working features and keep the workload sustainable.
+
+## Current: Item Maker acceptance
+
+- Deploy and live-test the first graphical Item Maker interface (addon 0.2.8 / module 0.2.7).
+- Verify multiple GUI publications, retries, native tooltips and inventory grants; verify existing creature and item content.
+- Verify items published through the GUI after a non-GM login and a restart with authoring disabled. Test delivery to an already connected second client when practical.
+- Verify a clean installation without the historical item experiments. Evaluate automatic installation of the Item Maker tables while preserving allocated IDs and ownership records.
+
+## Next: expand item authoring gradually
+
+1. Refine the initial General, Stats and Appearance tabs after live feedback. Extend browsing and filters where useful, without adding clutter.
+2. Add independent icon and appearance browsers and a character preview; retain the compatible donor workflow.
+3. Add item balancing support: exact native calculations, recommended stat budgets, an estimated item level calculator, required level suggestions, and comparisons with existing equipment. Derive recommendations from actual Vanilla/Forever items; never confuse representable stats with balanced stats. Make recommendations advisory, not hard restrictions.
+4. Investigate weapons, shields, jewelry, trinkets and other equipment categories. Handle native damage curves, attack speed, durability and slot-specific rules.
+5. Investigate ordinary consumables, junk, quest items, recipe items and existing spell effects. Prove correct item use, charges, cooldowns and persistent effects before extending the UI.
+6. Research safe editing/versioning of published custom items. No deletion of definitions still referenced by inventories or other game content.
+
+## Spell Maker and profession recipes
+
+Create an unused spell ID using existing effects and visual assets, initially through the startup data path. Verify native tooltip, actual gameplay behavior, cost, cast time, cooldown and targeting. Then investigate individual runtime SpellInfo registration and client hotfix delivery, preserving existing spell and aura pointers. Do not globally reload the spell store as a shortcut.
+
+Expand from simple damage to healing, buffs/debuffs, periodic effects, proc spells and item effects. Validate trigger flags, target selection, proc chance, internal cooldown, stacking and immunity behavior. New mechanics may require C++ or scripting beyond existing aura/effect types.
+
+Example designs (not implemented):
+
+| Concept | Gameplay intent |
+| --- | --- |
+| Scroll of Flameguard | Temporary retaliatory fire damage against melee attackers. |
+| Scroll of Winter's Grasp | Situational slowing effect on attackers, with proc/stacking restrictions. |
+| Frost-tipped Arrows | Hunter ammunition with a modest chance to slow; trade damage for control and avoid permanent kiting. Ammo-specific proc support is unverified. |
+| Rare cooking recipe | A meaningful consumable from an encounter or exploration reward. |
+
+Recipe Maker would compose recipe item, learning spell, crafting spell, profession availability, reagents, output and effects. Validate profession UI and learning before publication. Talent Maker is a later, more complex extension.
+
+## Creature Editor expansion
+
+- A shared, read-only **Stats at Level** inspector to sample all level-dependent stats without changing the spawn. Replace or clarify the current individual melee sample selector if appropriate.
+- Classification, creature type, faction, size and movement speed.
+- Wandering controls, spawn pools and visual waypoint paths, including wait time, facing and walk/run behavior.
+- Abilities editor using existing spells and SmartAI triggers, with safe handling of inherited scripts and dedicated C++ AI. Spawn-specific SmartAI lists can replace inherited behavior, so do not assume append semantics.
+- Independent reusable creature templates with new entry IDs. Keep Save Spawn separate from creating a new template; stock template modification is not a default operation.
+- Loot editing and content relationships, including item rewards and drop rates. Ensure authored content can be earned through play.
+
+A possible alternate melee scaling mode anchored to native imported damage is deferred. Keep ForeverCore's existing formula available and do not change ordinary realm combat globally to solve a creative authoring preference.
+
+## Quest Maker
+
+Create quests through editable parchment, with title, story, objectives, rewards, availability and quest-giver selection. Start with kill, collect and talk objectives; expand toward exploration, use-item, escort and combined objectives. Reference existing and Custom items and creatures. Investigate native quest data delivery and live status updates before claiming immediate publication.
+
+## Boss Maker and scripting
+
+Support readable encounter timelines, health thresholds, cast timers, dialogue, sounds, emotes, summons, gameobjects, phase transitions, loot and reset/wipe conditions. Keep simple, challenging gear checks possible without forcing complex mechanics. Investigate modern Eluna compatibility with ForeverCore as an optional advanced scripting layer, including map threading and safety. Integration is not yet established.
+
+A representative creative example is a boss that throws away an item of clothing at a health threshold, gains a temporary damage buff, and can be returned to normal by a player retrieving and using the object. This would connect animations, gameobjects, spells, items, encounter logic and loot. Suitable existing visual assets and the complete mechanic still need investigation.
+
+## Environment Editor
+
+Explore native weather, fog, lighting transitions, regional ambience and music. Start with existing zone light presets and supported server controls. New lighting DB2 records, dynamic terrain swapping, seasonal foliage and snow accumulation are separate client/asset challenges. Provide a sound browser for dialogue and ambience if feasible.
+
+## Long-term platform direction
+
+Reuse explicit Original/Custom ownership across content types where it fits. Consider a companion desktop interface while preserving native in-game workflows. Generalize native publication, dependency validation, cache handling and safe content lifecycle operations incrementally. New textures, models, sounds or terrain may require client asset packaging; do not assume hotfixes can replace all CASC work.
+
+See [Vision](WoWEditor-Vision.md) for design principles and [Status](WoWEditor-Status.md) for current verification.

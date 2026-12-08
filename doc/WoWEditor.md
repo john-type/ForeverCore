@@ -2,9 +2,11 @@
 
 WoWEditor is a client addon and an optional ForeverCore module for a local development realm. Phase 1 checks that the addon can reach the module, receive a versioned reply, and show the account's access status.
 
+The [WoWEditor documentation index](WoWEditor-Index.md) links to the current installation guide, user manual, architecture, and verification status. This page also preserves the original connection and creature naming investigations.
+
 ## Source investigation
 
-The implementation targets the `forever` branch of `john-type/ForeverCore` at `25be61f58f48b6e7bc8eda1146af8e1c73c82470`. The workspace checkout came from that fork. Compare that commit with your own checkout before applying the changes.
+The Phase 1 investigation began from `forever` at commit `25be61f58f48b6e7bc8eda1146af8e1c73c82470`. The editor is maintained on the `woweditor` branch of `john-type/ForeverCore`.
 
 | Source | Finding |
 | --- | --- |
@@ -39,7 +41,7 @@ Response fields are the direction, server protocol version, request ID, result, 
 | `VERSION_MISMATCH` | The requested protocol version is unsupported. |
 | `UNKNOWN_OPERATION` | The request names an unsupported operation. |
 
-The core caps addon prefixes at 16 bytes and normal addon-message bodies at 255 bytes. The module bounds valid request frames to 64 bytes and uses the existing addon chat throttle. Requests that cannot be correlated to a valid ID are discarded. A future operation with a larger reply can page results first. If chunking is needed, reserve an explicit frame type with the original request ID, chunk index and count, enforce a total size limit, and expire incomplete replies. Phase 1 uses a single packet per reply.
+The core caps addon prefixes at 16 bytes and normal addon-message bodies at 255 bytes. WoWEditor caps control requests at 64 bytes, editor operation requests at 240 bytes, and response values at 200 bytes. The module uses the existing addon chat throttle and applies operation-specific limits. Requests that cannot be correlated to a valid ID are discarded. Catalog results use pagination. [Protocol and transport details](WoWEditor-Architecture.md)
 
 ## Download and build the module
 
@@ -64,7 +66,7 @@ The core caps addon prefixes at 16 bytes and normal addon-message bodies at 255 
 
 ### Keep your configuration across rebuilds
 
-With `COPY_CONF=ON` (the default), CMake copies `woweditor.conf.dist` after linking worldserver and during installation. Worldserver reads the active `woweditor.conf` because the drop-in loader selects files ending in `.conf`. You can replace the executable or reinstall into the same realm directory and keep your existing `woweditor.conf` with `WoWEditor.Enable = 1`. Use the distributed template to check for new options. Both editor switches default to `0`. [Worldserver install rules](../src/server/worldserver/CMakeLists.txt)
+With `COPY_CONF=ON` (the default), CMake copies `woweditor.conf.dist` after linking worldserver and during installation. Worldserver reads the active `woweditor.conf` because the drop-in loader selects files ending in `.conf`. You can replace the executable or reinstall into the same realm directory and keep your existing `woweditor.conf` with `WoWEditor.Enable = 1`. Use the distributed template to check for new options. The editor, Item Maker authoring, and both diagnostic probes default to `0`. [Worldserver install rules](../src/server/worldserver/CMakeLists.txt)
 
 Keep the realm's `worldserver.conf` and its complete `worldserver.conf.d` directory outside any build folder you plan to delete. In a new build directory, enable `BUILD_WOW_EDITOR` again. Start the new executable with the same realm configuration as before. On Windows the default paths are relative to the working directory. To select the same files explicitly, add these arguments to your usual worldserver command, substituting the paths you already use.
 
@@ -78,7 +80,7 @@ The `--config-dir` argument selects the directory for **all** additional worldse
 
 1. Exit the WoW Forever client. Copy the entire `src/modules/WoWEditor/addon/WoWEditor` folder to `World of Warcraft/_forever_/Interface/AddOns/`, or extract `WoWEditor-addon.zip` into `AddOns` if you have the standalone ZIP. The installed `.toc` should be at `_forever_/Interface/AddOns/WoWEditor/WoWEditor.toc`.
 2. Start WoW Forever, open **AddOns** on the character screen, and enable **WoW Editor**. Log in to your local realm with a GM or admin account.
-3. Type `/woweditor`. Check that the window displays the addon version. Click **Test Connection**. Expect a sent request followed by a matching acknowledgment, server module and protocol versions, and an authorized status. Try `/we` to close and reopen the window.
+3. Type `/woweditor`. If the editor workspace opens, click **Connection** to open the diagnostics window. Check the addon version and click **Test Connection**. Expect a sent request followed by a matching acknowledgment, server module and protocol versions, and an authorized status. Try `/we` to close and reopen the window.
 4. Log in with a regular account on the same test realm. Run the same test and expect a reply showing the module is available and access is denied.
 5. Disable `WoWEditor.Enable` and restart the worldserver. Run the test again and expect the disabled response. Re-enable it and restart when finished. Check ordinary chat and another addon, if available, on the same test realm.
 

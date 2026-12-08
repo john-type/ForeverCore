@@ -10,7 +10,7 @@ enter the server's address. Send the same link to friends who want to join.
 A server for the **WoW Forever client (Classic 1.60.1, build 70938)**, based on TrinityCore. Older supported builds (70888, 70790 and the rest in `repack/client-builds.txt`) keep working.
 
 - Blizzlike: it plays like Blizzard's realms. Fixes come from real game data or fix the server itself.
-- No custom items, quests or rates. Every option starts at Blizzard's setting.
+- The standard realm uses stock items and quests, with the default rates listed below.
 - Free to copy, change and share under the GPL-2.0.
 
 **Want to play?** Download the Windows repack from the
@@ -33,8 +33,9 @@ so jump in:
 
 ## Branches
 
-- `forever`: the core (this branch).
+- `forever`: the core.
 - `forever-bots`: the same core plus the optional player bots. Bots stay off until you turn them on.
+- `woweditor`: the optional in-game content editor, including Creature Editor and Item Maker. [WoWEditor documentation](doc/WoWEditor-Index.md)
 
 The repack is built from a tagged `forever-bots` commit.
 
