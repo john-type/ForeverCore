@@ -2,7 +2,7 @@ local addonDir, fixturesDir = ...
 assert(addonDir and fixturesDir, "Pass the WoWEditor addon and test fixture directories.")
 local ui = assert(loadfile(fixturesDir .. "/Phase2AddonSmoke.lua"))(addonDir, "item-fixture")
 
-local function NewFixture(savedPublication, donorSupport, independentAppearanceSupport)
+local function NewFixture(savedPublication, donorSupport, independentAppearanceSupport, continuousAppearanceSupport)
     ui.ResetClient()
     WoWEditorItemPublication = savedPublication
     local cachedItems = {}
@@ -36,7 +36,7 @@ local function NewFixture(savedPublication, donorSupport, independentAppearanceS
         return true
     end, function(message)
         notices[#notices + 1] = message
-    end, donorSupport, independentAppearanceSupport)
+    end, donorSupport, independentAppearanceSupport, continuousAppearanceSupport)
 
     local function NextRequest(operation, command)
         maker:Pump()
@@ -400,19 +400,14 @@ do
     assert(donors.CanClick("WoWEditorItemPublish"), "New Item must adopt the first compatible donor on a capable server.")
 
     Click("WoWEditorItemInspectorAppearance")
-    assert(Field("Donor"):GetText() == "2312")
-    Click("WoWEditorItemBrowseDonors")
-    local first = ui.NamedWidget("Button", "WoWEditorItemDonorRow1")
-    assert(first.label:GetText():find("Fine Leather Gloves", 1, true) and first.icon.texture == 132939,
-        "Browse must display the compatible donor name and native icon supplied by the server.")
-    Click("WoWEditorItemDonorNext")
-    donors.Next("ITEM_DONORS", "ITEM_DONORS|2|10|2|17|0")
-    donors.Reply("OK", "0|17|-|3333,132944,Moor%7CClaw Gloves")
-    assert(first.label:GetText():find("Moor||Claw Gloves", 1, true) and first.icon.texture == 132944,
-        "The picker must update recycled rows and render escaped labels safely.")
-    ui.Click(first)
-    assert(Field("Donor"):GetText() == "3333")
+    assert(Field("Donor"):GetText() == "2312" and not donors.CanClick("WoWEditorItemBrowseDonors"),
+        "Servers with automatic donor validation can still use the manual selection fallback.")
+    ui.EnterExact(Field("Donor"), "3333")
+    donors.Next("ITEM_DONORS", "ITEM_DONORS|2|10|0|0|3333")
+    donors.Reply("OK", "0|17|3333,132944,Moor%7CClaw Gloves|2312,132939,Fine Leather Gloves")
     PreviewDonor(3333, 2, 10, "41|132944|25")
+    assert(Field("Donor"):GetText() == "3333" and ui.HasText("Moor||Claw Gloves"),
+        "Fallback selection must keep the validated donor and render escaped names safely.")
 
     ui.EnterExact(Field("Donor"), "99666")
     donors.Next("ITEM_DONORS", "ITEM_DONORS|2|10|0|0|99666")
@@ -457,13 +452,17 @@ do
     donors.Maker:SetDonorBrowsingAvailable(true)
     donors.Next("ITEM_DONORS", "ITEM_DONORS|1|6|0|0|2283")
     donors.Reply("OK", "0|23|2283,132486,Cloth Belt|2250,132490,Another Belt")
-    assert(Field("Donor"):GetText() == "2283" and donors.CanClick("WoWEditorItemBrowseDonors"),
+    assert(Field("Donor"):GetText() == "2283" and donors.CanClick("WoWEditorItemPublish"),
         "Rediscovery must verify and retain the existing donor when it still fits.")
+    donors.Maker:SetIndependentAppearanceAvailable(true)
+    assert(Field("Donor"):IsVisible() and donors.CanClick("WoWEditorItemBrowseIcons")
+        and not donors.CanClick("WoWEditorItemBrowseDonors"),
+        "Servers with independent icons and no appearance catalog must keep manual equipment selection.")
     AssertNoGrant(donors)
 end
 
 do
-    local modern = NewFixture(nil, true, true)
+    local modern = NewFixture(nil, true, true, true)
     local function PreviewAppearance(donor, slot, icon, armor, durability)
         local numeric = ("%d|2|2|%d|13|10|2|-|0|0|0|0|0|0|%d"):format(donor, slot, icon)
         modern.Next("ITEM_PREVIEW", "ITEM_PREVIEW|" .. numeric)
@@ -487,8 +486,59 @@ do
     assert(ui.HasText("Fine Leather Gloves") and WoWEditorItemInventoryIcon.texture == 132939,
         "The first compatible appearance must seed the icon and show the equipment name.")
     Click("WoWEditorItemBrowseDonors")
-    Click("WoWEditorItemDonorRow2")
+    modern.Next("ITEM_APPEARANCES", "ITEM_APPEARANCES|2|10|0|0|")
+    modern.Reply("OK", "2|12|61|2312,132939,Fine Leather Gloves|3058,132955,Forest Leather Gloves")
+    modern.Next("ITEM_APPEARANCES", "ITEM_APPEARANCES|2|10|2|61|")
+    modern.Reply("OK", "4|12|61|3333,132944,Moor%7CClaw Gloves|7014,132931,Plain Gloves")
+    modern.Next("ITEM_APPEARANCES", "ITEM_APPEARANCES|2|10|4|61|")
+    local appearanceRows = { "0", "12", "61" }
+    for index = 5, 12 do
+        appearanceRows[#appearanceRows + 1] = ("%d,132931,Spare %02d"):format(7010 + index, index)
+    end
+    modern.Reply("OK", table.concat(appearanceRows, "|"))
+
+    local firstAppearance = ui.NamedWidget("Button", "WoWEditorItemAppearanceRow1")
+    local fourthAppearance = ui.NamedWidget("Button", "WoWEditorItemAppearanceRow4")
+    local appearanceScrollbar = ui.NamedWidget("Slider", "WoWEditorItemAppearanceScrollBar")
+    local loadedAppearanceRequests = #modern.Requests
+    assert(firstAppearance.label:GetText():find("Fine Leather Gloves", 1, true)
+        and firstAppearance.icon.texture == 132939 and firstAppearance.selection:IsShown()
+        and fourthAppearance:IsVisible() and appearanceScrollbar:IsEnabled(),
+        "Several bounded responses must fill one continuous equipment appearance list.")
+    assert(firstAppearance.artwork.border.allPointsTarget == firstAppearance.icon
+        and WoWEditorItemInventoryIconBorder.allPointsTarget == WoWEditorItemInventoryIcon,
+        "The item artwork border must align with each appearance thumbnail and the selected inventory icon.")
+    assert(not WoWEditorItemDonorNext or not WoWEditorItemDonorNext:IsVisible(),
+        "The continuous appearance browser must hide the legacy pager.")
+    firstAppearance.scripts.OnMouseWheel(firstAppearance, -1)
+    assert(appearanceScrollbar:GetValue() == 1 and firstAppearance.label:GetText():find("Forest Leather Gloves", 1, true),
+        "Scrolling over an appearance must move through the combined list.")
+    ui.Click(appearanceScrollbar.ScrollDownButton)
+    assert(appearanceScrollbar:GetValue() == 2 and firstAppearance.label:GetText():find("Moor||Claw Gloves", 1, true),
+        "The native scroll arrow must advance through the recycled rows and escape labels.")
+    appearanceScrollbar:SetValue(0)
+    ui.Advance(0.3)
+    assert(firstAppearance.label:GetText():find("Fine Leather Gloves", 1, true)
+        and #modern.Requests == loadedAppearanceRequests,
+        "Moving the native scrollbar back must reuse cached appearances.")
+
+    ui.EnterExact(Field("AppearanceSearch"), "Moor|Claw, %")
+    modern.Next("ITEM_APPEARANCES", "ITEM_APPEARANCES|2|10|0|0|Moor%7CClaw%2C %25")
+    ui.EnterExact(Field("AppearanceSearch"), "3058")
+    modern.Reply("OK", "0|1|62|3333,132944,Moor%7CClaw Gloves")
+    assert(not firstAppearance:IsVisible(), "A superseded name search must never populate the entry ID search.")
+    modern.Next("ITEM_APPEARANCES", "ITEM_APPEARANCES|2|10|0|0|3058")
+    local searchRequestCount = #modern.Requests
+    modern.Reply("OK", "0|1|63|3058,132955,Forest Leather Gloves")
+    ui.Advance(0.3)
+    assert(firstAppearance.label:GetText():find("Forest Leather Gloves", 1, true)
+        and firstAppearance.icon.texture == 132955 and firstAppearance.idLabel:GetText() == "3058"
+        and not firstAppearance.selection:IsShown() and #modern.Requests == searchRequestCount,
+        "An equipment search must leave the previous appearance selected until the result is clicked.")
+    ui.Click(firstAppearance)
+    assert(firstAppearance.selection:IsShown(), "Choosing an appearance must mark the matching row.")
     PreviewAppearance(3058, 10, 132939, 41, 25)
+    Click("WoWEditorItemBrowseDonors")
     assert(ui.HasText("Forest Leather Gloves") and WoWEditorItemInventoryIcon.texture == 132939,
         "Changing equipment appearance must keep the previously seeded icon.")
 
@@ -540,21 +590,33 @@ do
         "Reopening the catalog must restore the cached view.")
     Click("WoWEditorItemBrowseIcons")
 
+    Click("WoWEditorItemBrowseDonors")
+    ui.EnterExact(Field("AppearanceSearch"), "Leather")
+    modern.Next("ITEM_APPEARANCES", "ITEM_APPEARANCES|2|10|0|0|Leather")
     Click("WoWEditorItemInspectorGeneral")
     ChooseItemOption("Slot", "Chest")
+    modern.Reply("OK", "0|1|64|9999,132933,Stale Leather Gloves")
     modern.Next("ITEM_DONORS", "ITEM_DONORS|2|5|0|0|3058")
     modern.Reply("OK", "0|92|-|1111,132970,Woodsman's Vest")
     local numeric = PreviewAppearance(1111, 5, 134500, 53, 35)
     Click("WoWEditorItemInspectorAppearance")
     assert(ui.HasText("Woodsman's Vest") and WoWEditorItemInventoryIcon.texture == 134500,
         "An automatic replacement appearance after changing the slot must retain the chosen icon.")
+    if not Field("AppearanceSearch"):IsVisible() then Click("WoWEditorItemBrowseDonors") end
+    modern.Next("ITEM_APPEARANCES", "ITEM_APPEARANCES|2|5|0|0|Leather")
+    assert(not firstAppearance.item or firstAppearance.item.id ~= 9999,
+        "The new equipment slot must ignore a successful reply for the previous slot.")
+    modern.Reply("OK", "0|1|65|1111,132970,Woodsman's Vest")
+    assert(firstAppearance.item and firstAppearance.item.id == 1111 and ui.HasText("Woodsman's Vest"),
+        "The appearance browser must keep the committed search while applying the new equipment slot.")
+    Click("WoWEditorItemBrowseDonors")
 
     Click("WoWEditorItemPublish")
     local key = StagePublication(modern, itemName, "", numeric)
     modern.Reply("LOCAL", "TIMEOUT")
     AssertNoGrant(modern)
 
-    modern = NewFixture(WoWEditorItemPublication, true, true)
+    modern = NewFixture(WoWEditorItemPublication, true, true, true)
     modern.Maker:SetActive(true)
     modern.Next("ITEM_PUBLISH_STATUS", "ITEM_PUBLISH_STATUS|" .. key)
     modern.Reply("ERR", "NO_PUBLICATION")
@@ -563,4 +625,4 @@ do
     AssertNoGrant(modern)
 end
 
-print("Passed: Item Maker browsing, continuous paging, draft controls, compatible donors, independent icons, publication resume, read-only details and explicit inventory grant")
+print("Passed: Item Maker browsing, continuous appearance and icon catalogs, draft controls, compatible donors, publication resume, read-only details and explicit inventory grant")

@@ -43,7 +43,7 @@ The addon uses the `WoWEditor` prefix, character-to-self whispers, and protocol 
 
 ```text
 Q|1|a17f0001|HELLO
-R|1|a17f0001|OK|0.2.9|HELLO
+R|1|a17f0001|OK|0.2.10|HELLO
 ```
 
 Control requests are limited to 64 bytes and editor requests to 240 bytes. A reply value can occupy up to 200 bytes inside its envelope. Catalog pagination, escaping, and staged text fit records within these bounds. Capability replies let the addon enable features supported by the running server, configuration, and schema. [Protocol implementation](../src/modules/WoWEditor/WoWEditorProtocol.cpp)
@@ -59,6 +59,7 @@ The shared workspace requires GM security and NPC-add permission. Item Maker req
 | `ITEM_CATALOG` | Read a page of the Original or Custom library |
 | `ITEM_DETAIL`, `ITEM_DETAIL_TEXT` | Read loaded item values and flavor text |
 | `ITEM_DONORS` | Read compatible donors and check the active donor against the selected armor type and slot |
+| `ITEM_APPEARANCES` | Search and browse compatible equipment looks with offset, total, and revision |
 | `ITEM_ICONS` | Read or search unique inventory icons from loaded items across classes and slots |
 | `ITEM_PREVIEW` | Validate numeric draft fields and calculate armor, icon, and maximum durability |
 | `ITEM_TEXT` | Stage a bounded name or flavor-text field |
@@ -69,6 +70,10 @@ The shared workspace requires GM security and NPC-add permission. Item Maker req
 The server stages text under the authenticated account and publication key. The addon generates a 16-digit hexadecimal key. Diagnostic chat commands accept letters, digits, dashes and underscores in keys up to 48 bytes. Durable receipts bind the account, key, and normalized draft to the allocated item ID. SavedVariables help the addon resume checking a pending publication. The ownership table supplies the durable result. [Draft handling](../src/modules/WoWEditor/WoWEditorItemDraft.cpp) · [Publication and diagnostic commands](../src/modules/WoWEditor/WoWEditorItemMaker.cpp)
 
 Donor reads use the same native appearance checks as armor compilation. The request carries armor subclass, inventory slot, offset, catalog revision, and candidate donor ID. Replies return a page of item IDs, icons, and names along with the candidate when it matches. The addon can retain that donor or choose a replacement from the first page without staging a publication. [Donor catalog](../src/modules/WoWEditor/WoWEditorItemCatalog.cpp) · [Armor compiler](../src/modules/WoWEditor/WoWEditorArmor.cpp)
+
+The equipment browser sends armor subclass, inventory slot, offset, catalog revision, and an escaped query to `ITEM_APPEARANCES`. Text searches check the localized and base item names associated with each compatible appearance. An exact item ID finds its eligible appearance, including items grouped with another donor in the unfiltered list. Results report the total count and fit the existing response budget. The icon grid and equipment list share a client cache and viewport paging implementation. [Catalog](../src/modules/WoWEditor/WoWEditorItemCatalog.cpp) · [Browser](../src/modules/WoWEditor/addon/WoWEditor/WoWEditorItemIcons.lua)
+
+Blizzard's inventory button uses a larger canvas for its quickslot texture. WoWEditor draws each icon from its native FileDataID at full texture coordinates and aligns Blizzard's `WhiteIconFrame` to the same bounds. The selected icon and both browsers share that layout. [Blizzard item button](https://github.com/Gethe/wow-ui-source/blob/734f065329cff4992835b01a84f210a297db91b6/Interface/AddOns/Blizzard_ItemButton/Shared/ItemButtonTemplate.xml#L42) · [Item art helper](../src/modules/WoWEditor/addon/WoWEditor/WoWEditorItemArt.lua)
 
 Icon queries use offset, catalog revision, and an escaped name or exact FileDataID. Groups include all loaded item names associated with an icon. Servers advertising `ITEM_ICONS` accept a final inventory icon FileDataID on draft previews and publication. The compiled record stores it in `Item.IconFileDataID`. The equipment donor still supplies `ItemModifiedAppearance.ItemAppearanceID`. A different icon is part of the versioned receipt, and a draft that uses the donor's own icon retains its original receipt representation. Both choices use the existing transaction and schema. [Catalog](../src/modules/WoWEditor/WoWEditorItemCatalog.cpp) · [Draft handling](../src/modules/WoWEditor/WoWEditorItemDraft.cpp)
 

@@ -1,6 +1,6 @@
 # User manual
 
-This manual covers addon **0.2.10** and server module **0.2.9**. The realm operator reported live tests of Creature Editor, command-driven item publication, and automatic appearance donor selection. The independent appearance controls still need in-game acceptance. [Verification status](WoWEditor-Status.md) · [Installation](WoWEditor-Installation.md)
+This manual covers addon **0.2.11** and server module **0.2.10**. The realm operator reported live tests of the independent inventory icon and equipment appearance controls. The updated icon rendering and continuous equipment list still need in-game acceptance. [Verification status](WoWEditor-Status.md) · [Installation](WoWEditor-Installation.md)
 
 ## Opening the workshop
 
@@ -76,7 +76,7 @@ Use **Add Stat** to add Strength, Agility, Stamina, Intellect, or Spirit. Enter 
 The **Appearance** tab gives the two visuals their own Browse buttons.
 
 - **Inventory Icon** opens a scrollable icon grid. Search by an associated item's name or an icon ID. Each icon appears once per FileDataID, and you can choose icons associated with any item class or slot. Changing the icon leaves the equipment appearance in place.
-- **Equipment Appearance** lists appearances compatible with the current **Armor Type** and **Slot**. Items that share the same equipped appearance appear together as one choice. New drafts get a compatible appearance and borrow its icon as a starting point. Changing type or slot keeps the appearance if it fits or selects a replacement. The inventory icon keeps its own selection.
+- **Equipment Appearance** lists appearances compatible with the current **Armor Type** and **Slot**. Use the mouse wheel or scrollbar to browse, or search by name or item ID. The list shows the visible range and total results, with one row per matching equipped appearance. New drafts get a compatible appearance and borrow its icon as a starting point. Changing type or slot keeps the appearance if it fits or selects a replacement. The inventory icon keeps its own selection.
 
 If the equipment list is empty, choose another armor type or slot to enable publishing.
 

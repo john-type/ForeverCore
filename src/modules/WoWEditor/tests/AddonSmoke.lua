@@ -51,6 +51,7 @@ C_ChatInfo = {
             or payload == "NPC_STATS_RANGE|589|14~16|300~500|-~900|20~-|0123456789abcdef01234567|10"
             or payload == "ITEM_DETAIL|399600" or payload == "ITEM_DONORS|2|10|0|0|2312"
             or payload == "ITEM_ICONS|0|0|Forest%2C Leather"
+            or payload == "ITEM_APPEARANCES|2|10|0|0|Forest%2C Leather"
             or payload == "ITEM_GRANT|399600|0123456789abcdef"
             or payload == "ITEM_PUBLISH|0123456789abcdef|2312|2|2|10|13|10|2|25|123|2|0|3|0|0")
         assert(#id == 8)
@@ -195,9 +196,9 @@ end
 local protocolBridge = assert(arg[2], "Pass the compiled protocol bridge as the second argument.")
 local capture = protocolBridge .. ".reply"
 for _, scenario in ipairs({
-    { "enabled", "gm", "Available (0.2.9)", "Authorized" },
-    { "enabled", "player", "Available (0.2.9)", "Forbidden" },
-    { "disabled", "gm", "Disabled (0.2.9)", "Unknown" },
+    { "enabled", "gm", "Available (0.2.10)", "Authorized" },
+    { "enabled", "player", "Available (0.2.10)", "Forbidden" },
+    { "disabled", "gm", "Disabled (0.2.10)", "Unknown" },
 }) do
     Click()
     local command = table.concat({
@@ -335,6 +336,15 @@ local iconPage = "0|1|7|132955,3058,Forest%2C Leather Gloves"
 Reply(FormatReply(icons.id, "OK", iconPage), "Aster")
 assert(iconsReply()[1] == "OK" and iconsReply()[2] == iconPage)
 
+local appearances, appearancesReply = SendItem("ITEM_APPEARANCES", { "2", "10", "0", "0", "Forest%2C Leather" })
+Reply(FormatReply(appearances.id, "ERR", "RATE_LIMITED"), "Aster")
+assert(lastTimerDelay == 0.16 and not appearancesReply())
+LatestTimer()()
+assert(sentMessages[#sentMessages].text == appearances.text)
+local appearancePage = "1|2|7|3058,132955,Forest%2C Leather Gloves"
+Reply(FormatReply(appearances.id, "OK", appearancePage), "Aster")
+assert(appearancesReply()[1] == "OK" and appearancesReply()[2] == appearancePage)
+
 local publish, publishReply = SendItem("ITEM_PUBLISH",
     { "0123456789abcdef", "2312", "2", "2", "10", "13", "10", "2", "25", "123", "2", "0", "3", "0", "0" })
 Reply(FormatReply(publish.id, "ERR", "RATE_LIMITED"), "Aster")
@@ -353,4 +363,4 @@ sendCount = #sentMessages
 LatestTimer()()
 Reply(FormatReply(grant.id, "OK", "399600"), "Aster")
 assert(#sentMessages == sendCount and grantReply()[1] == "LOCAL" and grantReply()[2] == "TIMEOUT")
-print("Passed: Item Maker donor and icon reads, publication replay, and ambiguous grant timeout")
+print("Passed: Item Maker donor, icon, and appearance reads, publication replay, and ambiguous grant timeout")

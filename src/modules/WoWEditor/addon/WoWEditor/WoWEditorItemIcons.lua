@@ -1,18 +1,13 @@
 local _, editor = ...
 
-local columns, visibleRows = 8, 4
-local columnWidth, rowHeight = 49, 39
-local cacheBehind, cacheAhead = columns * 4, columns * 10
-local visibleIcons, prefetchIcons = columns * visibleRows, columns
 local searchInterval = 0.25
 local maxPageRows, maxPayload = 12, 200
-local placeholder = "Interface\\Icons\\INV_Misc_QuestionMark"
 
 local errors = {
     DISABLED = "WoWEditor is disabled on this realm.",
-    FORBIDDEN = "You do not have permission to browse item icons.",
+    FORBIDDEN = "You do not have permission to browse this catalog.",
     ITEM_MAKER_UNAVAILABLE = "Item Maker is unavailable on this realm.",
-    ITEM_CATALOG_UNAVAILABLE = "The icon catalog is unavailable on this realm.",
+    ITEM_CATALOG_UNAVAILABLE = "This catalog is unavailable on this realm.",
 }
 
 local function UInt(text)
@@ -32,7 +27,7 @@ local function NewState(query, restoreTop)
     return { query = query, top = 0, revision = 0, rows = {}, positions = {}, restoreTop = restoreTop }
 end
 
-local function ReadPage(state, offset, value)
+local function ReadPage(state, offset, value, iconGrid)
     if type(value) ~= "string" or #value > maxPayload then return end
     local fields = {}
     for field in (value .. "|"):gmatch("(.-)|") do fields[#fields + 1] = field end
@@ -48,56 +43,49 @@ local function ReadPage(state, offset, value)
 
     local received, seen = {}, {}
     for index = 1, count do
-        local id, source, encoded = fields[index + 3]:match("^(%d+),(%d+),([^,]*)$")
-        id, source = UInt(id), UInt(source)
+        local id, related, encoded = fields[index + 3]:match("^(%d+),(%d+),([^,]*)$")
+        id, related = UInt(id), UInt(related)
         local name = encoded and editor.DecodeItemCatalogName(encoded)
         local position = offset + index - 1
         local previous = state.rows[position]
-        if not id or id == 0 or not source or source == 0 or not name or seen[id]
+        if not id or id == 0 or not related or related == 0 or not name or seen[id]
             or (previous and previous.id ~= id)
             or (state.positions[id] and state.positions[id] ~= position) then
             return
         end
         seen[id] = true
-        received[index] = { id = id, sourceItemId = source, name = name }
+        local item = { id = id, name = name }
+        if iconGrid then item.sourceItemId = related else item.icon = related end
+        received[index] = item
     end
     state.total, state.revision = total, revision
     return received
 end
 
-local function ShowIconTooltip(button)
+local function ShowTooltip(button, iconGrid)
     local item = button.item
     if not item then return end
     GameTooltip:SetOwner(button, "ANCHOR_RIGHT")
-    GameTooltip:AddLine(item.name == "" and "Item Icon" or (item.name:gsub("|", "||")), 1, 0.82, 0, true)
-    GameTooltip:AddLine("Icon ID " .. item.id, 1, 1, 1)
+    local name = item.name == "" and (iconGrid and "Item Icon" or "Equipment Appearance") or (item.name:gsub("|", "||"))
+    GameTooltip:AddLine(name, 1, 0.82, 0, true)
+    GameTooltip:AddLine((iconGrid and "Icon ID " or "Item ID ") .. item.id, 1, 1, 1)
     GameTooltip:Show()
 end
 
-local function HideIconTooltip(button)
+local function HideTooltip(button)
     if GameTooltip:IsOwned(button) then GameTooltip:Hide() end
 end
 
-local function MaxTop(state)
-    return math.max(0, math.ceil((state.total or 0) / columns) - visibleRows)
-end
+local function CreatePicker(parent, request, onSelect, iconGrid)
+    local prefix = iconGrid and "WoWEditorItemIcon" or "WoWEditorItemAppearance"
+    local operation = iconGrid and "ITEM_ICONS" or "ITEM_APPEARANCES"
+    local category = iconGrid and "icons" or "appearances"
+    local columns, visibleRows = iconGrid and 8 or 1, iconGrid and 4 or 5
+    local rowHeight, layoutWidth = iconGrid and 39 or 31, 392
+    local visibleItems, prefetchItems = columns * visibleRows, iconGrid and columns or 5
+    local cacheBehind, cacheAhead = iconGrid and columns * 4 or 20, iconGrid and columns * 10 or 30
 
-local function CacheBounds(state)
-    local offset = state.top * columns
-    return offset - cacheBehind, offset + cacheAhead - 1
-end
-
-local function TrimCache(state)
-    local first, last = CacheBounds(state)
-    for position, item in pairs(state.rows) do
-        if position < first or position > last then
-            state.rows[position], state.positions[item.id] = nil, nil
-        end
-    end
-end
-
-function editor.CreateItemIconBrowser(parent, request, onSelect)
-    local frame = CreateFrame("Frame", "WoWEditorItemIconBrowser", parent, "InsetFrameTemplate")
+    local frame = CreateFrame("Frame", prefix .. "Browser", parent, "InsetFrameTemplate")
     frame:SetAllPoints(parent)
     frame:Hide()
 
@@ -109,27 +97,27 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
         paper:SetColorTexture(0.78, 0.66, 0.49, 1)
     end
 
-    local query = CreateFrame("EditBox", "WoWEditorItemIconSearch", frame, "SearchBoxTemplate")
+    local query = CreateFrame("EditBox", prefix .. "Search", frame, "SearchBoxTemplate")
     query:SetPoint("TOPLEFT", 12, -9)
     query:SetHeight(23)
     query:SetAutoFocus(false)
     query:SetMaxLetters(48)
-    if query.Instructions then query.Instructions:SetText("Item name or icon ID") end
+    if query.Instructions then query.Instructions:SetText(iconGrid and "Item name or icon ID" or "Item name or ID") end
 
-    local search = CreateFrame("Button", "WoWEditorItemIconSearchButton", frame, "UIPanelButtonTemplate")
+    local search = CreateFrame("Button", prefix .. "SearchButton", frame, "UIPanelButtonTemplate")
     search:SetPoint("TOPRIGHT", -12, -9)
     search:SetSize(70, 23)
     search:SetText("Search")
     query:SetPoint("TOPRIGHT", search, "TOPLEFT", -8, 0)
 
-    local grid = CreateFrame("Frame", "WoWEditorItemIconGrid", frame)
-    grid:SetPoint("TOPLEFT", 12, -40)
-    grid:SetSize(columns * columnWidth, visibleRows * rowHeight)
-    grid:EnableMouseWheel(true)
+    local viewport = CreateFrame("Frame", prefix .. (iconGrid and "Grid" or "List"), frame)
+    viewport:SetPoint("TOPLEFT", 12, -40)
+    viewport:SetSize(layoutWidth, visibleRows * rowHeight)
+    viewport:EnableMouseWheel(true)
 
-    local scrollbar = CreateFrame("Slider", "WoWEditorItemIconScrollBar", frame, "UIPanelScrollBarTemplate")
-    scrollbar:SetPoint("TOPLEFT", grid, "TOPRIGHT", 5, -16)
-    scrollbar:SetPoint("BOTTOMLEFT", grid, "BOTTOMRIGHT", 5, 16)
+    local scrollbar = CreateFrame("Slider", prefix .. "ScrollBar", frame, "UIPanelScrollBarTemplate")
+    scrollbar:SetPoint("TOPLEFT", viewport, "TOPRIGHT", 5, -16)
+    scrollbar:SetPoint("BOTTOMLEFT", viewport, "BOTTOMRIGHT", 5, 16)
     scrollbar:SetOrientation("VERTICAL")
     scrollbar:SetValueStep(1)
     scrollbar:SetObeyStepOnDrag(true)
@@ -147,7 +135,26 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
     local state = NewState("")
     local active, settingScroll, settingQuery, timerQueued = false, false, false, false
     local inFlight, selected, scrollMaximum
+    local subclass, slot
     local nextRequestAt = 0
+
+    local function MaxTop(current)
+        return math.max(0, math.ceil((current.total or 0) / columns) - visibleRows)
+    end
+
+    local function CacheBounds(current)
+        local offset = current.top * columns
+        return offset - cacheBehind, offset + cacheAhead - 1
+    end
+
+    local function TrimCache(current)
+        local first, last = CacheBounds(current)
+        for position, item in pairs(current.rows) do
+            if position < first or position > last then
+                current.rows[position], current.positions[item.id] = nil, nil
+            end
+        end
+    end
 
     local function Draw()
         local maximum = MaxTop(state)
@@ -171,22 +178,26 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
             tile.item = item
             tile:SetShown(item ~= nil)
             if item then
-                tile.icon:SetTexture(item.id)
+                tile.artwork:SetTexture(iconGrid and item.id or item.icon)
                 tile.selection:SetShown(item.id == selected)
+                if tile.label then
+                    tile.label:SetText(item.name == "" and tostring(item.id) or (item.name:gsub("|", "||")))
+                    tile.idLabel:SetText(tostring(item.id))
+                end
                 loaded = loaded + 1
             end
             if GameTooltip:IsOwned(tile) then
-                if active and item then ShowIconTooltip(tile) else HideIconTooltip(tile) end
+                if active and item then ShowTooltip(tile, iconGrid) else HideTooltip(tile) end
             end
         end
 
-        local finish = math.min(offset + visibleIcons, state.total or visibleIcons)
+        local finish = math.min(offset + visibleItems, state.total or visibleItems)
         if state.error then
             status:SetText(state.error)
         elseif state.total == 0 then
-            status:SetText(state.query == "" and "No item icons are available." or "No icons match.")
+            status:SetText(state.query == "" and ("No " .. category .. " are available.") or ("No " .. category .. " match."))
         elseif loaded < finish - offset then
-            status:SetText("Loading icons…")
+            status:SetText("Loading " .. category .. "…")
         else
             status:SetText(("%d–%d of %d"):format(offset + 1, finish, state.total))
         end
@@ -203,11 +214,12 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
 
     function browser:Pump()
         if not active or not frame:IsVisible() or inFlight or state.error then return end
+        if not iconGrid and (not subclass or not slot) then return end
         local current = state
         local offset = 0
         if current.revision ~= 0 then
             offset = current.top * columns
-            local finish = math.min(offset + visibleIcons + prefetchIcons, current.total)
+            local finish = math.min(offset + visibleItems + prefetchItems, current.total)
             while offset < finish and current.rows[offset] do offset = offset + 1 end
             if offset == finish then return end
         end
@@ -219,12 +231,14 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
         end
         local ticket = {}
         inFlight, nextRequestAt = ticket, now + searchInterval
-        local accepted = request("ITEM_ICONS", { offset, current.revision, EncodeQuery(current.query) }, function(result, value)
+        local encoded = EncodeQuery(current.query)
+        local args = iconGrid and { offset, current.revision, encoded } or { subclass, slot, offset, current.revision, encoded }
+        local accepted = request(operation, args, function(result, value)
             if inFlight ~= ticket then return end
             inFlight = nil
             if current == state then
                 if result == "OK" then
-                    local received = ReadPage(current, offset, value)
+                    local received = ReadPage(current, offset, value, iconGrid)
                     if received then
                         current.top = math.min(current.restoreTop or current.top, MaxTop(current))
                         current.restoreTop, current.throttled = nil, nil
@@ -237,7 +251,7 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
                             end
                         end
                     else
-                        current.error = "Invalid icon catalog reply. Search to retry."
+                        current.error = "Invalid catalog reply. Search to retry."
                     end
                 elseif value == "CATALOG_CHANGED" and current.revision ~= 0 then
                     state = NewState(current.query, current.top)
@@ -245,7 +259,7 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
                     current.throttled = offset
                     nextRequestAt = math.max(nextRequestAt, GetTime() + 0.3)
                 elseif value ~= "CANCELED" then
-                    current.error = errors[value] or "Unable to load icons. Scroll or search to retry."
+                    current.error = errors[value] or ("Unable to load " .. category .. ". Scroll or search to retry.")
                 end
                 Draw()
             end
@@ -269,14 +283,24 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
             self:Pump()
         else
             query:ClearFocus()
-            for _, tile in ipairs(tiles) do HideIconTooltip(tile) end
+            for _, tile in ipairs(tiles) do HideTooltip(tile) end
         end
     end
 
-    function browser:SetSelection(fileDataID)
-        if selected == fileDataID then return end
-        selected = fileDataID
+    function browser:SetSelection(id)
+        if selected == id then return end
+        selected = id
         Draw()
+    end
+
+    if not iconGrid then
+        function browser:SetFilter(newSubclass, newSlot)
+            if subclass == newSubclass and slot == newSlot then return end
+            subclass, slot = newSubclass, newSlot
+            state = NewState(state.query)
+            Draw()
+            self:Pump()
+        end
     end
 
     local function RunSearch()
@@ -314,36 +338,48 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
     query:HookScript("OnTextChanged", function()
         if active and not settingQuery and state.query ~= "" and not query:GetText():find("[^ ]") then RunSearch() end
     end)
-    grid:SetScript("OnMouseWheel", Wheel)
+    viewport:SetScript("OnMouseWheel", Wheel)
     scrollbar:SetScript("OnMouseWheel", Wheel)
     scrollbar:SetScript("OnValueChanged", function(_, value) Scroll(value) end)
 
-    for index = 1, visibleIcons do
-        local tile = CreateFrame("Button", "WoWEditorItemIconTile" .. index, grid)
+    for index = 1, visibleItems do
+        local tile = CreateFrame("Button", prefix .. (iconGrid and "Tile" or "Row") .. index, viewport)
         local column, row = (index - 1) % columns, math.floor((index - 1) / columns)
-        tile:SetPoint("TOPLEFT", column * columnWidth + 4, -row * rowHeight - 1)
-        tile:SetSize(39, 37)
+        tile:SetPoint("TOPLEFT", iconGrid and (column * 49 + 4) or 0, -row * rowHeight - 1)
+        tile:SetSize(iconGrid and 39 or layoutWidth, iconGrid and 37 or rowHeight)
         tile.selection = tile:CreateTexture(nil, "BACKGROUND")
         tile.selection:SetAllPoints(tile)
-        tile.selection:SetColorTexture(0.61, 0.35, 0.11, 0.83)
+        tile.selection:SetColorTexture(0.61, 0.35, 0.11, iconGrid and 0.83 or 0.35)
         tile.selection:Hide()
-        tile.icon = tile:CreateTexture(nil, "ARTWORK")
-        tile.icon:SetSize(32, 32)
-        tile.icon:SetPoint("CENTER")
-        tile.icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-        tile.icon:SetTexture(placeholder)
-        local edge = tile:CreateTexture(nil, "OVERLAY")
-        edge:SetPoint("CENTER")
-        edge:SetSize(37, 37)
-        edge:SetTexture("Interface\\Buttons\\UI-Quickslot2")
+        tile.artwork = editor.CreateItemArtwork(tile, nil, iconGrid and 32 or 24)
+        tile.icon = tile.artwork.icon
+        if iconGrid then
+            tile.icon:SetPoint("CENTER")
+        else
+            tile.icon:SetPoint("LEFT", 6, 0)
+            tile.label = tile:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+            tile.label:SetPoint("LEFT", 40, 1)
+            tile.label:SetPoint("RIGHT", -80, 1)
+            tile.label:SetJustifyH("LEFT")
+            tile.label:SetWordWrap(false)
+            tile.label:SetTextColor(0.21, 0.11, 0.05)
+            tile.idLabel = tile:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+            tile.idLabel:SetPoint("RIGHT", -8, 1)
+            tile.idLabel:SetTextColor(0.34, 0.20, 0.08)
+            local rule = tile:CreateTexture(nil, "BORDER")
+            rule:SetPoint("BOTTOMLEFT")
+            rule:SetPoint("BOTTOMRIGHT")
+            rule:SetHeight(1)
+            rule:SetColorTexture(0.45, 0.28, 0.13, 0.25)
+        end
         local highlight = tile:CreateTexture(nil, "HIGHLIGHT")
         highlight:SetAllPoints(tile)
         highlight:SetColorTexture(0.91, 0.69, 0.3, 0.28)
         tile:EnableMouseWheel(true)
         tile:SetScript("OnMouseWheel", Wheel)
-        tile:SetScript("OnEnter", ShowIconTooltip)
-        tile:SetScript("OnLeave", HideIconTooltip)
-        tile:HookScript("OnHide", HideIconTooltip)
+        tile:SetScript("OnEnter", function(button) ShowTooltip(button, iconGrid) end)
+        tile:SetScript("OnLeave", HideTooltip)
+        tile:HookScript("OnHide", HideTooltip)
         tile:SetScript("OnClick", function()
             local item = tile.item
             if not active or not item then return end
@@ -354,4 +390,12 @@ function editor.CreateItemIconBrowser(parent, request, onSelect)
 
     Draw()
     return browser
+end
+
+function editor.CreateItemIconBrowser(parent, request, onSelect)
+    return CreatePicker(parent, request, onSelect, true)
+end
+
+function editor.CreateItemAppearanceBrowser(parent, request, onSelect)
+    return CreatePicker(parent, request, onSelect, false)
 end

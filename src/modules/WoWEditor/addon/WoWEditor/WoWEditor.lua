@@ -7,6 +7,7 @@ local pendingRetries = 8
 local maxStatTraceLines = 256
 local maxStatTraceLineLength = 512
 local itemReads = {
+    ITEM_APPEARANCES = true,
     ITEM_CATALOG = true,
     ITEM_DETAIL = true,
     ITEM_DETAIL_TEXT = true,
@@ -21,6 +22,10 @@ local itemMutations = {
     ITEM_CANCEL = true,
     ITEM_GRANT = true,
 }
+
+local function IsItemCatalogRead(operation)
+    return operation == "ITEM_CATALOG" or operation == "ITEM_ICONS" or operation == "ITEM_APPEARANCES"
+end
 
 local activeRequest
 local automaticConnectionStarted = false
@@ -434,13 +439,14 @@ end
 
 if editor then
     editor.Request = StartRequest
+    editor.IsItemCatalogRead = IsItemCatalogRead
     editor.AbandonBackgroundRequest = function()
         local request = activeRequest
         if request and (request.operation == "NPC_SEARCH" or request.operation == "NPC_CATALOG"
             or request.operation == "NPC_CATALOG_SCROLL" or request.operation == "NPC_INSPECT"
             or IsBasicStatsRead(request.operation) or request.operation == "NPC_RESPAWN" or request.operation == "NPC_CORPSE"
             or request.operation == "NPC_COMBAT_DEFAULTS" or request.operation == "NPC_COMBAT_RANGE"
-            or request.operation == "ITEM_CATALOG") then
+            or IsItemCatalogRead(request.operation)) then
             FinishRequest(request, "LOCAL", "CANCELED")
         end
     end

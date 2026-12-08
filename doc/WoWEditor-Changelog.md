@@ -2,13 +2,21 @@
 
 This changelog records major milestones. The linked commits provide the detailed history. Live observations refer to the development realm running WoW Forever 1.60.1.71037 unless another build is named.
 
+## 8 December 2026 — Item Maker browser polish
+
+Addon **0.2.11** and server module **0.2.10**.
+
+- Applied one native icon treatment to the inventory grid, selected icon, and equipment thumbnails.
+- Replaced the equipment picker's page buttons with continuous scrolling, name and item ID search, and a visible range and result count. Compatible appearances remain grouped.
+- The realm operator verified the previous independent icon and equipment browsers in game. The updated rendering and scrolling still need live verification.
+
 ## 8 December 2026 — Independent inventory icons and equipment looks
 
 Addon **0.2.10** and server module **0.2.9**.
 
 - Added a searchable, continuously scrolling inventory icon grid. Icons are grouped by FileDataID and available across item classes and slots.
 - Kept equipment choices filtered by armor type and slot, grouped by native appearance, and separate from the inventory icon.
-- The existing native item and appearance records store the two choices. The publication receipt format preserves requests that use the donor's original icon. Live verification of the split is pending. [Item Maker guide](WoWEditor-Item-Maker.md#make-and-preview-an-item)
+- The existing native item and appearance records store the two choices. The publication receipt format preserves requests that use the donor's original icon. The realm operator verified both browsers in game. [Item Maker guide](WoWEditor-Item-Maker.md#make-and-preview-an-item)
 
 ## 8 December 2026 — Compatible appearance donors
 

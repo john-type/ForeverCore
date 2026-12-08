@@ -9,7 +9,7 @@ namespace WoWEditor
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.2.9";
+constexpr std::string_view ModuleVersion = "0.2.10";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
 constexpr std::array<std::string_view, 11> CatalogOperations =
@@ -23,9 +23,9 @@ constexpr std::array<std::string_view, 11> PlacementOperations =
     "DELETE_STAGE", "DELETE_CONFIRM", "NPC_STATS", "NPC_STATS_RANGE", "NPC_COMBAT_RANGE"
 };
 
-constexpr std::array<std::string_view, 6> ItemReads =
+constexpr std::array<std::string_view, 7> ItemReads =
 {
-    "ITEM_DETAIL", "ITEM_DETAIL_TEXT", "ITEM_PREVIEW", "ITEM_PUBLISH_STATUS", "ITEM_DONORS", "ITEM_ICONS"
+    "ITEM_DETAIL", "ITEM_DETAIL_TEXT", "ITEM_PREVIEW", "ITEM_PUBLISH_STATUS", "ITEM_DONORS", "ITEM_ICONS", "ITEM_APPEARANCES"
 };
 constexpr std::array<std::string_view, 4> ItemMutations =
 {
@@ -231,7 +231,7 @@ Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawn
     if (request.Operation == "GET_ITEM_MAKER_CAPABILITIES")
     {
         constexpr std::string_view itemCapabilities =
-            "ITEM_CATALOG,ITEM_DETAIL,ITEM_DETAIL_TEXT,ITEM_PREVIEW,ITEM_TEXT,ITEM_PUBLISH,ITEM_PUBLISH_STATUS,ITEM_CANCEL,ITEM_GRANT,ITEM_DONORS,ITEM_ICONS";
+            "ITEM_CATALOG,ITEM_DETAIL,ITEM_DETAIL_TEXT,ITEM_PREVIEW,ITEM_TEXT,ITEM_PUBLISH,ITEM_PUBLISH_STATUS,ITEM_CANCEL,ITEM_GRANT,ITEM_DONORS,ITEM_ICONS,ITEM_APPEARANCES";
         static_assert(itemCapabilities.size() <= PayloadBudget);
         return itemMakerAvailable ? Reply{ true, itemCapabilities } : Reply{ false, "ITEM_MAKER_UNAVAILABLE" };
     }

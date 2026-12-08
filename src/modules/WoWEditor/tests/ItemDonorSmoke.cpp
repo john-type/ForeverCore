@@ -1,6 +1,7 @@
 #include "ItemNativeMocks.h"
 #include "WoWEditorArmor.h"
 #include "WoWEditorItemCatalog.h"
+#include <span>
 
 namespace
 {
@@ -118,6 +119,46 @@ int main()
     auto const largeFields = Trinity::Tokenize(largeCandidate.Value, '|', true);
     assert(largeFields.size() >= 4 && largeFields[2].ends_with("...") && largeFields[3].ends_with("..."));
 
+    auto appearances = [&](std::string const& args) { return ItemCatalog::ReadAppearances(owner, args); };
+    auto const exactAppearance = appearances("2|10|0|0|120");
+    assert(exactAppearance.Ok && exactAppearance.Value.starts_with("0|1|")
+        && exactAppearance.Value.ends_with("|120,132955,Gants%2C & %7C Cuir"));
+    std::string const appearanceRevision(Trinity::Tokenize(exactAppearance.Value, '|', true)[2]);
+    assert(appearances("2|10|0|0|CUSTOM GLOVES").Value == exactAppearance.Value);
+    assert(appearances("2|10|0|0|Gants%2C %26 %7C Cuir").Value == exactAppearance.Value);
+    assert(appearances("2|10|0|0|same model").Value.ends_with("|117,555555,Second wearer of the same model"));
+    assert(appearances("2|10|0|0|115").Value == "0|0|" + appearanceRevision);
+    assert(appearances("2|10|0|0|180").Value == "0|0|" + appearanceRevision);
+    assert(appearances("2|10|1|" + appearanceRevision + "|120").Value == "0|1|" + appearanceRevision);
+    assert(appearances("2|1|0|0|Helmet").Value.ends_with("|115,132955,Helmet"));
+    assert(appearances("4|20|0|0|").Value.starts_with("0|0|"));
+    assert(appearances("2|11|0|0|").Value == "BAD_REQUEST");
+    assert(appearances("2|10|1|0|").Value == "BAD_REQUEST");
+    assert(appearances("2|10|0|0|42949672960").Value == "BAD_REQUEST");
+    assert(appearances("2|10|0|0|%FF").Value == "BAD_REQUEST");
+    assert(appearances("2|10|0|0|%00").Value == "BAD_REQUEST");
+    assert(appearances("2|10|0|0|").Value == appearances("2|10|0|0|%25").Value);
+
+    std::vector<uint32> searchedDonors;
+    do
+    {
+        auto const page = appearances("2|10|" + std::to_string(offset) + "|" + appearanceRevision + "|%25");
+        auto const parts = Trinity::Tokenize(page.Value, '|', true);
+        assert(page.Ok && page.Value.size() <= PayloadBudget && parts.size() >= 4 && parts.size() <= 15);
+        assert(parts[1] == "13" && parts[2] == appearanceRevision);
+        for (auto const row : std::span(parts).subspan(3))
+        {
+            auto const columns = Trinity::Tokenize(row, ',', true);
+            assert(columns.size() == 3 && columns[1] == "132955" && UnescapeField(columns[2]));
+            searchedDonors.push_back(uint32(std::stoul(std::string(columns[0]))));
+        }
+        uint32 const next = uint32(std::stoul(std::string(parts[0])));
+        assert(!next || next == offset + parts.size() - 3);
+        offset = next;
+        assert(appearances("2|10|0|0|custom gloves").Value == exactAppearance.Value);
+    } while (offset);
+    assert(searchedDonors == found);
+
     ArmorDraft draft;
     draft.Name = "Draft Gloves";
     draft.Quality = 2;
@@ -178,6 +219,11 @@ int main()
     // A new alias affects icon search, while its already listed native model leaves donor pages stable.
     auto const refreshed = read("2|10|0|" + revision + "|121");
     assert(refreshed.Ok && Trinity::Tokenize(refreshed.Value, '|', true)[2] == "121,132955,Fresh custom gloves");
+    assert(appearances("2|10|0|" + appearanceRevision + "|custom gloves").Value == "CATALOG_CHANGED");
+    auto const matchingAliases = appearances("2|10|0|0|custom gloves");
+    assert(matchingAliases.Ok && matchingAliases.Value.starts_with("0|1|")
+        && matchingAliases.Value.ends_with("|120,132955,Gants%2C & %7C Cuir"));
+    assert(appearances("2|10|0|0|Fresh custom").Value.ends_with("|121,132955,Fresh custom gloves"));
     assert(icons("0|" + iconRevision + "|Fresh custom").Value == "CATALOG_CHANGED");
     assert(icons("0|0|Fresh custom").Value.ends_with("|132955,121,Fresh custom gloves"));
 

@@ -16,6 +16,7 @@ bool ContainsIcon(std::uint32_t fileDataId);
 void Published(std::uint32_t itemId);
 CatalogReply Read(Player const& player, std::string_view arguments);
 CatalogReply ReadDonors(Player const& player, std::string_view arguments);
+CatalogReply ReadAppearances(Player const& player, std::string_view arguments);
 CatalogReply ReadIcons(Player const& player, std::string_view arguments);
 }
 

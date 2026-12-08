@@ -555,7 +555,7 @@ local function RequestItem(operation, args, onReply)
     end
 
     itemInFlight = true
-    view.itemCatalogRequest = operation == "ITEM_CATALOG"
+    view.itemCatalogRequest = editor.IsItemCatalogRead(operation)
     UpdateControls()
     local started = editor.Request(operation, args, function(result, value, moduleVersion, message)
         if result == "ERR" and value == "DISABLED" then
@@ -1412,13 +1412,15 @@ end
 local function UpdateItemAvailability()
     local available = Supported("ITEM_CATALOG") and Supported("ITEM_DETAIL")
         and Supported("ITEM_PREVIEW") and Supported("ITEM_PUBLISH")
+    local appearanceBrowsing = Supported("ITEM_DONORS") and Supported("ITEM_APPEARANCES")
     if available and not view.itemMaker then
         view.itemMaker = editor.CreateItemMaker(view.itemsPage, RequestItem, function(message)
             view.itemNotice:SetText(message)
-        end, Supported("ITEM_DONORS"), Supported("ITEM_DONORS") and Supported("ITEM_ICONS"))
+        end, Supported("ITEM_DONORS"), Supported("ITEM_DONORS") and Supported("ITEM_ICONS"), appearanceBrowsing)
     elseif available then
         view.itemMaker:SetDonorBrowsingAvailable(Supported("ITEM_DONORS"))
         view.itemMaker:SetIndependentAppearanceAvailable(Supported("ITEM_DONORS") and Supported("ITEM_ICONS"))
+        view.itemMaker:SetAppearanceBrowsingAvailable(appearanceBrowsing)
     elseif view.activePage == 2 then
         SelectWorkspacePage(1)
     end

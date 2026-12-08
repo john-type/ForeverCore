@@ -51,11 +51,26 @@ struct DonorEntry
     uint32 Icon;
 };
 
+struct AppearanceAlias
+{
+    uint32 AppearanceId;
+    uint32 Icon;
+};
+
+struct AppearanceSearch
+{
+    std::wstring Query;
+    std::vector<DonorEntry> Matches;
+};
+
 struct DonorIndex
 {
     std::vector<DonorEntry> Entries;
     std::unordered_map<uint32, uint32> ItemsByAppearance;
+    std::map<uint32, AppearanceAlias> AliasesByItem;
+    std::unordered_map<LocaleConstant, AppearanceSearch> LocaleSearches;
     uint32 Revision = 0;
+    uint32 SearchRevision = 0;
 };
 
 struct IconSource
@@ -121,7 +136,14 @@ void IndexDonor(uint32 itemId)
         return;
 
     DonorIndex& index = Donors[{ donor->Basic->SubclassID, uint8(donor->Basic->InventoryType) }];
-    auto const [appearance, inserted] = index.ItemsByAppearance.try_emplace(uint32(donor->ModifiedAppearance->ItemAppearanceID), itemId);
+    uint32 const appearanceId = uint32(donor->ModifiedAppearance->ItemAppearanceID);
+    uint32 const icon = uint32(donor->Basic->IconFileDataID);
+    if (!index.AliasesByItem.try_emplace(itemId, AppearanceAlias{ appearanceId, icon }).second)
+        return;
+
+    index.SearchRevision = NextRevision();
+    index.LocaleSearches.clear();
+    auto const [appearance, inserted] = index.ItemsByAppearance.try_emplace(appearanceId, itemId);
     if (!inserted)
     {
         if (itemId >= appearance->second)
@@ -132,7 +154,7 @@ void IndexDonor(uint32 itemId)
     }
 
     auto const position = std::ranges::lower_bound(index.Entries, itemId, {}, &DonorEntry::ItemId);
-    index.Entries.insert(position, { itemId, uint32(donor->Basic->IconFileDataID) });
+    index.Entries.insert(position, { itemId, icon });
     index.Revision = NextRevision();
 }
 
@@ -408,6 +430,41 @@ CatalogReply IconPage(LocaleConstant locale, uint32 offset, std::span<IconSource
 {
     return Page(sources.size(), offset, IconRevision, [&](std::size_t index) { return IconRow(sources[index], locale); });
 }
+
+std::span<DonorEntry const> FindAppearances(DonorIndex& index, LocaleConstant locale, std::wstring const& query)
+{
+    if (query.empty())
+        return index.Entries;
+
+    AppearanceSearch& search = index.LocaleSearches[locale];
+    if (search.Query == query)
+        return search.Matches;
+
+    search.Query = query;
+    search.Matches.clear();
+    std::unordered_set<uint32> appearances;
+    for (auto const& [itemId, alias] : index.AliasesByItem)
+    {
+        if (appearances.contains(alias.AppearanceId))
+            continue;
+        ItemTemplate const* item = sObjectMgr->GetItemTemplate(itemId);
+        if (!item)
+            continue;
+        std::string_view const name = item->GetName(locale);
+        std::string_view const baseName = item->GetDefaultLocaleName();
+        if (Utf8FitTo(name, query) || (name != baseName && Utf8FitTo(baseName, query)))
+        {
+            appearances.insert(alias.AppearanceId);
+            search.Matches.push_back({ itemId, alias.Icon });
+        }
+    }
+    return search.Matches;
+}
+
+CatalogReply AppearancePage(LocaleConstant locale, uint32 offset, uint32 revision, std::span<DonorEntry const> entries)
+{
+    return Page(entries.size(), offset, revision, [&](std::size_t index) { return "|" + DonorRow(entries[index], locale); });
+}
 }
 
 void Initialize()
@@ -563,6 +620,44 @@ CatalogReply ReadDonors(Player const& player, std::string_view arguments)
     }
 
     return { true, std::to_string(end < index.Entries.size() ? end : 0) + "|" + std::to_string(index.Revision) + "|" + selected + rows };
+}
+
+CatalogReply ReadAppearances(Player const& player, std::string_view arguments)
+{
+    if (arguments.size() > PayloadBudget)
+        return { false, "BAD_REQUEST" };
+    std::vector<std::string_view> const fields = Trinity::Tokenize(arguments, '|', true);
+    if (fields.size() != 5)
+        return { false, "BAD_REQUEST" };
+
+    auto const subclass = ParseUnsigned(fields[0]);
+    auto const slot = ParseUnsigned(fields[1]);
+    auto const offset = ParseUnsigned(fields[2]);
+    auto const revision = ParseUnsigned(fields[3]);
+    auto const search = ParseSearchQuery(fields[4]);
+    if (!subclass || !slot || !offset || !revision || !search || (*offset && !*revision)
+        || !ItemMaker::IsSupportedArmorType(*subclass, *slot))
+        return { false, "BAD_REQUEST" };
+    if (!CatalogLoaded)
+        return { false, "ITEM_CATALOG_UNAVAILABLE" };
+
+    DonorIndex& index = Donors[{ uint8(*subclass), uint8(*slot) }];
+    if (!index.SearchRevision)
+        index.SearchRevision = NextRevision();
+    if (*revision && *revision != index.SearchRevision)
+        return { false, "CATALOG_CHANGED" };
+
+    LocaleConstant const locale = player.GetSession()->GetSessionDbcLocale();
+    if (search->ExactId)
+    {
+        auto const alias = index.AliasesByItem.find(*search->ExactId);
+        if (alias == index.AliasesByItem.end())
+            return AppearancePage(locale, *offset, index.SearchRevision, {});
+        DonorEntry const entry{ alias->first, alias->second.Icon };
+        return AppearancePage(locale, *offset, index.SearchRevision, { &entry, 1 });
+    }
+
+    return AppearancePage(locale, *offset, index.SearchRevision, FindAppearances(index, locale, search->FoldedName));
 }
 
 CatalogReply ReadIcons(Player const& player, std::string_view arguments)
