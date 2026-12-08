@@ -1,4 +1,5 @@
-local addonDir = assert(arg[1], "Pass the WoWEditor addon directory.")
+local addonDir, mode = ...
+assert(addonDir, "Pass the WoWEditor addon directory.")
 local addonFiles = {}
 local addonVersion
 local statTraceSaved
@@ -230,6 +231,21 @@ local function NewRegion(kind, name, owner)
     return widget
 end
 
+local function MockTooltip(tooltip)
+    function tooltip:SetOwner(owner, anchor)
+        self.anchorOwner, self.anchor, self.lines, self.link = owner, anchor, {}, nil
+    end
+    function tooltip:IsOwned(owner) return self.anchorOwner == owner end
+    function tooltip:AddLine(line) self.lines[#self.lines + 1] = line end
+    function tooltip:AddDoubleLine(left, right) self:AddLine(left .. "\t" .. right) end
+    function tooltip:SetHyperlink(link) self.link = link end
+    function tooltip:Hide()
+        self.anchorOwner = nil
+        self:SetShown(false)
+    end
+    return tooltip
+end
+
 local function ResetClient()
     frames, regions, timers, messages = {}, {}, {}, {}
     clock, mouseX, mouseY = 420.5, 0, 0
@@ -240,13 +256,7 @@ local function ResetClient()
     WoWEditorTemplateScroll, WoWEditorTemplateScrollBar = nil, nil
     UIParent = NewRegion("Frame", "UIParent")
     UIParent:SetSize(800, 620)
-    GameTooltip = NewRegion("GameTooltip", "GameTooltip", UIParent)
-    function GameTooltip:SetOwner(owner, anchor) self.anchorOwner, self.anchor = owner, anchor end
-    function GameTooltip:IsOwned(owner) return self.anchorOwner == owner end
-    function GameTooltip:Hide()
-        self.anchorOwner = nil
-        self:SetShown(false)
-    end
+    GameTooltip = MockTooltip(NewRegion("GameTooltip", "GameTooltip", UIParent))
     GameTooltip:Hide()
     GameFontNormalLarge = {}
     UISpecialFrames, SlashCmdList = {}, {}
@@ -281,7 +291,9 @@ local function ResetClient()
         end
         local frame = NewRegion(kind, name, owner)
         frame.template = template
-        if template == "ButtonFrameTemplate" then
+        if kind == "GameTooltip" then
+            MockTooltip(frame)
+        elseif template == "ButtonFrameTemplate" then
             frame.CloseButton = NewRegion("Button", nil, frame)
             frame.TitleContainer = NewRegion("Frame", nil, frame)
             frame.TitleContainer.TitleText = NewRegion("FontString", nil, frame.TitleContainer)
@@ -376,7 +388,7 @@ local function Advance(duration)
     clock = untilTime
 end
 
-local function LoadAddon(hasModel, layout)
+local function LoadAddon(hasModel, layout, configure)
     modelSupported = hasModel
     WoWEditorLayout = layout
     ResetClient()
@@ -384,6 +396,7 @@ local function LoadAddon(hasModel, layout)
     for _, file in ipairs(addonFiles) do
         assert(loadfile(addonDir .. "/" .. file))("WoWEditor", editor)
     end
+    if configure then configure(editor) end
     Event("PLAYER_LOGIN")
     SlashCmdList.WOWEDITOR()
 end
@@ -599,6 +612,24 @@ end
 local function WheelCatalog(delta)
     assert(WoWEditorTemplateScroll:IsVisible() and WoWEditorTemplateScroll.mouseWheelEnabled)
     WoWEditorTemplateScroll.scripts.OnMouseWheel(WoWEditorTemplateScroll, delta)
+end
+
+if mode == "item-fixture" then
+    return {
+        ResetClient = function()
+            modelSupported = true
+            ResetClient()
+        end,
+        AddonFiles = addonFiles,
+        Advance = Advance,
+        Button = Button,
+        Click = Click,
+        EnterExact = EnterExact,
+        FindWidget = FindWidget,
+        Fire = Fire,
+        HasText = HasText,
+        NamedWidget = NamedWidget,
+    }
 end
 
 LoadAddon(true)
@@ -2987,6 +3018,115 @@ do
     Click(Button("Save"))
     ReplyNaming(LastRequest("SPAWN_SAVE|named_marker|2" .. suffix), "OK", "905")
     CheckName(custom, true, true)
+end
+
+do
+    local version = "0.2.7"
+    local function ReplyWorkspace(request, status, value)
+        Reply(request, status, value, version)
+    end
+    local function OpenWorkspace(itemStatus, items, configure)
+        LoadAddon(true, nil, configure)
+        ReplyWorkspace(LastRequest("HELLO"), "OK", "HELLO")
+        ReplyWorkspace(LastRequest("GET_EDITOR_CAPABILITIES"), "OK", sliderCapabilities)
+        ReplyWorkspace(LastRequest("GET_NAME_CAPABILITIES"), "ERR", "NAME_UNAVAILABLE")
+        ReplyWorkspace(LastRequest("GET_ITEM_MAKER_CAPABILITIES"), itemStatus, items)
+    end
+
+    local itemActive, itemWanted, finishes = false, true, 0
+    OpenWorkspace("OK", "ITEM_CATALOG,ITEM_DETAIL,ITEM_PREVIEW,ITEM_PUBLISH", function(editor)
+        function editor.CreateItemMaker(parent, request, notice)
+            assert(parent:GetName() == "WoWEditorItemsPage" and parent:GetWidth() == 788)
+            return {
+                SetActive = function(_, active) itemActive = active end,
+                FinishEditing = function() finishes = finishes + 1 end,
+                Pump = function()
+                    if not itemActive or not itemWanted then return end
+                    itemWanted = false
+                    if not request("ITEM_CATALOG", { "ORIGINAL", 0, 0, "" }, function(result)
+                        assert(result == "OK")
+                        notice("The items are ready.")
+                    end) then
+                        itemWanted = true
+                    end
+                end,
+            }
+        end
+    end)
+
+    local main = WoWEditorWorkspace
+    local creatures, items = WoWEditorWorkspaceTab1, WoWEditorWorkspaceTab2
+    assert(main.selectedTab == 1 and main.numTabs == 2 and items.template == "PanelTabButtonTemplate")
+    local anchor, target = items:GetPoint()
+    assert(anchor == "TOPLEFT" and target == creatures, "Items must appear beside the native Creatures tab.")
+    local companion = WoWEditorModelPreview
+    local initialCatalog = LastRequest("NPC_CATALOG_SCROLL|0|0|")
+    local beforeSwitch = #messages
+    Click(items)
+    assert(main.selectedTab == 2 and itemActive and #messages == beforeSwitch
+        and WoWEditorItemsPage:IsVisible() and not WoWEditorCreaturesPage:IsVisible() and not companion:IsVisible(),
+        "Items must hide the creature page and model while waiting for its in-flight catalog read.")
+    assert(WoWEditorLayout.model.hidden ~= true, "Switching tabs must preserve the shown-model preference.")
+    ReplyWorkspace(initialCatalog, "OK", "0|1|37|101,Raven")
+    local firstItems = LastRequest("ITEM_CATALOG|ORIGINAL|0|0|")
+    Click(creatures)
+    assert(main.selectedTab == 1 and not itemActive and companion:IsVisible() and finishes == 1,
+        "Returning to Creatures must restore the companion and leave the item request intact.")
+    ReplyWorkspace(firstItems, "OK", "-|0|1")
+    assert(Row("Raven") and not HasText("The items are ready."), "Finishing an item request must preserve the Creature page and its notices.")
+
+    Click(Row("Raven"))
+    ReplyWorkspace(LastRequest("NPC_DETAIL|101"), "OK", "101|Raven||1|0|14|1")
+    ReplyWorkspace(LastRequest("NPC_DISPLAYS|101|0"), "OK", "0|77")
+    Click(Button("Preview NPC"))
+    ReplyWorkspace(LastRequest("PREVIEW_START|101|0"), "OK", "item_switch|1|101|77|103.25|200.01|12.75|45.0")
+    Click(Button("Position"))
+    local lateral = NamedWidget("Slider", "WoWEditorPlacementLateral")
+    lateral:SetValue(2)
+    local move = LastRequest("PREVIEW_SET|item_switch|1|20|0|0|0")
+    itemWanted = true
+    local beforeMoveReply = #messages
+    Click(items)
+    assert(#messages == beforeMoveReply, "The Items page must wait for an unacknowledged Creature move.")
+    ReplyWorkspace(move, "OK", "item_switch|2|101|77|103.25|198.01|12.75|45.0")
+    local nextItems = LastRequest("ITEM_CATALOG|ORIGINAL|0|0|")
+    Click(creatures)
+    assert(not Button("Save"):IsEnabled(), "A foreground action must wait until the shared item transport is free.")
+    ReplyWorkspace(nextItems, "OK", "-|0|1")
+    assert(lateral:GetValue() == 2 and Button("Save"):IsEnabled(),
+        "The acknowledged placement and Position tab must survive the shared request queue.")
+    Click(companion.CloseButton)
+    Click(items)
+    Click(creatures)
+    assert(not companion:IsVisible() and WoWEditorLayout.model.hidden,
+        "Returning to Creatures must respect an explicitly hidden companion.")
+    Click(Button("Cancel"))
+    ReplyWorkspace(LastRequest("PREVIEW_CANCEL|item_switch"), "OK", "CANCELED")
+
+    TargetCreature("Creature-0-1-0-1-101-0000000010")
+    Click(Button("Delete Spawn"))
+    local staged = LastRequest("DELETE_STAGE")
+    Click(items)
+    assert(main.selectedTab == 1, "A pending deletion must keep its native Creature context until the server replies.")
+    ReplyWorkspace(staged, "OK", "item_switch_delete|900|101|0|103.25|200.01|12.75|Raven")
+    Click(items)
+    local confirmation = WoWEditorDeleteConfirmation
+    assert(main.selectedTab == 1 and confirmation:IsVisible(), "The active deletion confirmation must keep its Creature context.")
+    Click(assert(FindWidget("Button", function(button) return button.owner == confirmation and button:GetText() == "Cancel" end)))
+
+    OpenWorkspace("OK", "ITEM_CATALOG,ITEM_DETAIL,ITEM_DETAIL_TEXT,ITEM_PREVIEW,ITEM_TEXT,ITEM_PUBLISH,ITEM_PUBLISH_STATUS,ITEM_CANCEL,ITEM_GRANT")
+    ReplyWorkspace(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|0|37")
+    Click(WoWEditorWorkspaceTab2)
+    ReplyWorkspace(LastRequest("ITEM_CATALOG|ORIGINAL|0|0|"), "OK", "-|0|1")
+    local newItem = NamedWidget("Button", "WoWEditorItemNew")
+    assert(newItem:IsEnabled(), "The installed Item Maker must open through the negotiated Items tab.")
+    Click(WoWEditorWorkspaceTab1)
+    assert(not newItem:IsVisible(), "Returning to Creatures must hide the actual Item Maker controls.")
+
+    OpenWorkspace("ERR", "FORBIDDEN")
+    ReplyWorkspace(LastRequest("NPC_CATALOG_SCROLL|0|0|"), "OK", "0|0|37")
+    assert(WoWEditorWorkspace:IsVisible() and WoWEditorWorkspace.numTabs == 1 and not WoWEditorWorkspaceTab2:IsShown(),
+        "Missing item permissions must leave the Creature editor available without an Items tab.")
 end
 
 LoadAddon(false)

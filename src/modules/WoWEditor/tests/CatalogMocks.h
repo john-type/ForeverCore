@@ -1,6 +1,7 @@
 #ifndef WOW_EDITOR_CATALOG_MOCKS_H
 #define WOW_EDITOR_CATALOG_MOCKS_H
 
+#include <cassert>
 #include <codecvt>
 #include <cstdint>
 #include <locale>
@@ -41,6 +42,8 @@ struct CreatureLocale
 
 using CreatureTemplateContainer = std::unordered_map<uint32, CreatureTemplate>;
 
+struct ItemTemplate;
+
 struct ObjectMgr
 {
     CreatureTemplateContainer const& GetCreatureTemplates() const { return Templates; }
@@ -59,6 +62,11 @@ struct ObjectMgr
         auto it = ModelInfos.find(display);
         return it == ModelInfos.end() ? nullptr : &it->second;
     }
+    ItemTemplate const* GetItemTemplate(uint32 entry) const
+    {
+        auto it = Items.find(entry);
+        return it == Items.end() ? nullptr : it->second;
+    }
     static std::string_view GetLocaleString(std::vector<std::string> const& values, LocaleConstant locale)
     {
         return locale < values.size() ? std::string_view(values[locale]) : std::string_view{};
@@ -72,6 +80,7 @@ struct ObjectMgr
     CreatureTemplateContainer Templates;
     std::unordered_map<uint32, CreatureLocale> Locales;
     std::unordered_map<uint32, CreatureModelInfo> ModelInfos;
+    std::unordered_map<uint32, ItemTemplate const*> Items;
 };
 
 inline ObjectMgr TestObjectMgr;
@@ -129,11 +138,51 @@ struct WorldSession
     LocaleConstant Locale = 1;
 };
 
+struct Item { };
+using ItemPosCountVec = std::vector<uint32>;
+using ObjectGuid = std::uint64_t;
+enum { NULL_BAG = 255, NULL_SLOT = 255, EQUIP_ERR_OK = 0 };
+
 struct Player
 {
-    WorldSession* GetSession() { return &Session; }
+    WorldSession const* GetSession() const { return &Session; }
+    ObjectGuid GetGUID() const { return Guid; }
+    bool IsInWorld() const { return InWorld; }
+
+    int CanStoreNewItem(int bag, int slot, ItemPosCountVec& positions, uint32, uint32 quantity) const
+    {
+        assert(bag == NULL_BAG && slot == NULL_SLOT && quantity == 1);
+        if (InventoryFull)
+            return 1;
+        positions.push_back(quantity);
+        return EQUIP_ERR_OK;
+    }
+
+    Item* StoreNewItem(ItemPosCountVec const& positions, uint32 id, bool update)
+    {
+        assert(positions.size() == 1 && positions.front() == 1 && update);
+        if (StoreFails)
+            return nullptr;
+        LastStoredItem = id;
+        ++StoredItems;
+        return &StoredItem;
+    }
+
+    void SendNewItem(Item* item, uint32 quantity, bool pushed, bool created)
+    {
+        assert(item == &StoredItem && quantity == 1 && !pushed && created);
+        ++Notifications;
+    }
 
     WorldSession Session;
+    ObjectGuid Guid = 1;
+    bool InWorld = true;
+    bool InventoryFull = false;
+    bool StoreFails = false;
+    Item StoredItem;
+    uint32 LastStoredItem = 0;
+    unsigned StoredItems = 0;
+    unsigned Notifications = 0;
 };
 
 inline bool Utf8toWStr(std::string_view text, std::wstring& result)

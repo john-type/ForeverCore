@@ -52,6 +52,16 @@ done
 "$test_build/catalog-smoke"
 echo "Passed: template and display searches, localization, pagination, and encoded byte budgets"
 
+# Reuse the catalog player, locale and DB2 mocks for native item details and grants.
+mkdir "$test_build/item-native"
+for header in DB2Stores GameTables ItemEnchantmentMgr ObjectMgr Player StringFormat TransmogMgr Util WorldSession; do
+    printf '#include "ItemNativeMocks.h"\n' > "$test_build/item-native/$header.h"
+done
+"$cxx" -I "$test_build/item-native" "${flags[@]}" -I "$tests_dir" \
+    "$module_dir/WoWEditorItemNative.cpp" "$tests_dir/ItemNativeSmoke.cpp" -o "$test_build/item-native-smoke"
+"$test_build/item-native-smoke"
+echo "Passed: native item details, flavor encoding, inventory grants, and replay receipts"
+
 # Compile the module's addon hook and name probe against stand-ins for server types.
 for header in Chat ChatCommand ChatCommandTags ChatPackets Common Config Creature DB2Stores Define Log Player RBAC ScriptMgr World WorldSession; do
     printf '#include "CoreMocks.h"\n' > "$test_build/$header.h"
@@ -65,3 +75,4 @@ echo "Passed: mocked server hook and name probe registration, authorization, and
 "$cxx" "${flags[@]}" "$protocol" "$tests_dir/ProtocolBridge.cpp" -o "$test_build/protocol-bridge"
 "$lua" "$tests_dir/AddonSmoke.lua" "$module_dir/addon/WoWEditor/WoWEditor.lua" "$test_build/protocol-bridge"
 "$lua" "$tests_dir/Phase2AddonSmoke.lua" "$module_dir/addon/WoWEditor"
+"$lua" "$tests_dir/ItemMakerAddonSmoke.lua" "$module_dir/addon/WoWEditor" "$tests_dir"

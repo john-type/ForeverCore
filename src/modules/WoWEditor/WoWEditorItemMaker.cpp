@@ -58,6 +58,7 @@ struct Publication
     CompiledArmor Rows;
     std::string Canonical;
     unsigned Attempts = 0;
+    PublishCompletion Completion;
 };
 
 std::unique_ptr<Publication> Pending;
@@ -99,14 +100,17 @@ void Tell(uint32 account, std::string_view message)
         ChatHandler(session).SendSysMessage(message);
 }
 
-void Finish(std::string_view message, bool success = false)
+void Finish(std::string_view message, bool success = false, uint32 itemId = 0, char const* error = "DATABASE_ERROR")
 {
     if (success)
         TC_LOG_INFO("scripts.woweditor", "{}", message);
     else
         TC_LOG_WARN("scripts.woweditor", "{}", message);
-    Tell(Pending->Account, message);
-    Pending.reset();
+    auto finished = std::move(Pending);
+    if (finished->Completion)
+        finished->Completion({ success, success ? std::to_string(itemId) : error });
+    else
+        Tell(finished->Account, message);
 }
 
 uint32 AvailableLocales()
@@ -138,12 +142,12 @@ void Activate(IDs const& ids)
             || item->GetBaseRequiredLevel() != Pending->Draft.RequiredLevel
             || (Pending->Draft.Durability && item->MaxDurability != *Pending->Draft.Durability))
         {
-            Finish("Item Maker found the saved receipt, but the loaded item differs. Check the database before granting it.");
+            Finish("Item Maker found the saved receipt, but the loaded item differs. Check the database before granting it.", false, 0, "PUBLICATION_INCOMPLETE");
             return;
         }
 
         ItemCatalog::Published(ids.Item);
-        Finish(Trinity::StringFormat("Item Maker already published {} ({}). The request still refers to the same item.", Pending->Draft.Name, ids.Item), true);
+        Finish(Trinity::StringFormat("Item Maker already published {} ({}). The request still refers to the same item.", Pending->Draft.Name, ids.Item), true, ids.Item);
         return;
     }
 
@@ -163,12 +167,13 @@ void Activate(IDs const& ids)
             ItemCatalog::Published(ids.Item);
             sDB2Manager.NotifyRuntimeItemHotfixes(ids.Item);
             Finish(Trinity::StringFormat("Item Maker published {} ({}). It is in Custom and its native hotfix offer is queued. No item was granted.",
-                Pending->Draft.Name, ids.Item), true);
+                Pending->Draft.Name, ids.Item), true, ids.Item);
             return;
         }
     }
 
-    Finish(Trinity::StringFormat("Item Maker committed item {}, but live registration did not finish. Keep the saved receipt and restart to load it.", ids.Item));
+    Finish(Trinity::StringFormat("Item Maker committed item {}, but live registration did not finish. Keep the saved receipt and restart to load it.", ids.Item),
+        false, 0, "PUBLICATION_INCOMPLETE");
 }
 
 std::string HotfixManifestMatches(std::string_view item, std::string_view appearance, std::string_view push, std::string_view seed)
@@ -231,12 +236,12 @@ void ReadReceipt(bool afterWrite, bool transactionAcknowledged = true)
         }
         if (!field[4].GetUInt64())
         {
-            Finish("Item Maker already used this request key for a different draft. Reuse its original values or choose a new key.");
+            Finish("Item Maker already used this request key for a different draft. Reuse its original values or choose a new key.", false, 0, "REQUEST_CONFLICT");
             return;
         }
         if (!field[5].GetUInt64() || !field[6].GetUInt64() || !field[7].GetUInt64() || !field[8].GetUInt64())
         {
-            Finish("Item Maker found an inconsistent saved receipt. Check its native rows before granting the item.");
+            Finish("Item Maker found an inconsistent saved receipt. Check its native rows before granting the item.", false, 0, "PUBLICATION_INCOMPLETE");
             return;
         }
 
@@ -501,15 +506,9 @@ bool HandleItemMaker(ChatHandler* handler, std::string_view action, Optional<std
     ArmorDraft draft{ first ? "Alderhide Gloves" : "Hearthwork Gloves", first ? "Soft as bark after rain." : "Warm hands make light work.",
         first ? 2312u : 3058u, 2, 2, 10, itemLevel.value_or(13), requiredLevel.value_or(first ? 10 : 11), 2,
         uint16(first ? 37 : 52), first ? 123u : 234u, first ? std::array<uint32, 5>{ 2, 0, 3, 0, 0 } : std::array<uint32, 5>{ 0, 4, 2, 0, 0 } };
-    std::string error;
-    auto rows = CompileArmor(draft, error);
-    if (!rows)
-        return Reject(handler, error);
-
-    draft.ItemLevel = rows->Sparse.ItemLevel;
-    std::string canonical = Canonical(draft);
-    Pending = std::make_unique<Publication>(Publication{ session->GetAccountId(), std::string(*key), std::move(draft), std::move(*rows), std::move(canonical) });
-    ReadReceipt(false);
+    CatalogReply const submitted = Submit(session->GetAccountId(), *key, std::move(draft), {});
+    if (submitted.Value != "PENDING")
+        return Reject(handler, submitted.Value);
     handler->SendSysMessage("Item Maker is checking the saved request and preparing publication. Keep this request key for any retry.");
     return true;
 }
@@ -533,10 +532,36 @@ bool Available()
         && sConfigMgr->GetBoolDefault("WoWEditor.ItemMaker.Enable", false, true);
 }
 
+bool Publishing(uint32 account, std::string_view key)
+{
+    return Pending && Pending->Account == account && Pending->Key == key;
+}
+
+CatalogReply Submit(uint32 account, std::string_view key, ArmorDraft draft, PublishCompletion completion)
+{
+    if (Adopting || (Pending && !Publishing(account, key)))
+        return { false, "BUSY" };
+    std::string error;
+    auto rows = CompileArmor(draft, error);
+    if (!rows)
+        return { false, std::move(error) };
+
+    draft.ItemLevel = rows->Sparse.ItemLevel;
+    std::string canonical = Canonical(draft);
+    if (Pending)
+        return { false, Pending->Canonical == canonical ? "PENDING" : "REQUEST_CONFLICT" };
+
+    Pending = std::make_unique<Publication>(Publication{ account, std::string(key), std::move(draft), std::move(*rows),
+        std::move(canonical), 0, std::move(completion) });
+    ReadReceipt(false);
+    return { false, "PENDING" };
+}
+
 void Update()
 {
     Transactions.ProcessReadyCallbacks();
     Queries.ProcessReadyCallbacks();
+    UpdateDrafts();
 }
 }
 

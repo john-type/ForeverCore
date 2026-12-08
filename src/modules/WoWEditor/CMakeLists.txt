@@ -15,8 +15,11 @@ add_library(wow-editor STATIC
   WoWEditorItemProbe.cpp
   WoWEditorItemCatalog.cpp
   WoWEditorItemCatalog.h
+  WoWEditorItemDraft.cpp
   WoWEditorItemMaker.cpp
   WoWEditorItemMaker.h
+  WoWEditorItemNative.cpp
+  WoWEditorItemNative.h
   WoWEditorNameProbe.cpp
   WoWEditorPersistence.cpp
   WoWEditorPersistence.h

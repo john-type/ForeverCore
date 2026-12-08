@@ -48,7 +48,9 @@ C_ChatInfo = {
         assert(target == "Aster")
         local id, payload = message:match("^Q|1|([0-9a-f]+)|(.+)$")
         assert(payload == "HELLO" or payload == "NPC_COMBAT_DEFAULTS|448|-|1750"
-            or payload == "NPC_STATS_RANGE|589|14~16|300~500|-~900|20~-|0123456789abcdef01234567|10")
+            or payload == "NPC_STATS_RANGE|589|14~16|300~500|-~900|20~-|0123456789abcdef01234567|10"
+            or payload == "ITEM_DETAIL|399600" or payload == "ITEM_GRANT|399600|0123456789abcdef"
+            or payload == "ITEM_PUBLISH|0123456789abcdef|2312|2|2|10|13|10|2|25|123|2|0|3|0|0")
         assert(#id == 8)
         sentMessages[#sentMessages + 1] = { id = id, text = message, target = target }
         if cannedResponse then
@@ -59,7 +61,7 @@ C_ChatInfo = {
 }
 C_Timer = {
     After = function(seconds, callback)
-        assert(seconds == 5 or seconds == 0.16)
+        assert(seconds == 5 or seconds == 0.16 or seconds == 0.5)
         lastTimerDelay = seconds
         pendingTimers[#pendingTimers + 1] = callback
     end,
@@ -191,9 +193,9 @@ end
 local protocolBridge = assert(arg[2], "Pass the compiled protocol bridge as the second argument.")
 local capture = protocolBridge .. ".reply"
 for _, scenario in ipairs({
-    { "enabled", "gm", "Available (0.2.6)", "Authorized" },
-    { "enabled", "player", "Available (0.2.6)", "Forbidden" },
-    { "disabled", "gm", "Disabled (0.2.6)", "Unknown" },
+    { "enabled", "gm", "Available (0.2.7)", "Authorized" },
+    { "enabled", "player", "Available (0.2.7)", "Forbidden" },
+    { "disabled", "gm", "Disabled (0.2.7)", "Unknown" },
 }) do
     Click()
     local command = table.concat({
@@ -296,3 +298,39 @@ assert(rangeTrace:find("|NPC_STATS_RANGE|589|14~16|300~500|-~900|20~-|REDACTED|1
 assert(rangeTrace:find("NPC_STATS_RANGE retry", 1, true) and rangeTrace:find(rangeReply, 1, true))
 assert(not rangeTrace:find(previewToken, 1, true))
 print("Passed: stat range retry and preview token redaction")
+
+local function SendItem(operation, arguments)
+    local reply
+    assert(editor.Request(operation, arguments, function(result, detail)
+        reply = { result, detail }
+    end))
+    return sentMessages[#sentMessages], function() return reply end
+end
+
+local detailRequest, detailReply = SendItem("ITEM_DETAIL", { "399600" })
+Reply(FormatReply(detailRequest.id, "ERR", "RATE_LIMITED"), "Aster")
+assert(lastTimerDelay == 0.16 and not detailReply())
+LatestTimer()()
+assert(sentMessages[#sentMessages].text == detailRequest.text)
+Reply(FormatReply(detailRequest.id, "OK", "399600|Gloves"), "Aster")
+assert(detailReply()[1] == "OK" and detailReply()[2] == "399600|Gloves")
+
+local publish, publishReply = SendItem("ITEM_PUBLISH",
+    { "0123456789abcdef", "2312", "2", "2", "10", "13", "10", "2", "25", "123", "2", "0", "3", "0", "0" })
+Reply(FormatReply(publish.id, "ERR", "RATE_LIMITED"), "Aster")
+assert(lastTimerDelay == 0.16 and not publishReply())
+LatestTimer()()
+assert(sentMessages[#sentMessages].text == publish.text)
+Reply(FormatReply(publish.id, "ERR", "PENDING"), "Aster")
+assert(lastTimerDelay == 0.5 and not publishReply())
+LatestTimer()()
+assert(sentMessages[#sentMessages].text == publish.text)
+Reply(FormatReply(publish.id, "OK", "399600"), "Aster")
+assert(publishReply()[1] == "OK" and publishReply()[2] == "399600")
+
+local grant, grantReply = SendItem("ITEM_GRANT", { "399600", "0123456789abcdef" })
+sendCount = #sentMessages
+LatestTimer()()
+Reply(FormatReply(grant.id, "OK", "399600"), "Aster")
+assert(#sentMessages == sendCount and grantReply()[1] == "LOCAL" and grantReply()[2] == "TIMEOUT")
+print("Passed: Item Maker request replay and ambiguous grant timeout")

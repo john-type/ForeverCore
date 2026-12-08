@@ -10,6 +10,7 @@ namespace WoWEditor::ItemCatalog
 // Call from the world thread after the native item templates and appearances are loaded.
 void Initialize();
 bool Ready();
+bool ContainsCustom(std::uint32_t itemId);
 // The item must already be committed, verified and available through native lookups.
 void Published(std::uint32_t itemId);
 CatalogReply Read(Player const& player, std::string_view arguments);

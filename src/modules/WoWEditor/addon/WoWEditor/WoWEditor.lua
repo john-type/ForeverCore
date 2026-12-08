@@ -6,6 +6,19 @@ local maxLogLines = 7
 local pendingRetries = 8
 local maxStatTraceLines = 256
 local maxStatTraceLineLength = 512
+local itemReads = {
+    ITEM_CATALOG = true,
+    ITEM_DETAIL = true,
+    ITEM_DETAIL_TEXT = true,
+    ITEM_PREVIEW = true,
+    ITEM_PUBLISH_STATUS = true,
+}
+local itemMutations = {
+    ITEM_TEXT = true,
+    ITEM_PUBLISH = true,
+    ITEM_CANCEL = true,
+    ITEM_GRANT = true,
+}
 
 local activeRequest
 local automaticConnectionStarted = false
@@ -328,8 +341,10 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
     end
     local rapidUpdate = request.operation == "PREVIEW_SET" or IsBasicStatsRead(request.operation)
         or request.operation == "NPC_RESPAWN" or request.operation == "SPAWN_RESPAWN" or request.operation == "NPC_COMBAT_DEFAULTS"
-        or request.operation == "NPC_COMBAT_RANGE"
-    local retryable = result == "ERR" and (detail == "PENDING" or (rapidUpdate and detail == "RATE_LIMITED"))
+        or request.operation == "NPC_COMBAT_RANGE" or itemReads[request.operation]
+    -- An explicit rate limit means the server did not execute the request. Local mutation timeouts still surface to the caller.
+    local rateLimited = detail == "RATE_LIMITED" and (rapidUpdate or itemMutations[request.operation])
+    local retryable = result == "ERR" and (detail == "PENDING" or rateLimited)
     if request.retryScheduled and retryable then
         TraceStatsRequest(request, "ignore id=%s reason=retry_already_scheduled")
         return
@@ -342,7 +357,7 @@ local function HandleReply(messagePrefix, payload, distribution, sender)
         request.retries = request.retries + 1
         request.attempt = request.attempt + 1
         request.retryScheduled = true
-        local delay = rapidUpdate and (detail == "RATE_LIMITED" and 0.16 or 0.12) or 0.5
+        local delay = rateLimited and 0.16 or (rapidUpdate and 0.12 or 0.5)
         TraceStatsRequest(request, "retry id=%s reason=%s delay=%.2f", detail, delay)
         C_Timer.After(delay, function()
             if activeRequest == request then
@@ -422,7 +437,8 @@ if editor then
         if request and (request.operation == "NPC_SEARCH" or request.operation == "NPC_CATALOG"
             or request.operation == "NPC_CATALOG_SCROLL" or request.operation == "NPC_INSPECT"
             or IsBasicStatsRead(request.operation) or request.operation == "NPC_RESPAWN" or request.operation == "NPC_CORPSE"
-            or request.operation == "NPC_COMBAT_DEFAULTS" or request.operation == "NPC_COMBAT_RANGE") then
+            or request.operation == "NPC_COMBAT_DEFAULTS" or request.operation == "NPC_COMBAT_RANGE"
+            or request.operation == "ITEM_CATALOG") then
             FinishRequest(request, "LOCAL", "CANCELED")
         end
     end

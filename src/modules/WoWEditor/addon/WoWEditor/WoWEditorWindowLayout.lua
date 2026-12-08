@@ -42,6 +42,7 @@ function editor.CreateWindowLayout(main, model, title, resizeGrip)
     local mainState, modelState = WoWEditorLayout.main, WoWEditorLayout.model
     local mainWidth, mainHeight = main:GetWidth(), main:GetHeight()
     local movingMain, modelInteraction
+    local previewSuppressed = false
 
     model:SetResizable(true)
     model:SetResizeBounds(minWidth, minHeight, maxWidth, maxHeight)
@@ -94,7 +95,12 @@ function editor.CreateWindowLayout(main, model, title, resizeGrip)
         if main:IsShown() then
             Reflow()
         end
-        model:SetShown(main:IsShown() and modelState.hidden ~= true)
+        model:SetShown(main:IsShown() and not previewSuppressed and modelState.hidden ~= true)
+    end
+
+    function layout:SetPreviewSuppressed(suppressed)
+        previewSuppressed = suppressed
+        self:Refresh()
     end
 
     function layout:TogglePreview()

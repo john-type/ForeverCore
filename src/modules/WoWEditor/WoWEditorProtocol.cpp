@@ -9,7 +9,7 @@ namespace WoWEditor
 namespace
 {
 constexpr std::string_view ProtocolVersion = "1";
-constexpr std::string_view ModuleVersion = "0.2.6";
+constexpr std::string_view ModuleVersion = "0.2.7";
 constexpr std::size_t MaxControlRequestLength = 64;
 constexpr std::size_t MaxEditorRequestLength = 240;
 constexpr std::array<std::string_view, 11> CatalogOperations =
@@ -21,6 +21,15 @@ constexpr std::array<std::string_view, 11> PlacementOperations =
 {
     "PREVIEW_START", "PREVIEW_ADJUST", "PREVIEW_SET", "PREVIEW_CANCEL", "PREVIEW_NAME", "SPAWN_SAVE",
     "DELETE_STAGE", "DELETE_CONFIRM", "NPC_STATS", "NPC_STATS_RANGE", "NPC_COMBAT_RANGE"
+};
+
+constexpr std::array<std::string_view, 4> ItemReads =
+{
+    "ITEM_DETAIL", "ITEM_DETAIL_TEXT", "ITEM_PREVIEW", "ITEM_PUBLISH_STATUS"
+};
+constexpr std::array<std::string_view, 4> ItemMutations =
+{
+    "ITEM_TEXT", "ITEM_PUBLISH", "ITEM_CANCEL", "ITEM_GRANT"
 };
 
 bool IsRequestId(std::string_view id)
@@ -143,6 +152,10 @@ Route GetRoute(std::string_view operation)
 {
     if (operation == "ITEM_CATALOG")
         return Route::ItemCatalog;
+    if (std::ranges::find(ItemReads, operation) != ItemReads.end())
+        return Route::ItemRead;
+    if (std::ranges::find(ItemMutations, operation) != ItemMutations.end())
+        return Route::ItemMutation;
     if (std::ranges::find(CatalogOperations, operation) != CatalogOperations.end())
         return Route::Catalog;
     if (std::ranges::find(PlacementOperations, operation) != PlacementOperations.end())
@@ -216,7 +229,12 @@ Reply GetReply(Request const& request, bool enabled, bool authorized, bool spawn
         return spawnStatRangesAvailable ? Reply{ true, "NPC_STATS_RANGE,NPC_COMBAT_RANGE,STAT_RANGES" }
             : Reply{ false, "STAT_RANGES_UNAVAILABLE" };
     if (request.Operation == "GET_ITEM_MAKER_CAPABILITIES")
-        return itemMakerAvailable ? Reply{ true, "ITEM_CATALOG" } : Reply{ false, "ITEM_MAKER_UNAVAILABLE" };
+    {
+        constexpr std::string_view itemCapabilities =
+            "ITEM_CATALOG,ITEM_DETAIL,ITEM_DETAIL_TEXT,ITEM_PREVIEW,ITEM_TEXT,ITEM_PUBLISH,ITEM_PUBLISH_STATUS,ITEM_CANCEL,ITEM_GRANT";
+        static_assert(itemCapabilities.size() <= PayloadBudget);
+        return itemMakerAvailable ? Reply{ true, itemCapabilities } : Reply{ false, "ITEM_MAKER_UNAVAILABLE" };
+    }
     if (request.Operation == "GET_EDITOR_CAPABILITIES")
     {
         constexpr std::string_view capabilities =

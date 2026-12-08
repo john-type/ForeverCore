@@ -1015,6 +1015,8 @@ enum QueryDataGroup
 
 class PlayerDumpReader;
 
+TC_GAME_API uint32 FillMaxDurability(uint32 itemClass, uint32 itemSubClass, uint32 inventoryType, uint32 quality, uint32 itemLevel);
+
 class TC_GAME_API ObjectMgr
 {
     friend class PlayerDumpReader;

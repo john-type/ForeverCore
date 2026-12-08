@@ -231,6 +231,11 @@ bool Ready()
     return CatalogLoaded && ManagedItemsLoaded;
 }
 
+bool ContainsCustom(uint32 itemId)
+{
+    return std::ranges::binary_search(Custom.ItemIds, itemId);
+}
+
 void Published(uint32 itemId)
 {
     if (!Ready())

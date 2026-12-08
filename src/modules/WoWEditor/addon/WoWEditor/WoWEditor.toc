@@ -1,11 +1,14 @@
 ## Interface: 16001
 ## Title: WoW Editor
-## Notes: Browse NPCs and place creature spawns on an authorized ForeverCore server.
-## Version: 0.2.7
-## SavedVariables: WoWEditorLayout, WoWEditorStatTrace
+## Notes: Work with creature spawns and custom items on an authorized ForeverCore server.
+## Version: 0.2.8
+## SavedVariables: WoWEditorLayout, WoWEditorStatTrace, WoWEditorItemPublication
 
 WoWEditor.lua
 WoWEditorPlacementControls.lua
 WoWEditorInspector.lua
 WoWEditorWindowLayout.lua
+WoWEditorItemBrowser.lua
+WoWEditorItemInspector.lua
+WoWEditorItemMaker.lua
 WoWEditorWorkspace.lua

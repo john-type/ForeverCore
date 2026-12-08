@@ -22,6 +22,8 @@ enum class Route
     Control,
     Catalog,
     ItemCatalog,
+    ItemRead,
+    ItemMutation,
     Placement
 };
 

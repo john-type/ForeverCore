@@ -15,6 +15,7 @@ local placementInterval = 0.15
 local capabilities
 local view
 local busy = false
+local itemInFlight = false
 local nextSearchAt = 0
 local catalog, catalogInFlight, catalogTimer, pendingAction
 local generalInFlight, generalContextChanged
@@ -154,7 +155,7 @@ local function IsSearchOperation(operation)
 end
 
 local function CanBrowse()
-    return not busy and not preview and not previewStartUnconfirmed and not deleteStage
+    return not busy and not itemInFlight and not preview and not previewStartUnconfirmed and not deleteStage
 end
 
 local function Notice(text)
@@ -303,22 +304,28 @@ local function SameOffsets(left, right)
 end
 
 local function CanAdjustPlacement()
-    return (not busy or busy == "PREVIEW_SET" or busy == "PREVIEW_NAME") and preview and not preview.stale and not preview.saveUnconfirmed
-        and not preview.cancelUnconfirmed and not deleteStage and Supported("PREVIEW_SET")
+    return (not busy or busy == "PREVIEW_SET" or busy == "PREVIEW_NAME") and not itemInFlight
+        and preview and not preview.stale and not preview.saveUnconfirmed and not preview.cancelUnconfirmed
+        and not deleteStage and Supported("PREVIEW_SET")
+end
+
+local function HasPlacementUpdate()
+    return CanAdjustPlacement() and preview.desired and not preview.adjustmentBlocked
+        and (preview.adjustment or not SameOffsets(preview.desired, preview.confirmed))
 end
 
 local function CanSavePlacement()
-    return not busy and preview and not preview.stale and not preview.adjustment and not preview.cancelUnconfirmed
+    return not busy and not itemInFlight and preview and not preview.stale and not preview.adjustment and not preview.cancelUnconfirmed
         and SameOffsets(preview.desired, preview.confirmed) and not view.placementControls:IsEditing()
         and view.inspector:CanSave() and Supported("SPAWN_SAVE")
 end
 
 local function CanCancelDraft()
-    return not busy and not preview and not previewStartUnconfirmed and not deleteStage and view.inspector:HasUnsavedChanges()
+    return not busy and not itemInFlight and not preview and not previewStartUnconfirmed and not deleteStage and view.inspector:HasUnsavedChanges()
 end
 
 local function UpdateControls()
-    local canPlace = not busy and not preview and not deleteStage
+    local canPlace = not busy and not itemInFlight and not preview and not deleteStage
     local canBrowse = CanBrowse()
     local saving = busy == "SPAWN_SAVE" or busy == "SPAWN_RESPAWN" or (preview and preview.saveUnconfirmed)
     view.search:SetEnabled(canBrowse)
@@ -326,7 +333,7 @@ local function UpdateControls()
     if view.query.clearButton then
         view.query.clearButton:SetEnabled(canBrowse)
     end
-    view.connection:SetEnabled(not busy and not deleteStage)
+    view.connection:SetEnabled(not busy and not deleteStage and (not itemInFlight or view.itemCatalogRequest))
     for _, button in ipairs(view.rows) do
         button:SetEnabled(canBrowse)
     end
@@ -348,13 +355,24 @@ local function UpdateControls()
     local statRanges = Supported("STAT_RANGES")
     local placementSettled = not statRanges or not preview or (not preview.adjustment and SameOffsets(preview.desired, preview.confirmed)
         and not view.placementControls:IsEditing())
+    local creaturesVisible = view.activePage == 1 and view.frame:IsShown()
     view.inspector:Update(Supported("NPC_INSPECT"), Supported("NPC_STATS"), view.activeTab == "GENERAL",
-        placementSettled and not saving and not busy and not catalogInFlight and not generalInFlight and not deleteStage and view.frame:IsShown(),
+        creaturesVisible and placementSettled and not saving and not busy and not itemInFlight
+            and not catalogInFlight and not generalInFlight and not deleteStage,
         not saving and not deleteStage and (not preview or not preview.stale and not preview.cancelUnconfirmed),
         Supported("RSP"), Supported("NPC_RESPAWN"), Supported("NPC_CORPSE"), Supported("NPC_COMBAT_DEFAULTS"), Supported("SPAWN_NAME"),
         statRanges, previewContext)
     view.save:SetEnabled(CanSavePlacement() or false)
-    view.cancel:SetEnabled((not busy and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
+    view.cancel:SetEnabled((not busy and not itemInFlight and preview and Supported("PREVIEW_CANCEL")) or CanCancelDraft() or false)
+end
+
+local function PumpPage()
+    if not view.frame:IsShown() then return end
+    if view.activePage == 2 then
+        view.itemMaker:Pump()
+    else
+        PumpCatalog()
+    end
 end
 
 local function ClearDelete()
@@ -464,7 +482,7 @@ local function RequestGeneral(operation, args, onReply)
         -- The command that abandoned this read will resume the request queue.
         if result ~= "LOCAL" or value ~= "CANCELED" then
             UpdateControls()
-            PumpCatalog()
+            PumpPage()
         end
     end) then
         return true
@@ -474,7 +492,7 @@ local function RequestGeneral(operation, args, onReply)
 end
 
 local function Request(operation, args, progress, onSuccess, onFailure)
-    if busy or not Supported(operation) then
+    if busy or itemInFlight or not Supported(operation) then
         return
     end
     busy = operation
@@ -511,7 +529,7 @@ local function Request(operation, args, progress, onSuccess, onFailure)
             UpdateControls()
             PumpPlacement()
             PumpPreviewName()
-            PumpCatalog()
+            PumpPage()
         end) then
             busy = false
             if operation == "PREVIEW_SET" then
@@ -528,6 +546,35 @@ local function Request(operation, args, progress, onSuccess, onFailure)
     else
         Send()
     end
+end
+
+local function RequestItem(operation, args, onReply)
+    if view.activePage ~= 2 or not view.frame:IsShown() or not Supported(operation)
+        or busy or itemInFlight or catalogInFlight or generalInFlight or deleteStage or HasPlacementUpdate() then
+        return false
+    end
+
+    itemInFlight = true
+    view.itemCatalogRequest = operation == "ITEM_CATALOG"
+    UpdateControls()
+    local started = editor.Request(operation, args, function(result, value, moduleVersion, message)
+        if result == "ERR" and value == "DISABLED" then
+            HandleError(operation, value, message, moduleVersion)
+        end
+        onReply(result, value, moduleVersion, message)
+        itemInFlight = false
+        view.itemCatalogRequest = nil
+        UpdateControls()
+        PumpPlacement()
+        PumpPreviewName()
+        PumpPage()
+    end)
+    if not started then
+        itemInFlight = false
+        view.itemCatalogRequest = nil
+        UpdateControls()
+    end
+    return started
 end
 
 local function UpdateDisplay()
@@ -751,7 +798,7 @@ end
 PumpCatalog = function()
     local state = catalog
     if not state or not Supported(state.operation) or state.error or catalogInFlight or generalInFlight
-        or not view.frame:IsShown() or not CanBrowse() then
+        or view.activePage ~= 1 or not view.frame:IsShown() or not CanBrowse() then
         return
     end
 
@@ -806,7 +853,7 @@ PumpCatalog = function()
             pendingAction = nil
             send()
         else
-            PumpCatalog()
+            PumpPage()
         end
     end) then
         catalogInFlight = nil
@@ -987,8 +1034,7 @@ end
 
 PumpPlacement = function()
     local current = preview
-    if busy or not CanAdjustPlacement() or not current.desired or current.adjustmentBlocked
-        or (not current.adjustment and SameOffsets(current.desired, current.confirmed)) then
+    if busy or not HasPlacementUpdate() then
         return
     end
 
@@ -1025,7 +1071,7 @@ end
 
 PumpPreviewName = function()
     local current = preview
-    if busy or not Supported("PREVIEW_NAME") or not current or current.stale or current.saveUnconfirmed or current.cancelUnconfirmed
+    if busy or itemInFlight or not Supported("PREVIEW_NAME") or not current or current.stale or current.saveUnconfirmed or current.cancelUnconfirmed
         or current.adjustment or not SameOffsets(current.desired, current.confirmed) or view.placementControls:IsEditing() then
         return
     end
@@ -1323,6 +1369,61 @@ local function CreateCreaturePortrait(parent)
     end
 end
 
+local function RefreshCreatureCatalog()
+    if not catalog or catalog.operation ~= CatalogOperation() then
+        Search(catalog and catalog.query or "")
+    else
+        catalog.error, catalog.throttledOffset = nil, nil
+        UpdateRows()
+        PumpCatalog()
+    end
+    UpdateControls()
+end
+
+local function SelectWorkspacePage(index)
+    if index == view.activePage or (index == 2 and not view.itemTab:IsShown()) then return end
+    if deleteStage or busy == "DELETE_STAGE" or busy == "DELETE_CONFIRM" then return end
+
+    view.activePage = index
+    if index == 2 then
+        view.query:ClearFocus()
+        view.placementControls:FinishEditing()
+        view.inspector:FinishEditing()
+    else
+        view.itemMaker:FinishEditing()
+        view.itemMaker:SetActive(false)
+    end
+    view.creaturesPage:SetShown(index == 1)
+    view.itemsPage:SetShown(index == 2)
+    view.layout:SetPreviewSuppressed(index == 2)
+    PanelTemplates_SetTab(view.frame, index)
+    PlayKit(SOUNDKIT.IG_CHARACTER_INFO_TAB)
+    if view.frame:IsShown() then
+        if index == 1 then
+            RefreshCreatureCatalog()
+        else
+            view.itemMaker:SetActive(true)
+            UpdateControls()
+            PumpPage()
+        end
+    end
+end
+
+local function UpdateItemAvailability()
+    local available = Supported("ITEM_CATALOG") and Supported("ITEM_DETAIL")
+        and Supported("ITEM_PREVIEW") and Supported("ITEM_PUBLISH")
+    if available and not view.itemMaker then
+        view.itemMaker = editor.CreateItemMaker(view.itemsPage, RequestItem, function(message)
+            view.itemNotice:SetText(message)
+        end)
+    elseif not available and view.activePage == 2 then
+        SelectWorkspacePage(1)
+    end
+    view.itemTab:SetShown(not not available)
+    PanelTemplates_SetNumTabs(view.frame, available and 2 or 1)
+    PanelTemplates_SetTab(view.frame, view.activePage)
+end
+
 local function CreateWorkspace()
     local combatHeight = Supported("NPC_COMBAT_DEFAULTS") and 54 or 0
     local frame = CreateFrame("Frame", "WoWEditorWorkspace", UIParent, "ButtonFrameTemplate")
@@ -1339,30 +1440,53 @@ local function CreateWorkspace()
     table.insert(UISpecialFrames, frame:GetName())
 
     local creaturesTab = CreateFrame("Button", frame:GetName() .. "Tab1", frame, "PanelTabButtonTemplate")
+    creaturesTab:SetID(1)
     creaturesTab:SetPoint("TOPLEFT", frame, "BOTTOMLEFT", 18, 9)
     creaturesTab:SetText("Creatures")
+    creaturesTab:SetScript("OnClick", function() SelectWorkspacePage(1) end)
+    local itemTab = CreateFrame("Button", frame:GetName() .. "Tab2", frame, "PanelTabButtonTemplate")
+    itemTab:SetID(2)
+    itemTab:SetPoint("TOPLEFT", creaturesTab, "TOPRIGHT", 3, 0)
+    itemTab:SetText("Items")
+    itemTab:SetScript("OnClick", function() SelectWorkspacePage(2) end)
+    itemTab:Hide()
+    frame.Tabs = { creaturesTab, itemTab }
     PanelTemplates_SetNumTabs(frame, 1)
     PanelTemplates_SetTab(frame, 1)
 
-    local left = CreateFrame("Frame", nil, frame, "InsetFrameTemplate")
+    local creaturesPage = CreateFrame("Frame", "WoWEditorCreaturesPage", frame)
+    creaturesPage:SetPoint("TOPLEFT", frame, "TOPLEFT", 0, 0)
+    creaturesPage:SetSize(frame:GetWidth(), frame:GetHeight())
+    local itemsPage = CreateFrame("Frame", "WoWEditorItemsPage", frame)
+    itemsPage:SetPoint("TOPLEFT", frame, "TOPLEFT", 12, -53)
+    itemsPage:SetSize(workspaceWidth - 24, 385 + combatHeight)
+    itemsPage:Hide()
+
+    local left = CreateFrame("Frame", nil, creaturesPage, "InsetFrameTemplate")
     left:SetPoint("TOPLEFT", 12, -53)
     left:SetSize(303, 385 + combatHeight)
     Texture(left, "BACKGROUND", "spellbook-Page-Left-C60", 0.78, 0.65, 0.45, 1)
-    local right = CreateFrame("Frame", nil, frame, "InsetFrameTemplate")
+    local right = CreateFrame("Frame", nil, creaturesPage, "InsetFrameTemplate")
     right:SetPoint("TOPLEFT", 323, -53)
     right:SetSize(477, 385 + combatHeight)
     Texture(right, "BACKGROUND", "QuestBG-Parchment", 0.79, 0.66, 0.47, 1)
 
-    view = { frame = frame, rows = {}, activeTab = "GENERAL" }
+    view = {
+        frame = frame, rows = {}, activeTab = "GENERAL", activePage = 1,
+        creaturesPage = creaturesPage, itemsPage = itemsPage, itemTab = itemTab,
+    }
     CreateModelPreview()
     view.connection = Button(frame, 684, -27, 108, "Connection", function()
         frame:Hide()
         editor.AbandonBackgroundRequest()
         editor.ShowConnection(true)
     end)
-    view.notice = AddLabel(frame, "GameFontHighlight", 19, -449 - combatHeight, "")
+    view.notice = AddLabel(creaturesPage, "GameFontHighlight", 19, -449 - combatHeight, "")
     view.notice:SetPoint("TOPRIGHT", -19, -449 - combatHeight)
     view.notice:SetWordWrap(true)
+    view.itemNotice = AddLabel(itemsPage, "GameFontHighlight", 7, -396 - combatHeight, "")
+    view.itemNotice:SetPoint("TOPRIGHT", -7, -396 - combatHeight)
+    view.itemNotice:SetWordWrap(true)
 
     AddLabel(left, "GameFontNormalLarge", 16, -13, "NPC Templates", true)
     view.total = AddLabel(left, "GameFontNormalSmall", 173, -18, "", true)
@@ -1531,10 +1655,16 @@ local function CreateWorkspace()
 
     frame:SetScript("OnShow", function()
         view.layout:Refresh()
+        if view.activePage == 2 then view.itemMaker:SetActive(true) end
         PlayKit(SOUNDKIT.IG_SPELLBOOK_OPEN)
     end)
     frame:HookScript("OnHide", function()
-        view.inspector:FinishNameEditing()
+        if view.activePage == 2 then
+            view.itemMaker:FinishEditing()
+            view.itemMaker:SetActive(false)
+        else
+            view.inspector:FinishNameEditing()
+        end
         view.layout:Refresh()
         PlayKit(SOUNDKIT.IG_SPELLBOOK_CLOSE)
     end)
@@ -1542,16 +1672,14 @@ local function CreateWorkspace()
     UpdateControls()
 end
 
-local function ShowCatalog()
+local function ShowWorkspace()
     view.frame:Show()
-    if not catalog or catalog.operation ~= CatalogOperation() then
-        Search(catalog and catalog.query or "")
+    if view.activePage == 1 then
+        RefreshCreatureCatalog()
     else
-        catalog.error, catalog.throttledOffset = nil, nil
-        UpdateRows()
-        PumpCatalog()
+        UpdateControls()
+        PumpPage()
     end
-    UpdateControls()
 end
 
 function editor.CheckCapabilities()
@@ -1595,15 +1723,37 @@ function editor.CheckCapabilities()
             if not view then
                 CreateWorkspace()
             end
+            UpdateItemAvailability()
             if editor.IsConnectionShown() then
                 editor.ShowConnection(false)
-                ShowCatalog()
+                ShowWorkspace()
+            end
+        end
+
+        local function DiscoverItemMaker()
+            if not (major and (major > 0 or minor > 2 or (minor == 2 and patch >= 7))) then
+                OpenWorkspace()
+                return
+            end
+            if not editor.Request("GET_ITEM_MAKER_CAPABILITIES", nil, function(itemResult, itemValue, itemVersion)
+                if itemResult == "ERR" and itemValue == "DISABLED" then
+                    editor.ShowDisabled(itemVersion, editor.IsConnectionShown())
+                    return
+                end
+                if itemResult == "OK" then
+                    for _, operation in ipairs(Fields(itemValue, ",")) do
+                        if operation:sub(1, 5) == "ITEM_" then discovered[operation] = true end
+                    end
+                end
+                OpenWorkspace()
+            end) then
+                OpenWorkspace()
             end
         end
 
         local function DiscoverStatRanges()
             if not (discovered.NPC_STATS and major and (major > 0 or minor > 2 or (minor == 2 and patch >= 6))) then
-                OpenWorkspace()
+                DiscoverItemMaker()
                 return
             end
             if not editor.Request("GET_STAT_RANGE_CAPABILITIES", nil, function(rangeResult, rangeValue, rangeVersion)
@@ -1622,9 +1772,9 @@ function editor.CheckCapabilities()
                     end
                     discovered.STAT_RANGES = rangeCapabilities.STAT_RANGES and rangeCapabilities.NPC_STATS_RANGE and rangeCapabilities.NPC_COMBAT_RANGE
                 end
-                OpenWorkspace()
+                DiscoverItemMaker()
             end) then
-                OpenWorkspace()
+                DiscoverItemMaker()
             end
         end
 
@@ -1659,7 +1809,7 @@ function editor.ToggleWorkspace()
     if view.frame:IsShown() then
         view.frame:Hide()
     else
-        ShowCatalog()
+        ShowWorkspace()
     end
     return true
 end
