@@ -31,6 +31,7 @@ The following existing documents remain useful as feature-specific references an
 - [Briarwood Gloves experiment](WoWEditor-Briarwood-Gloves.md)
 - [Oakwood Gloves experiment](WoWEditor-Oakwood-Gloves.md)
 - [Briarwood Flame native spell experiment](../sql/manual/woweditor/briarwood_flame/README.md)
+- [Native aura spell experiments](../sql/manual/woweditor/spell_auras/README.md)
 
 ## Repository and documentation baseline
 

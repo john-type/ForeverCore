@@ -35,6 +35,7 @@ The realm operator verified clean database setup. ForeverCore created and initia
 | Live item creation | Oakwood Gloves became available and showed native item data in the same logged-in session. |
 | Multiple item publications | Alderhide and Hearthwork received distinct IDs in one session. The operator observed Custom registration, native item data, inventory copies, and recovery of the existing publication when repeating an identical request. |
 | Ownership adoption | The earlier glove experiments appeared in Custom under their existing IDs. |
+| Native spell creation | On build 1.60.1.71037, the operator learned Briarwood Flame and cast it against enemies. It appeared automatically in the General spellbook tab with its native tooltip and Fireball projectile. Exact damage distribution, mana consumption and restart persistence are pending. [Briarwood Flame live test](../sql/manual/woweditor/briarwood_flame/README.md#live-verification-on-build-160171037) |
 
 ## Custom item test records
 

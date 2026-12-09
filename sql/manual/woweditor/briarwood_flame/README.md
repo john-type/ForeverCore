@@ -4,6 +4,10 @@ Briarwood Flame (**1100500**) is a new native spell for a test realm using WoW F
 
 This experiment uses the existing ForeverCore executable and the configured hotfix database. It requires a worldserver restart and a fresh client login. WoWEditor can be disabled for the entire test. Installation is manual and independent of the Briarwood Gloves, Oakwood Gloves and Item Maker installations.
 
+## Live verification on build 1.60.1.71037
+
+The realm operator learned Briarwood Flame, found it automatically in the native **General** spellbook tab, saw its native tooltip and Fireball projectile, and cast it normally against enemies. Exact damage distribution, mana consumption and persistence after a worldserver restart remain unverified. The follow-up aura experiments use separate spell IDs and install independently. [Custom spell aura experiments](../spell_auras/README.md)
+
 ## How it works
 
 - The installer adds one spell with a single direct-damage effect. The typed DB2 hotfix rows supply the spell name, icon, targeting, cost, cast time, range, category, global cooldown, cast interrupts and projectile visual. A raw `Spell.db2` hotfix supplies the client description. The spell reuses native cast time **5**, range **4**, icon **135812** and Fireball visual **67**. Nine separate pushes, **99071037–99071045**, advertise the records at login. [DB2 startup loading](../../../../src/server/game/World/World.cpp#L1425-L1441) · [Spell assembly](../../../../src/server/game/Spells/SpellMgr.cpp#L2586-L2618) · [Stock tooltip](https://forever.rexas.tools/api/db2/Spell/record/133?builds=wowf%401.60.1.71037) · [Hotfix replies](../../../../src/server/game/Handlers/HotfixHandler.cpp)
@@ -33,7 +37,7 @@ mysql -u YOUR_DB_USER -p YOUR_HOTFIXES_DB < sql/manual/woweditor/briarwood_flame
 4. If an ordinary test character is available, have the GM select that character and run `.learn 1100500`, then repeat the client checks on the ordinary account with WoWEditor disabled. The experiment supplies the definition and uses GM learning for access. It does not add a trainer, item or quest that teaches the spell.
 5. Log out and back in. Repeat after restarting worldserver. Check that the learned spell is still present and casts without teaching it again. Compare one existing Fireball spell before and after if the test character knows it.
 
-Record the client build, server revision, spellbook result, visual, damage, mana spend, cast time and restart result separately. The steps above are expected live results. Native client behavior still needs live verification.
+When repeating the test, record the client build, server revision, damage distribution, mana spend, cast time and restart result separately. The reported live verification covers the results listed above.
 
 If the server finds the spell but the client lacks its name, description or icon, check the client’s locale and start a new realm login. The optional `network.hotfix` trace can show which pushes the server offered and which records it sent. Look for **99071037–99071045**. A cached client can skip an already known request, so compare the trace with the actual spellbook or action-bar tooltip. A GM can select a hostile unit and try `.cast 1100500` without `triggered` to isolate the server cast path. That diagnostic cannot verify client learning, tooltip or action-bar behavior. [Optional hotfix logging](../../../../src/modules/WoWEditor/conf/woweditor.conf.dist#L28-L30) · [GM cast command](../../../../src/server/scripts/Commands/cs_cast.cpp#L91-L111)
 
