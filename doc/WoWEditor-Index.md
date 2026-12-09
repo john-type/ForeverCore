@@ -30,6 +30,7 @@ The following existing documents remain useful as feature-specific references an
 - [Item Maker implementation and live checks](WoWEditor-Item-Maker.md)
 - [Briarwood Gloves experiment](WoWEditor-Briarwood-Gloves.md)
 - [Oakwood Gloves experiment](WoWEditor-Oakwood-Gloves.md)
+- [Briarwood Flame native spell experiment](../sql/manual/woweditor/briarwood_flame/README.md)
 
 ## Repository and documentation baseline
 
