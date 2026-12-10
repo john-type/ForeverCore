@@ -1,6 +1,6 @@
 # Current development status
 
-**Snapshot for 8 December 2026** on `woweditor`. The initial Item Maker interface is recorded at [`18cae197`](https://github.com/john-type/ForeverCore/commit/18cae197371b4e7b9a9b804490ac9cb29251a9fc).
+**Snapshot for 10 December 2026** on `woweditor`. The initial Item Maker interface is recorded at [`18cae197`](https://github.com/john-type/ForeverCore/commit/18cae197371b4e7b9a9b804490ac9cb29251a9fc).
 
 | Component | Version |
 | --- | --- |
@@ -35,7 +35,19 @@ The realm operator verified clean database setup. ForeverCore created and initia
 | Live item creation | Oakwood Gloves became available and showed native item data in the same logged-in session. |
 | Multiple item publications | Alderhide and Hearthwork received distinct IDs in one session. The operator observed Custom registration, native item data, inventory copies, and recovery of the existing publication when repeating an identical request. |
 | Ownership adoption | The earlier glove experiments appeared in Custom under their existing IDs. |
-| Native spell creation | On build 1.60.1.71037, the operator learned Briarwood Flame and cast it against enemies. It appeared automatically in the General spellbook tab with its native tooltip and Fireball projectile. Exact damage distribution, mana consumption and restart persistence are pending. [Briarwood Flame live test](../sql/manual/woweditor/briarwood_flame/README.md#live-verification-on-build-160171037) |
+
+## Native custom spells
+
+The realm operator confirmed initial in-game functionality for all four startup hotfix experiments on WoW Forever **1.60.1.71037**.
+
+| Spell | Category | Reported result |
+| --- | --- | --- |
+| Briarwood Flame (`1100500`) | Direct damage | Learned and cast normally against enemies. Appeared in the native General spellbook tab with its tooltip and Fireball projectile. |
+| Biting Cold (`1100501`) | Periodic damage | Dealt periodic Frost damage. |
+| Shirtless Fury (`1100502`) | Simultaneous stat-modifying auras | Increased physical damage dealt and movement speed. |
+| Flameguard (`1100503`) | Reactive damage | Dealt Fire damage to melee attackers. |
+
+Exact damage distributions, resistance calculations, combat edge cases and restart persistence remain pending. Briarwood Flame’s exact mana consumption and Shirtless Fury’s measured modifier values also remain pending. [Direct-damage experiment](../sql/manual/woweditor/briarwood_flame/README.md#live-verification-on-build-160171037) · [Aura experiments](../sql/manual/woweditor/spell_auras/README.md#live-verification-on-build-160171037)
 
 ## Custom item test records
 
@@ -60,6 +72,8 @@ The realm operator confirmed the generalized backend’s single-client checks, i
 - Verify that published items, including their exact durability, still work after restart with Item Maker authoring disabled.
 - Complete named creature death, respawn, and grid reload checks, plus lifecycle checks for custom stat ranges.
 - Check that the Custom library starts empty on a fresh realm as part of the in-game Item Maker checks.
+
+The next planned milestone is to bring the latest official ForeverCore updates into `woweditor` and verify the existing WoWEditor workflows and all four custom spell experiments against the newer client builds. [Compatibility plan](WoWEditor-Roadmap.md#next-forevercore-and-client-compatibility)
 
 ## Known issues and limits
 

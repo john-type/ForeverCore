@@ -2,6 +2,12 @@
 
 This changelog records major milestones. The linked commits provide the detailed history. Live observations refer to the development realm running WoW Forever 1.60.1.71037 unless another build is named.
 
+## 10 December 2026 — Native custom spell live verification
+
+- The realm operator confirmed Biting Cold (`1100501`) dealt periodic Frost damage, Shirtless Fury (`1100502`) increased both physical damage and movement speed, and Flameguard (`1100503`) dealt reactive Fire damage to melee attackers. [Aura experiment results](../sql/manual/woweditor/spell_auras/README.md#live-verification-on-build-160171037) · [Aura experiment commit](https://github.com/john-type/ForeverCore/commit/6ae7aaa31427a1349dc65b3e11d57382f9a7bedb)
+- Earlier testing confirmed Briarwood Flame (`1100500`) could be learned and cast normally, with native General spellbook placement, a tooltip and Fireball projectile. Together the experiments cover direct damage, periodic damage, simultaneous stat-modifying auras and reactive damage. [Briarwood Flame results](../sql/manual/woweditor/briarwood_flame/README.md#live-verification-on-build-160171037) · [Direct-damage experiment commit](https://github.com/john-type/ForeverCore/commit/38202b4b6a205a959c93d66b93baf3d432f7cee4)
+- Exact damage distributions, resistance calculations, edge cases and restart persistence remain open. The next milestone is official ForeverCore integration and compatibility testing for the editor and all four spell experiments. [Current status](WoWEditor-Status.md#native-custom-spells) · [Roadmap](WoWEditor-Roadmap.md#next-forevercore-and-client-compatibility)
+
 ## 8 December 2026 — Item Maker browser polish
 
 Addon **0.2.11** and server module **0.2.10**.

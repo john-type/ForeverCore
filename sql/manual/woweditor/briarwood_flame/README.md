@@ -6,7 +6,9 @@ This experiment uses the existing ForeverCore executable and the configured hotf
 
 ## Live verification on build 1.60.1.71037
 
-The realm operator learned Briarwood Flame, found it automatically in the native **General** spellbook tab, saw its native tooltip and Fireball projectile, and cast it normally against enemies. Exact damage distribution, mana consumption and persistence after a worldserver restart remain unverified. The follow-up aura experiments use separate spell IDs and install independently. [Custom spell aura experiments](../spell_auras/README.md)
+The realm operator learned Briarwood Flame, found it automatically in the native **General** spellbook tab, saw its native tooltip and Fireball projectile, and cast it normally against enemies. This confirms the initial direct-damage spell workflow. Exact damage distribution, mana consumption, resistance calculations, edge cases and persistence after a worldserver restart remain unverified.
+
+The operator also confirmed the initial effects of the three follow-up aura experiments on the same client build. They use separate spell IDs and install independently. [Aura experiment results](../spell_auras/README.md#live-verification-on-build-160171037)
 
 ## How it works
 

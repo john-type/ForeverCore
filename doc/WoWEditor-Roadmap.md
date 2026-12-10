@@ -2,14 +2,20 @@
 
 The roadmap is a priority guide, not a schedule or promise of compatibility. Establish technical feasibility in small isolated experiments before building complete editors. Preserve working features and keep the workload sustainable.
 
-## Current: Item Maker acceptance
+## Next: ForeverCore and client compatibility
+
+- Integrate the latest official ForeverCore updates into `woweditor`. Keep `forever` unchanged.
+- Repeat the existing creature and item workflows on the newer supported client builds, including native creature names, placement and saved overrides, and item publication and use.
+- Recheck all four custom spell experiments on each tested build. Confirm their startup DB2 hotfix records and IDs still load and verify the native client behavior for each spell. Record the server revision and client build with each result. [Current spell verification](WoWEditor-Status.md#native-custom-spells)
+
+## Item Maker acceptance
 
 - Deploy and live-test the icon layout and continuous equipment browser (addon 0.2.11 / module 0.2.10).
 - Verify multiple GUI publications, retries, native tooltips and inventory grants; verify existing creature and item content.
 - Verify items published through the GUI after a non-GM login and a restart with authoring disabled. Test delivery to an already connected second client when practical.
 - Integrate the Item Maker schema with ForeverCore’s automatic database updates in a future milestone. Verify both a fresh install and an upgrade from the manual installer, preserving published items, ownership records, and allocator progress.
 
-## Next: expand item authoring gradually
+## Future item authoring expansion
 
 1. Refine the initial General, Stats and Appearance tabs after live feedback. Extend browsing and filters where useful, without adding clutter.
 2. Prototype a rotatable character preview using the selected equipment appearance.
@@ -24,9 +30,9 @@ The Forever build 71037 API exposes `DressUpModel:TryOn` with an existing item l
 
 ## Spell Maker and profession recipes
 
-Create an unused spell ID using existing effects and visual assets, initially through the startup data path. Verify native tooltip, actual gameplay behavior, cost, cast time, cooldown and targeting. Then investigate individual runtime SpellInfo registration and client hotfix delivery, preserving existing spell and aura pointers. Do not globally reload the spell store as a shortcut.
+The startup data path has demonstrated four native custom spell categories on 1.60.1.71037. Continue the quantitative gameplay, persistence and cross-build checks before expanding authoring. [Live results and verification limits](WoWEditor-Status.md#native-custom-spells)
 
-Expand from simple damage to healing, buffs/debuffs, periodic effects, proc spells and item effects. Validate trigger flags, target selection, proc chance, internal cooldown, stacking and immunity behavior. New mechanics may require C++ or scripting beyond existing aura/effect types.
+Individual runtime `SpellInfo` registration and client hotfix delivery remain future research. Any design needs to preserve existing spell and aura pointers and avoid global spell-store reloads. Later experiments can cover healing and item effects, with separate checks for targeting, cooldowns, proc rules, stacking and immunity. New mechanics may require C++ or scripting beyond existing aura and effect types.
 
 Example designs (not implemented):
 

@@ -10,6 +10,18 @@ These three independent experiments target WoW Forever **1.60.1.71037** with Eng
 
 The auxiliary IDs are **101590** for Biting Cold, **101591** and **101593** for Shirtless Fury, and **101592** for Flameguard. Flameguard’s separate retaliation spell **950504** uses auxiliary ID **101594**. Each auxiliary row belongs to its own DB2 table. The hotfix installers reject occupied records, related spell references and conflicting manifest IDs. The three aura descriptions are supplied as native `Spell.db2` description and aura text.
 
+## Live verification on build 1.60.1.71037
+
+The realm operator confirmed the initial in-game effect of each spell.
+
+| Spell | Reported result |
+| --- | --- |
+| Biting Cold (`1100501`) | Dealt periodic Frost damage. |
+| Shirtless Fury (`1100502`) | Increased physical damage dealt and movement speed while active. |
+| Flameguard (`1100503`) | Dealt reactive Fire damage to melee attackers. |
+
+Exact tick and damage measurements, resistance calculations, modifier values, proc edge cases and persistence after a worldserver restart remain open. The sections below describe the expected behavior and how to verify those details. [All custom spell results](../../../../doc/WoWEditor-Status.md#native-custom-spells)
+
 ## Install a spell
 
 1. Use a test realm with client data and extracted server DB2 files for **1.60.1.71037**. Confirm the configured schemas in `worldserver.conf` under `WorldDatabaseInfo`, `HotfixDatabaseInfo` and `CharacterDatabaseInfo`. If the realm is already running, `.lookup spell id 1100501`, `.lookup spell id 1100502` or `.lookup spell id 1100503` checks whether the selected ID is already loaded. Stop worldserver and back up the test hotfix database.
@@ -64,7 +76,7 @@ Use an unmounted character in normal run mode with a plain physical weapon and n
 
 Record main-hand white hits against the same enemy, or the same creature entry and level, before and during Shirtless Fury. Compare samples of ordinary physical hits, leaving out crits, blocks, misses, glancing blows and white-hit replacements. Expect damage to be about **1.50×** with the same weapon, victim and modifiers, subject to integer rounding and weapon damage rolls. After removing or expiring the aura, both speed and damage should return to the measured baseline. Native speed recalculation selects the largest ordinary run-speed aura, so another sprint can mask the increase. [Physical damage handler](../../../../src/server/game/Spells/Auras/SpellAuraEffects.cpp#L4762-L4785) · [Run speed calculation](../../../../src/server/game/Entities/Unit/Unit.cpp#L9300-L9331)
 
-For a creature trial, use an ordinary melee-only enemy that can survive the full test. Select it and run `.cast self 1100502`. Compare its regular swings on the same character, with armor and block conditions unchanged. Check the second return of `GetUnitSpeed("target")` out of combat if exposed by the client. Otherwise compare the time to run a marked straight route on flat ground. The route should be identical in each trial and clear of leash boundaries or slowing effects. Remove the creature aura with `.unaura 1100502` or let it expire, then compare again. The native physical aura calls damage recalculation for the targeted unit and the speed aura updates `MOVE_RUN`. Actual player and creature packet behavior still needs the client test. [Physical damage handler](../../../../src/server/game/Spells/Auras/SpellAuraEffects.cpp#L4762-L4785) · [Speed aura handler](../../../../src/server/game/Spells/Auras/SpellAuraEffects.cpp#L3423-L3431)
+For a creature trial, use an ordinary melee-only enemy that can survive the full test. Select it and run `.cast self 1100502`. Compare its regular swings on the same character, with armor and block conditions unchanged. Check the second return of `GetUnitSpeed("target")` out of combat if exposed by the client. Otherwise compare the time to run a marked straight route on flat ground. The route should be identical in each trial and clear of leash boundaries or slowing effects. Remove the creature aura with `.unaura 1100502` or let it expire, then compare again. The native physical aura calls damage recalculation for the targeted unit and the speed aura updates `MOVE_RUN`. Creature-specific movement and damage remain open for live testing. [Physical damage handler](../../../../src/server/game/Spells/Auras/SpellAuraEffects.cpp#L4762-L4785) · [Speed aura handler](../../../../src/server/game/Spells/Auras/SpellAuraEffects.cpp#L3423-L3431)
 
 ## Flameguard
 
@@ -96,4 +108,4 @@ mysql -u YOUR_DB_USER -p YOUR_HOTFIXES_DB < sql/manual/woweditor/spell_auras/bit
 
 The disposable MariaDB 11.8.9 regression passed the World collision query, typed hotfix rows, exact tooltip bytes, ownership and manifest guards, injected install and removal failures, and independent removal with Briarwood Flame still installed. All three installers and removals also passed after replaying the base schema and **115** shipped hotfix migrations. The published 71037 archive had no matching spell or allocated DB2 records. Run the regression with `python3 sql/manual/woweditor/spell_auras/test_hotfixes.py` from the repository root on a machine with MariaDB tools. The regression creates its own temporary database. [Regression script](test_hotfixes.py) · [71037 archive](https://github.com/Vladinator/wow-dbc-archive/tree/3089cf558b25a63d53f44548e7b337ade3c8aa07)
 
-Actual client rendering, timing, target behavior, combat logs, damage mitigation, movement speeds, cleanup and restart persistence are the live checks above. The SQL tests alone cannot establish those outcomes.
+The operator’s initial gameplay observations are recorded in [Live verification](#live-verification-on-build-160171037). Detailed client presentation, timing, target behavior, mitigation, exact movement speeds, cleanup and restart persistence still require the in-game checks above. The automated checks cover database records and installation behavior.

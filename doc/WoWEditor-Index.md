@@ -6,6 +6,8 @@ WoWEditor is an in-game content creation toolkit for the ForeverCore server and 
 
 The project currently supports persistent creature placement and customization, including individual names and level-dependent statistics, and the creation of new armor items through native DB2 hotfixes. A generalized item publication engine has been tested in a running realm. The first graphical Item Maker interface is implemented and awaiting live acceptance testing.
 
+Four native custom spell experiments using startup hotfixes have passed initial in-game checks on WoW Forever 1.60.1.71037. [Spell verification status](WoWEditor-Status.md#native-custom-spells)
+
 ## Start here
 
 | Guide | Purpose |
